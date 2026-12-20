@@ -370,6 +370,14 @@ function createWindow() {
   win.once("ready-to-show", () => win.show());
   hardenWindow(win);
   mainWin = win;
+  // 切回主窗口时带回被其他应用遮住的面板，不抢键盘焦点，也不恢复主动最小化的面板。
+  win.on("focus", () => {
+    for (const panel of panelWins.values()) {
+      if (!panel.isDestroyed() && !panel.isMinimized() && panel.isVisible()) {
+        panel.moveTop();
+      }
+    }
+  });
   // 主窗口关掉 = 整个应用退出：面板窗口一并关掉，不留后台窗口
   win.on("closed", () => {
     if (mainWin === win) mainWin = null;
