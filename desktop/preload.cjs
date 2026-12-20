@@ -16,6 +16,10 @@ function subscribe(channel, cb) {
 
 contextBridge.exposeInMainWorld("fightflow", {
   // ---- 主窗口用：把悬浮面板拖出成独立窗口 / 收回 ----
+  pinMonster: cid => ipcRenderer.invoke("ff:pin", cid),
+  onPins: cb => subscribe("ff:pins", cb),
+  pinned: () => ipcRenderer.invoke("ff:pinned"),
+  closePins: () => ipcRenderer.send("ff:close-pins"),
   openPanel: (id, rect) => ipcRenderer.invoke("ff:panel-open", id, rect),
   closePanel: (id) => ipcRenderer.send("ff:panel-close", id),
   /** 当前已经开着的面板窗口（渲染层刷新后据此恢复「已拖出」状态） */

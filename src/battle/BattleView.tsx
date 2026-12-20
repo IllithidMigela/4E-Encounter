@@ -448,6 +448,16 @@ export default function BattleView(props: BattleViewProps) {
   // ---------- 桌面版：把悬浮面板拖出成独立窗口（可放到其它显示器） ----------
   /** 桌面桥：浏览器形态为 null，下面的逻辑全部自动失效（退回内嵌浮窗） */
   const bridge = getPanelBridge();
+  const [pins, setPins] = useState<string[]>([]);
+  useEffect(() => {
+    if (!bridge?.onPins) return;
+    const off = bridge.onPins(setPins);
+    void bridge.pinned().then(setPins);
+    return () => { off(); bridge.closePins(); };
+  }, [bridge]);
+  useEffect(() => {
+    if (stage !== "run" && pins.length) bridge?.closePins?.();
+  }, [bridge, stage, pins]);
   /** 已拖出的面板：true = 主窗口不再渲染对应的内嵌浮窗 */
   const [detached, setDetached] = useState<Partial<Record<PanelKind, boolean>>>({});
   const detachedRef = useRef(detached);
@@ -689,9 +699,9 @@ export default function BattleView(props: BattleViewProps) {
   // 有面板在外面才推快照（publishPanelSnapshot 内部限流，约 8 次/秒）
   useEffect(() => {
     if (!bridge || stage !== "run") return;
-    if (!Object.values(detached).some(Boolean)) return;
+    if (!pins.length && !Object.values(detached).some(Boolean)) return;
     publishPanelSnapshot(panelSnapshot);
-  }, [bridge, stage, detached, panelSnapshot]);
+  }, [bridge, stage, detached, pins, panelSnapshot]);
 
 
   return (

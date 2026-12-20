@@ -124,6 +124,16 @@ export default function PanelWindow({ kind }: Props) {
     );
   };
 
+  const pinned = new URLSearchParams(location.search).get("pin");
+  if (pinned) {
+    const monster = snap.combatants.find(c => c.cid === pinned && c.kind === "monster");
+    return <div className="es-panelwin es-panelwin--right">
+      <div className="es-panelwin-body es-pinned-monster">
+        {monster ? detailPane(monster, "") : <p>这只怪物已离开遭遇。</p>}
+      </div>
+    </div>;
+  }
+
   if (kind === "initiative") {
     return (
       <div className="es-panelwin es-panelwin--initiative">

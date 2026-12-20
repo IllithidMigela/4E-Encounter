@@ -1,3 +1,4 @@
+import { getPanelBridge } from "./panelBridge";
 // 棋子栏（右栏）：场景（图标+规则+万律出）/ 怪物与角色（复用 SidePanel 属性块；角色右上角「打开角色卡」+ 车卡器速览面板）
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { AttackOption, Combatant, TerrainTool } from "../types";
@@ -124,6 +125,11 @@ export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onAp
       ) : (
         <>
           <span className="es-side-namebar-name" title={c.name}>{c.name}</span>
+          {c.kind === "monster" && getPanelBridge() && !new URLSearchParams(location.search).has("pin") && (
+            <button className="es-side-namebar-edit es-pin-detail material-symbols-outlined"
+              title="在独立窗口查看这只怪物" aria-label="独立查看怪物"
+              onClick={() => void getPanelBridge()?.pinMonster?.(c.cid)}>open_in_new</button>
+          )}
           <button
             className="es-side-namebar-edit"
             title="修改棋子名字（不影响先攻、绑定等引用）"

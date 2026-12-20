@@ -104,6 +104,10 @@ export type PanelCommand =
 
 /** preload 暴露的桥能力（只读接口，实现见 desktop/preload.cjs） */
 export interface DesktopBridge {
+  pinMonster(cid: string): Promise<boolean>;
+  onPins(cb: (ids: string[]) => void): () => void;
+  pinned(): Promise<string[]>;
+  closePins(): void;
   openPanel(id: PanelKind, rect: PanelRect): Promise<boolean>;
   closePanel(id: PanelKind): void;
   openPanels(): Promise<PanelKind[]>;

@@ -7697,7 +7697,7 @@ body.es-no-grid .es-cell {
 /* 场景面板：画笔工具 */
 .es-scene-tools {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(auto-fill, 80px);
   gap: 8px;
 }
 
@@ -10212,14 +10212,6 @@ body.es-no-grid .es-cell {
 }
 .es-float-win :is(.es-setup-body,.es-roster-scroll,.gl-body) { scrollbar-width: thin; }
 .es-float-win .es-scene-size { background: var(--pane-tint); padding: 5px 7px; margin-bottom: 4px; }
-.es-float-win .es-scene-tools { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 5px; }
-.es-float-win .es-scene-tool {
-  flex-direction: row;
-  padding: 6px 7px;
-  min-height: 33px;
-  border-radius: 8px;
-  gap: 6px;
-}
 .es-float-win .es-scene-tool:not(.on):not(:hover) {
   background: var(--pane-tint);
   border-color: transparent;
@@ -10660,3 +10652,13 @@ body.es-no-grid .es-cell {
   color: var(--md-sys-color-on-surface-variant, #49454f);
   border: 1px solid var(--md-sys-color-outline-variant, #cac4d0);
 }
+
+.es-chars-main { height: calc(100vh - 140px); min-height: 0; }
+.es-chars-main .es-view.carbuild { padding: 0; min-height: 0; }
+.es-chars-main .es-view-head, .es-chars-main .es-carbuild-tools { flex-wrap: wrap; }
+.es-chars-main .es-carbuild-body .content { max-width: none; }
+.es-side-namebar .es-side-namebar-name { flex: 0 1 auto; }
+.es-side-namebar .es-side-namebar-edit:last-child { margin-left: auto; }
+.es-side-namebar .es-pin-detail { font-size: 16px; padding: 3px; }
+
+.es-panelwin-body.es-pinned-monster { overflow: auto; padding: 8px; }

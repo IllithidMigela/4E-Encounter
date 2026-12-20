@@ -408,6 +408,11 @@ const PANEL_TITLES = {
 const PANEL_IDS = Object.keys(PANEL_TITLES);
 /** 面板 id → 面板窗口 */
 const panelWins = new Map();
+const isPin = id => typeof id === "string" && /^pin:[A-Za-z0-9%_.!~*'()-]{1,512}$/.test(id);
+const pins = () => [...panelWins.keys()].filter(isPin);
+function syncPins() {
+  if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("ff:pins", pins());
+}
 /** 主窗口引用（命令要回传到这里） */
 let mainWin = null;
 /** 最近一次推给面板窗口的状态快照：新开 / 刷新的面板窗口靠它立刻补上数据 */
@@ -469,7 +474,8 @@ function panelUrl(id) {
 
 /** 打开（或聚焦）一个面板窗口；返回是否成功。 */
 function openPanel(id, rect) {
-  if (!PANEL_IDS.includes(id)) return false;
+  const pinned = isPin(id);
+  if (!PANEL_IDS.includes(id) && !pinned) return false;
   const exist = panelWins.get(id);
   if (exist && !exist.isDestroyed()) {
     if (exist.isMinimized()) exist.restore();
@@ -479,10 +485,10 @@ function openPanel(id, rect) {
   }
 
   const win = new BrowserWindow({
-    ...initialPanelBounds(id, rect),
+    ...initialPanelBounds(id, pinned ? { w: 440, h: 680 } : rect),
     minWidth: 220,
     minHeight: 120,
-    title: `${PRODUCT_NAME} · ${PANEL_TITLES[id]}`,
+    title: `${PRODUCT_NAME} · ${pinned ? "怪物详情" : PANEL_TITLES[id]}`,
     backgroundColor: "#faf9fd",
     show: false,
     autoHideMenuBar: true,
@@ -495,6 +501,7 @@ function openPanel(id, rect) {
     },
   });
   panelWins.set(id, win);
+  if (pinned) syncPins();
   win.once("ready-to-show", () => win.show());
   hardenWindow(win);
   if (!DEV_URL) watchBuildStamp(win);
@@ -516,10 +523,11 @@ function openPanel(id, rect) {
   win.on("closed", () => {
     clearTimeout(saveTimer);
     panelWins.delete(id);
+    if (pinned) return syncPins();
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("ff:panel-closed", id);
   });
 
-  void win.loadURL(panelUrl(id));
+  void win.loadURL(pinned ? panelUrl("right") + "&pin=" + id.slice(4) : panelUrl(id));
   return true;
 }
 
@@ -547,7 +555,12 @@ function closeAllPanels() {
 function registerPanelIpc() {
   // 主窗口 → 主进程：拖出 / 收回 / 刷新后恢复「已拖出」状态
   ipcMain.handle("ff:panel-open", (_event, id, rect) => openPanel(id, rect));
-  ipcMain.handle("ff:panel-list", () => [...panelWins.keys()]);
+  ipcMain.handle("ff:panel-list", () => [...panelWins.keys()].filter(id => !isPin(id)));
+  ipcMain.handle("ff:pin", (_, cid) => typeof cid === "string" && openPanel("pin:" + encodeURIComponent(cid)));
+  ipcMain.handle("ff:pinned", pins);
+  ipcMain.on("ff:close-pins", event => {
+    if (event.sender === mainWin?.webContents) pins().forEach(closePanel);
+  });
   ipcMain.on("ff:panel-close", (_event, id) => closePanel(id));
 
   // 主窗口 → 全部面板窗口：状态快照（顺手留一份，新开/刷新的面板窗口可以补发）
