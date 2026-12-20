@@ -59,3 +59,6 @@ export function splitBooks(raw: string): string[];
 export function classifyMeta(row: Partial<DdiRow>): { role: string; tier: string; category: string; origin: string; keywords: string[]; size: string; level: number };
 export function parsePowerHeader(innerHtml: string, sectionKind?: string): ConvertedPower["header"] | null;
 export function parsePowerBody(bodies: string[]): { kind: string; timing: string; content: string; [k: string]: unknown }[];
+export function normMonsterName(raw: unknown): string;
+export function stripTrailingParen(raw: unknown): string;
+export function sameCr(entry: { level?: string | number; xp?: string | number }, existing: { level?: string | number; xp?: string | number }): boolean;

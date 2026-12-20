@@ -2,7 +2,7 @@
 // 用两段代表性的 DDI 正文（F 格式：p.flavor 属性区；T 格式：table.bodytable + h2 分区 + 标签行）
 // 验证：能转换为本工程 wiki 属性块并被 parseCreature 解析；书目/身份字段正确；分段/攻击/频率/灵气可识别。
 import { describe, expect, it } from "vitest";
-import { convertMonster, splitBooks, classifyMeta, parsePowerBody } from "../scripts/import-ddi.mjs";
+import { convertMonster, splitBooks, classifyMeta, parsePowerBody, normMonsterName, stripTrailingParen, sameCr } from "../scripts/import-ddi.mjs";
 import { parseCreature, parseMonsterLibrary } from "./monsterParse";
 
 // ---------- F 格式（新式：属性区为 p.flavor，能力头为 flavor alt） ----------
@@ -176,5 +176,27 @@ describe("DDI 元数据与标签归一", () => {
     expect(a.entry.id).toBe("Mordain the Fleshweaver [Dra372]");
     expect(b.entry.id).toBe("Mordain the Fleshweaver [ECS]");
     expect(a.entry.id).not.toBe(b.entry.id);
+  });
+});
+
+// ---------- 判重（以既有怪物库为准） ----------
+describe("DDI 导入判重：英文名归一化与括号版本", () => {
+  it("忽略大小写、空格、标点与弯引号/破折号差异", () => {
+    expect(normMonsterName("Allabar, Opener of the Way")).toBe(normMonsterName("Allabar,Openerofthe Way"));
+    expect(normMonsterName("Soulfang, Amon's Wolf")).toBe(normMonsterName("Soulfang, Amon\u2019s Wolf"));
+    expect(normMonsterName("Will-o'-Wisp")).toBe(normMonsterName("Will-o\u2019-Wisp"));
+    expect(normMonsterName("Duergar Raid Leader")).toBe(normMonsterName("Duergar RaidLeader"));
+  });
+  it("去掉末尾括号附注；保留名称内部的括号", () => {
+    expect(stripTrailingParen("Wood Woad (Dungeon 185)")).toBe("Wood Woad");
+    expect(stripTrailingParen("Death Knight (Human Fighter)")).toBe("Death Knight");
+    expect(stripTrailingParen("Will-o'-Wisp")).toBe("Will-o'-Wisp");
+  });
+  it("括号版本须等级与 XP 一致才判为同一怪物", () => {
+    const base: any = { level: "17", xp: "3200" };
+    const same: any = { level: "17", xp: "3200" };
+    const other: any = { level: "25", xp: "14000" };
+    expect(sameCr(same, base)).toBe(true);
+    expect(sameCr(other, base)).toBe(false);
   });
 });

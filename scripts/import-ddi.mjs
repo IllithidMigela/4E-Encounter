@@ -1,11 +1,15 @@
 // DDI 中文资料库怪物导入脚本
 // 输入：本地 DDI 资料库 4e_database_files/zh/monster（data*.js 富文本 + _listing.js 列表）
+//       以及 en/monster（英文原始正文，与中文库结构逐行一致）。
+//       正文优先采用英文原文（DDI 中文库为逐词机翻，中英混杂；英文原文经本脚本结构化后仅剩「名称/正文句子」待译），
+//       再按 scripts/ddi-zh.json 译文库把剩余英文替换为中文（见 scripts/ddi-zh.mjs）。
 // 输出：把 DDI 怪物转换为本工程统一的 wiki 属性块格式（sourceText），以「(书名, 怪物名)」为身份合并进
 //       public/data/creature.json，并写出 public/data/ddi-import-report.md。
 //
 // 约定：
 // - 怪物身份 = DDI 记录（同名不同书是不同单位）。id 形如「Name [Book]」，books 记录该怪物所属的全部书目。
-// - 已存在于现有怪物库（按英文名 nameEn 判定）的 DDI 记录不重复导入，只记入报告。
+// - 已存在于现有怪物库的 DDI 记录不重复导入（以既有条目为准）：按英文名归一化（忽略大小写/空格/标点/弯引号）判重，
+//   并比对去掉尾部括号附注的名称（等级与 XP 一致才视为同一只，保留不同等级的括号版本）；跳过的记录只记入报告。
 // - 仅做结构转换与标签归一，不臆造规则；无法自动识别的文本原样保留，由引擎标为「需裁决」。
 //
 // 用法：node scripts/import-ddi.mjs            正常导入（写 creature.json + 报告）
@@ -17,6 +21,7 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 import { parseCreature } from "../src/monsterParse.ts";
+import { loadDdiZhStore, applyDdiZh } from "./ddi-zh.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -150,6 +155,28 @@ function splitBooks(raw) {
     if (!out.includes(b)) out.push(b);
   }
   return out;
+}
+
+/**
+ * 英文怪物名归一化（判重用）：统一弯引号/破折号，忽略大小写、空格、标点、括号。
+ * 用于识别 DDI 与既有库中仅标点/空格/弯引号不同的同名怪物（如 “Allabar, Opener of the Way” 与 “Allabar,Openerofthe Way”）。
+ */
+export function normMonsterName(raw) {
+  return String(raw ?? "")
+    .replace(/[’‘`´]/g, "'")
+    .replace(/[‐‑‒–—−]/g, "-")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+/** 去掉英文名末尾的括号附注，如 “Wood Woad (Dungeon 185)” → “Wood Woad” */
+export function stripTrailingParen(raw) {
+  return String(raw ?? "").replace(/\s*\([^()]*\)\s*$/, "").trim();
+}
+
+/** 同一怪物判定：等级与 XP 相同（DDI 的 level/xp 为字符串或数字，统一转字符串比较） */
+export function sameCr(entry, existing) {
+  return String(entry.level ?? "") === String(existing.level ?? "") && String(entry.xp ?? "") === String(existing.xp ?? "");
 }
 
 // ---------- 元数据（来自 _listing.js） ----------
@@ -411,14 +438,14 @@ function handleStatChunk(chunk, stats) {
       const walkCandidate = before.replace(/[^0-9]/g, "");
       if (walkCandidate) {
         stats.speed = stats.speed ?? parseInt(walkCandidate, 10);
-        stats.speedExtra = (stats.speedExtra + " " + zhSpeedExtra(after)).trim();
+        stats.speedExtra = (stats.speedExtra + " " + after).replace(/\s+/g, " ").trim();
       } else {
         stats.speed = parseInt(m[1], 10);
-        stats.speedExtra = (stats.speedExtra + " " + zhSpeedExtra(after)).trim();
+        stats.speedExtra = (stats.speedExtra + " " + after).replace(/\s+/g, " ").trim();
       }
     } else {
       // 「速度 —」等：仅保留附加移动方式
-      stats.speedExtra = (stats.speedExtra + " " + zhSpeedExtra(text)).trim();
+      stats.speedExtra = (stats.speedExtra + " " + text).replace(/\s+/g, " ").trim();
     }
     return;
   }
@@ -1133,7 +1160,7 @@ const KIND_SECTION = {
 
 const SECTION_ORDER = ["trait", "aura", "standard", "minor", "move", "free", "immediate"];
 
-function convertMonster(row, html) {
+function convertMonster(row, html, opts = {}) {
   const meta = classifyMeta(row);
   const books = splitBooks(row.bookRaw);
   const primaryBook = books[0] ?? "";
@@ -1273,7 +1300,10 @@ function convertMonster(row, html) {
   if (defParts.length || per) out.push(`<div><span>${defParts.join("，")}</span>${per}</div>`);
 
   // 速度/感官行
-  const speedExtraZh = zhSpeedExtra(stats.speedExtra);
+  // 有译文库时速度附加项保持英文原样（由 scripts/ddi-zh.json 的「速度|…」单位统一翻译）；
+  // 无译文库/单元测试时沿用 zhSpeedExtra 的词级归一。
+  const speedExtraZhRaw = opts.rawExtras ? String(stats.speedExtra ?? "").trim() : zhSpeedExtra(stats.speedExtra);
+  const speedExtraZh = speedExtraZhRaw.replace(/^[,;，；\s]+/, "").replace(/\s+/g, " ").trim();
   const speedSpan = stats.speed != null || speedExtraZh
     ? `<span>''速度'' ${stats.speed != null ? stats.speed : ""}${speedExtraZh ? (stats.speed != null ? "，" : "") + esc(speedExtraZh) : ""}</span>`
     : "";
@@ -1387,18 +1417,33 @@ function main() {
 
   const { batch, rows } = loadDdi(zhMonsterDir);
   let enBatch = {};
+  let enRows = new Map();
   if (existsSync(enMonsterDir)) {
-    try { enBatch = loadDdi(enMonsterDir).batch; } catch { /* 忽略英文库（仅调试） */ }
+    try {
+      const enLoaded = loadDdi(enMonsterDir);
+      enBatch = enLoaded.batch;
+      enRows = new Map(enLoaded.rows.map((r) => [r.id, r]));
+    } catch { /* 忽略英文库（仅调试） */ }
   }
+  const zhStore = loadDdiZhStore();
+  const zhMiss = new Map(); // kind → Map(key → count)
+  let zhEntries = 0;
   const existingRaw = JSON.parse(readFileSync(destFile, "utf8"));
   // 幂等：去掉之前导入的 DDI 条目，再与当前现有库去重合并
   const existing = existingRaw.filter((e) => !e || !e.ddiId);
 
-  // 现有库英文名索引（按 nameEn 判重，同名不同书由 DDI 内部 id 区分）
-  const existingNames = new Map();
+  // 现有库英文名索引（按归一化英文名判重：忽略大小写、标点、空格、弯引号/破折号差异）
+  const existingNames = new Map(); // normName → existing entry（含括号全名）
+  const existingByParen = new Map(); // normName（去尾部括号）→ existing entries[]
   for (const e of existing) {
-    const k = String(e.nameEn ?? "").trim().toLowerCase();
-    if (k) existingNames.set(k, e);
+    const full = normMonsterName(e.nameEn);
+    if (full) existingNames.set(full, e);
+    const base = normMonsterName(stripTrailingParen(e.nameEn));
+    if (base) {
+      const list = existingByParen.get(base) ?? [];
+      list.push(e);
+      existingByParen.set(base, list);
+    }
   }
 
   const kept = [];
@@ -1407,25 +1452,40 @@ function main() {
   const seenIds = new Set();
   const warnings = [];
 
-  for (const row of rows) {
-    const html = batch[row.id];
+  for (const zhRow of rows) {
+    const enRow = enRows.get(zhRow.id);
+    // 元数据（等级/职能/体型/类别/书目）取中文列表；名称取英文列表（中文列表名有 15 条中英混杂）
+    const row = enRow && enRow.name ? { ...zhRow, name: enRow.name } : zhRow;
+    const useEn = typeof enBatch[row.id] === "string" && /class=monster/.test(enBatch[row.id]);
+    const html = useEn ? enBatch[row.id] : batch[row.id];
     if (!html) { failed.push({ row, reason: "无 DDI 正文" }); continue; }
-    const nameKey = row.name.trim().toLowerCase();
-    if (existingNames.has(nameKey)) {
-      skipped.push({ row, existing: existingNames.get(nameKey) });
+    const nameNorm = normMonsterName(row.name);
+    if (existingNames.has(nameNorm)) {
+      skipped.push({ row, existing: existingNames.get(nameNorm), reason: "同名（忽略标点/空格/弯引号差异）" });
       continue;
     }
     let res;
     try {
-      res = convertMonster(row, html);
+      res = convertMonster(row, html, { rawExtras: Boolean(zhStore) });
     } catch (err) {
       failed.push({ row, reason: "转换异常: " + (err?.message ?? String(err)) });
       continue;
     }
     let { entry } = res;
+    // 括号附注版本（如 Death Knight (Human Fighter)）：去括号后与既有库同名且等级/XP 一致 → 视为同一怪物，以既有条目为准
+    const baseNorm = normMonsterName(stripTrailingParen(row.name));
+    const parenCands = baseNorm !== nameNorm ? existingByParen.get(baseNorm) : null;
+    const dupBase = parenCands && parenCands.find((ex) => sameCr(entry, ex));
+    if (dupBase) {
+      skipped.push({ row, existing: dupBase, reason: "同名（括号版本，等级/XP 一致）" });
+      continue;
+    }
     // id 唯一性（理论上同名不同书的 primaryBook 已不同；兜底补 DDI id）
     if (seenIds.has(entry.id)) entry.id = `${entry.id} #${row.id}`;
     seenIds.add(entry.id);
+    // 应用中文译文库（只替换「中文骨架」中的英文内容单位；未命中者保持英文并计入报告）
+    let applied = null;
+    if (zhStore) applied = applyDdiZh(entry, zhStore);
     const parsed = parseCreature(entry);
     if (!parsed) {
       const hpZero = res?.stats?.hp === 0;
@@ -1441,6 +1501,17 @@ function main() {
     if (parsed.maxHp <= 0) {
       failed.push({ row, reason: "解析后 HP≤0", entry });
       continue;
+    }
+    // 仅统计实际入库条目的译文应用情况（未入库的失败条目不计入「未命中」）
+    if (applied) {
+      zhEntries++;
+      if (applied.missing.length) {
+        for (const mi of applied.missing) {
+          if (!zhMiss.has(mi.kind)) zhMiss.set(mi.kind, new Map());
+          const mm = zhMiss.get(mi.kind);
+          mm.set(mi.key, (mm.get(mi.key) || 0) + 1);
+        }
+      }
     }
     kept.push({ row, entry, parsed, res });
   }
@@ -1479,7 +1550,7 @@ function main() {
   lines.push("| 项目 | 数量 |");
   lines.push("| --- | ---: |");
   lines.push(`| DDI 怪物记录 | ${rows.length} |`);
-  lines.push(`| 已存在于现有怪物库（按英文名跳过） | ${skipped.length} |`);
+  lines.push(`| 已存在于现有怪物库（按英文名判重跳过） | ${skipped.length} |`);
   lines.push(`| 本次新增（可加入遭遇） | ${kept.length} |`);
   lines.push(`| 解析失败（不导入） | ${failed.length} |`);
   lines.push(`| 关键数值与英文库交叉核对不一致 | ${anomalies.length} |`);
@@ -1528,23 +1599,42 @@ function main() {
   }
 
   lines.push("");
-  lines.push("## 五、与现有怪物库重名（按英文名跳过）示例");
+  lines.push("## 五、与现有怪物库重名（按英文名判重跳过）");
   lines.push("");
-  lines.push(`共 ${skipped.length} 条 DDI 记录的英文名已存在于现有中文怪物库（同一怪物，不重复导入）。前 30 条：`);
+  lines.push(`共 ${skipped.length} 条 DDI 记录与现有中文怪物库中的条目同名（以既有条目为准，不重复导入；判重忽略大小写、空格、标点、弯引号差异，并对括号附注版本比对等级/XP）。前 40 条：`);
   lines.push("");
-  for (const s of skipped.slice(0, 30)) {
-    lines.push(`- ${s.row.id} ${s.row.name}（${s.row.bookRaw}）↔ 现有《${s.existing.name}》（${s.existing.source ?? "?"}）`);
+  for (const s of skipped.slice(0, 40)) {
+    lines.push(`- ${s.row.id} ${s.row.name}（${s.row.bookRaw}）↔ 现有《${s.existing.name}》（${s.existing.source ?? "?"}）${s.reason ? " · " + s.reason : ""}`);
   }
 
   lines.push("");
-  lines.push("## 六、说明");
+  lines.push("## 六、中文译文应用情况（scripts/ddi-zh.json）");
   lines.push("");
-  lines.push("- 数据来源：`zh/monster/data*.js`（正文）+ `zh/monster/_listing.js`（名称/等级/职能/体型/类别/书目）。");
+  if (!zhStore) {
+    lines.push("未找到译文库 `scripts/ddi-zh.json`，本次保留英文内容（名称/正文句子为英文原文）。");
+  } else {
+    const missUnits = [...zhMiss.values()].reduce((a, m) => a + m.size, 0);
+    const missOcc = [...zhMiss.values()].reduce((a, m) => a + [...m.values()].reduce((x, y) => x + y, 0), 0);
+    lines.push(`- 译文库版本：${zhStore.meta.version ?? "?"}（生成于 ${zhStore.meta.generatedAt ?? "?"}）`);
+    lines.push(`- 已套用译文的 DDI 条目：${zhEntries} / ${kept.length}`);
+    lines.push(`- 未命中译文库的单位：${missUnits} 个（出现 ${missOcc} 次）${missUnits ? "，以下为前 40 个" : "，全部覆盖"}`);
+    if (missUnits) {
+      for (const [kind, mm] of zhMiss) {
+        lines.push("");
+        lines.push(`### ${kind}（${mm.size}）`);
+        for (const [k, n] of [...mm].slice(0, 40)) lines.push(`- ×${n} \`${String(k).slice(0, 120)}\``);
+      }
+    }
+  }
+  lines.push("");
+  lines.push("## 七、说明");
+  lines.push("");
+  lines.push("- 数据来源：`en/monster/data*.js` 英文原始正文（结构与 `zh/monster` 逐行一致，已核对 4319/4319 同构）+ `zh/monster/_listing.js` 中文元数据（等级/职能/体型/类别/书目）。");
   lines.push("- 转换目标：本工程统一 wiki 属性块格式（`sourceText`），由 `src/monsterParse.ts` 解析为战斗数据。");
-  lines.push("- 怪物身份：`id = \"名称 [首本书]\"`；`books` 为全部所属书目；同名不同书保留为不同条目（例：" +
-    kept.filter((k) => rows.filter((r) => r.name === k.row.name).length > 1).map((k) => `${k.row.name} [${k.entry.source}]`).join("、") + "）。");
-  lines.push("- 只做结构转换与标签归一；机器翻译原文原样保留，无法自动解析的效果由引擎标为「需裁决」。");
-  lines.push("- 幂等：再次运行会先剔除上次导入的 DDI 条目（带 `ddiId`）再合并。");
+  lines.push("- 怪物身份：`id = \"EnglishName [首本书]\"`（稳定主键，不随译文变化）；`name` 为中文名、`nameEn` 为英文原名；`books` 为全部所属书目；同名不同书保留为不同条目。");
+  lines.push("- 名称展示：属性块标题与怪物列表卡片在中文名后附英文原名（如「安泰古斯 Antaegus」「阿拉巴，开路者 Allabar,Openerofthe Way」）；`name` 字段仍为纯中文名，检索同时匹配中英文。");
+  lines.push("- 结构标签（攻击/命中/失手/效果/距离/防御/状态等）由本脚本按英文原文确定性转换；剩余英文（名称、正文句子、关键词、属性值）由译文库 `scripts/ddi-zh.json` 替换，见 scripts/ddi-zh.mjs。");
+  lines.push("- 幂等：再次运行会先剔除上次导入的 DDI 条目（带 `ddiId`）再合并；译文库存在即自动应用。");
 
   if (!dry) {
     const merged = [...existing, ...kept.map((k) => k.entry)];

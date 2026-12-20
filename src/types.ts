@@ -451,6 +451,8 @@ export type BattleActionKind = "basic" | "run" | "stand" | "prone" | "defend" | 
 export interface CombatantStats {
   kind: Team;
   name: string;
+  /** 英文原名（DDI 导入怪物：name 为中文译名，nameEn 保留英文原名，供检索/查证） */
+  nameEn?: string;
   /** 数据唯一标识（来自源条目的 id，用作列表 key，避免同名怪物重复 key） */
   id?: string;
   /** 所属书目（展示用）：DDI 导入条目为全部书目标识；现有条目为 source（杂志附期号，如 Dragon #393） */

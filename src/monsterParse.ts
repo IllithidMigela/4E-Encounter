@@ -1100,6 +1100,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
   const stats: CombatantStats = {
     kind: "monster",
     name: entry.name,
+    ...(typeof entry.nameEn === "string" && entry.nameEn && entry.nameEn !== entry.name ? { nameEn: entry.nameEn } : {}),
     size: 1,
     maxHp: 0,
     bloodied: 0,
