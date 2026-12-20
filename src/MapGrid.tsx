@@ -12,7 +12,6 @@ import QuickHealth from "./battle/QuickHealth";
 import {EdgeLayer,SizePicker,footprint,sizeLabel} from "./battle/MapTools";
 import { mapBadges,mapLinks } from "./battle/mapStatus";
 import {areaCells} from "./battle/manualAreas";
-import { markerOf } from "./battle/manualResponses";
 import type { AttackOption, BattleActionKind, Combatant, ConditionKey, DamageType, FogLevel, MovePreview, ObjectTarget, OngoingDamage, TerrainTool, Zone, ZoneBuild } from "./types";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
 import { cellsInRect, buildPath, validatePath, parseRange, centerOf, burstCells, blastSquare, reachCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
@@ -340,7 +339,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   const [hoverCell, setHoverCell] = useState<Point | null>(null); // 瞄准时的悬停格
   const [mapCopied, setMapCopied] = useState(false); // 复制地图为 PNG 后的短暂成功反馈
   const [mapCopying, setMapCopying] = useState(false); // 复制地图为 PNG 进行中（遮罩盖住捕获瞬间的布局变化）
-  const [hoverCard, setHoverCard] = useState<{ cid: string; x: number; y: number } | null>(null); // hover 浮动卡（批 1-10）
+  const [linkCid, setLinkCid] = useState<string>();
   const dragOn = useRef(false); // 本次拖拽是否真正发生了位移（用于抑制点击）
   const pressRef = useRef<{ cid: string; x: number; y: number } | null>(null); // 按下起点块（长按由各触发）
   const armRef = useRef(false); // 长按达成，允许移动
@@ -389,8 +388,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   };
   /** 同名同阵营同体型棋子分组内的序号（规格 2.2.2：右下角标 1、2…，仅组内 ≥2 时标注） */
   const seqOf = useMemo(() => tokenNumbers(combatants), [combatants]);
-  const displayName=(c:Combatant)=>c.name+(seqOf.has(c.cid)?" #"+seqOf.get(c.cid):"");
-  const links=useMemo(()=>mapLinks(combatants,hoverCard?.cid),[combatants,hoverCard?.cid]);
+  const links=useMemo(()=>mapLinks(combatants,linkCid),[combatants,linkCid]);
   /** 该棋子的实际可用移动力（含状态修正） */
   const moveLimitOf = (cid: string): number => {
     const c = moverOf(cid);
@@ -846,12 +844,11 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       })
     : [];
 
+  // 路径只存移动后的各格，绘制时补上棋子起点，不改变移动消耗。
+  const origin = activePreview && moverOf(activePreview.cid)?.pos;
   const polylinePoints = activePreview
-    ? activePreview.path
-        .map((p, i) => {
-          if (i === 0) return "";
-          return `${p.x * CELL + CELL / 2},${p.y * CELL + CELL / 2}`;
-        })
+    ? (origin ? [origin, ...activePreview.path] : activePreview.path)
+        .map(p => [(p.x + .5) * CELL, (p.y + .5) * CELL].join(","))
         .join(" ")
     : "";
 
@@ -1588,17 +1585,13 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
-                setHoverCard(null);
+                setLinkCid(undefined);
                 setTokenMenu({ cid: c.cid, x: e.clientX, y: e.clientY, sub: null });
               }}
-              onMouseEnter={(e) => {
-                // hover 浮动卡（批 1-10）：绘制/瞄准/强制移动模式下不弹出，避免遮挡交互
-                if (!sceneTool && !aim && !forcedMove) {
-                  const r = e.currentTarget.getBoundingClientRect();
-                  setHoverCard({ cid: c.cid, x: r.left + r.width / 2, y: r.top });
-                }
+              onMouseEnter={() => {
+                if (!sceneTool && !aim && !forcedMove) setLinkCid(c.cid);
               }}
-              onMouseLeave={() => setHoverCard((h) => (h?.cid === c.cid ? null : h))}
+              onMouseLeave={() => setLinkCid(id => id === c.cid ? undefined : id)}
             >
               <TokenArtImage combatant={c} />
               {(links.sources.has(c.cid)||links.targets.has(c.cid)) && <span className={"map-link-ring "+(links.sources.has(c.cid)?"source":"target")}/>}
@@ -1918,71 +1911,6 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         (() => {
           const target = combatants.find((c) => c.cid === artCid);
           return target ? <TokenArtDialog combatant={target} onClose={() => setArtCid(null)} /> : null;
-        })()}
-      {/* hover 浮动卡（批 1-10）：悬停棋子即显示 名称/HP(临时)/三防/状态+持续伤害（fixed 定位，避滚动裁剪） */}
-      {hoverCard &&
-        (() => {
-          const c = combatants.find((x) => x.cid === hoverCard.cid);
-          if (!c) return null;
-          const conds = c.conditions.filter((k) => k !== "bloodied");
-          const ongoing = c.ongoingDamage ?? [];
-          return (
-            <div className="es-token-hovercard" ref={el=>{
-              if(!el)return;
-              const rect=tokenEls.current.get(c.cid)?.getBoundingClientRect();
-              const width=el.offsetWidth,height=el.offsetHeight;
-              const x=rect?rect.left+rect.width/2:hoverCard.x,y=rect?.top??hoverCard.y;
-              el.style.left=Math.max(6,Math.min(x-width/2,window.innerWidth-width-6))+"px";
-              el.style.top=Math.max(6,Math.min(y-height>22?y-height-22:(rect?.bottom??y)+8,window.innerHeight-height-6))+"px";
-            }}>
-              <div className="es-token-hover-name">{displayName(c)} · {sizeLabel(c)}</div>
-              {c.summoned && <div>召出者 · {combatants.filter(x=>x.cid===c.summonerCid).map(displayName).join("")||"未绑定或已离场"}</div>}
-              <div className={"es-token-hover-hp" + (c.hp <= 0 ? " dead" : c.hp <= c.bloodied ? " low" : "")}>
-                HP {c.hp}/{c.maxHp}
-                {c.tempHp > 0 && <span className="es-token-hover-temp"> · 临时 +{c.tempHp}</span>}
-                {c.hp <= 0 ? "（濒死）" : c.hp <= c.bloodied ? "（重伤）" : ""}
-              </div>
-              <div className="es-token-hover-def">
-                AC {c.ac} · 强韧 {c.fort} · 反射 {c.ref} · 意志 {c.will}
-              </div>
-              {!!c.regeneration && <div>再生 {c.regeneration}</div>}
-              {(conds.length > 0 || ongoing.length > 0 || (c.effects?.length ?? 0) > 0) && (
-                <div className="es-token-hover-effects">
-                  {conds.map((k) => (
-                    <RuleTip
-                      key={k}
-                      kw={CONDITION_LABEL[k] ?? k}
-                      onOpenRules={onOpenRules}
-                      className={"es-token-hover-effect" + (COND_HARM.has(k) ? " harm" : " buff")}
-                    >
-                      {CONDITION_LABEL[k] ?? k}
-                      {(()=>{
-                        const meta=c.condUntil?.[k];
-                        const src=k==="marked"?markerOf(c,combatants):combatants.find(x=>x.cid===meta?.appliedBy);
-                        return (src?" · "+displayName(src):"")+(meta?.saveOn?" · 回合"+(meta.saveOn==="start"?"开始":"结束")+"豁免":meta?.dur?" · "+meta.dur:"");
-                      })()}
-                    </RuleTip>
-                  ))}
-                  {ongoing.map((od, i) => (
-                    <span key={"od" + i} className="es-token-hover-effect harm">
-                      持续{od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : ""}伤害 {od.value} · 回合{od.saveOn==="start"?"开始":"结束"}豁免
-                    </span>
-                  ))}
-                  {/* 批 4b-4：已挂载效果（全防御/奔跑/标记/再生…）与右栏/数据栏同步展示 */}
-                  {(c.effects ?? []).map((e, i) => (
-                    <span key={"eff" + i} className={"es-token-hover-effect "+(e.label==="擒抱"?"harm":e.kind==="note"?"note":"buff")}>
-                      {e.label}
-                      {e.duration ? `（${e.duration}）` : ""}
-                      {e.source && <small>来源 · {e.source}</small>}
-                    </span>
-                  ))}
-                </div>
-              )}
-              {Array.from(links.targets,([id,labels])=><div key={id} className="map-linked-target">
-                → {displayName(combatants.find(x=>x.cid===id)!)} · {labels.map(k=>CONDITION_LABEL[k as ConditionKey]??k).join("、")}
-              </div>)}
-            </div>
-          );
         })()}
     </>
   );
@@ -2397,23 +2325,3 @@ function condShort(k: string): string {
   };
   return map[k] ?? k.slice(0, 1);
 }
-
-/** 有害状态集合（批 1-10：状态胶囊带色，红=有害 / 蓝=增益；基础状态集内暂无纯增益，蓝类保留给后续） */
-const COND_HARM = new Set<ConditionKey>([
-  "blinded",
-  "dazed",
-  "deafened",
-  "dominated",
-  "dying",
-  "helpless",
-  "immobilized",
-  "marked",
-  "petrified",
-  "prone",
-  "restrained",
-  "slowed",
-  "stunned",
-  "surprised",
-  "unconscious",
-  "weakened",
-]);
