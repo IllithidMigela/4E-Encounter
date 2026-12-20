@@ -123,7 +123,7 @@ import {
 import { advanceActor, expiredConditionTargets, forcedStep } from "./battle/turn";
 import { runEffectTargetWithFlow } from "./battle/turnFlow";
 import { readFileAsDataUrl, compressDataUrlToBudget } from "./4ebuild/lib/image";
-import { cachePutImage, cacheGetImage, cacheDeleteImage } from "./4ebuild/lib/imageCache";
+import { cachePutImage, cacheGetImage } from "./4ebuild/lib/imageCache";
 import MonstersView from "./MonstersView";
 import CharactersView from "./characters/CharactersView";
 import CarBuildView from "./carbuild/CarBuildView";
@@ -5256,10 +5256,7 @@ export default function App() {
     setSceneToolState(null);
     bgSeq.current++; // 使进行中的背景图异步加载失效
     setMapBg(null);
-    setMapBgKey((prev) => {
-      if (prev) cacheDeleteImage(prev); // 清缓存，防 IndexedDB 孤儿键膨胀
-      return null;
-    });
+    setMapBgKey(null); // 已封存的遭遇可能仍引用这张图片
     setMapBgAlign({ offsetX: 0, offsetY: 0, scale: 1, baseW: 20 * CELL });
     setMapBgDlg(false);
     setLog([]);
@@ -5316,13 +5313,15 @@ export default function App() {
   const loadMapBg = useCallback(
     (key: string) => {
       const seq = ++bgSeq.current;
+      setMapBg(null);
       cacheGetImage(key).then((d) => {
         if (seq !== bgSeq.current) return;
         setMapBg(d ?? null);
         if (d) backfillBgAspect(d);
+        else pushLog("未能读取地图背景图。请检查本地存档或导入含原图的遭遇文件。", "warn");
       });
     },
-    [backfillBgAspect],
+    [backfillBgAspect, pushLog],
   );
 
   /** 读取图片文件并导入为地图背景：压缩 → 缓存 IndexedDB → 清空遭遇 → 进入进行阶段并打开对齐面板 */
@@ -5375,13 +5374,10 @@ export default function App() {
     [stage, clearEncounter, mapCols, pushLog],
   );
 
-  /** 移除地图背景图（删除 IndexedDB 缓存并清空状态） */
+  /** 移除地图背景图（仅解除当前遭遇的引用） */
   const removeMapBg = useCallback(() => {
     bgSeq.current++;
-    setMapBgKey((prev) => {
-      if (prev) cacheDeleteImage(prev);
-      return null;
-    });
+    setMapBgKey(null); // 已封存的遭遇可能仍引用这张图片
     setMapBg(null);
     setMapBgAlign({ offsetX: 0, offsetY: 0, scale: 1, baseW: 20 * CELL });
     setMapBgDlg(false);
