@@ -915,16 +915,29 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   // 有路径即显示按钮（哪怕非法）；按钮定位到落点格上方，避免与终点锚点重叠。
   // 落点在顶行时改为落到格子下方，防止超出地图被裁剪。
   const lastCell = activePreview && activePreview.path.length > 0 ? activePreview.path[activePreview.path.length - 1] : null;
-  const placeBelow = !!lastCell && lastCell.y === 0;
-  const showActions = !!activePreview && activePreview.path.length > 0 && !!lastCell;
-  const moveActions = showActions ? (
-    <div
-      className={"es-move-actions" + (placeBelow ? " below" : "")}
-      style={{
-        left: lastCell!.x * CELL + CELL / 2,
-        top: placeBelow ? (lastCell!.y + 1) * CELL : lastCell!.y * CELL,
-      }}
-    >
+  const actionsRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const bar = actionsRef.current, map = mapRef.current, wrap = wrapRef.current;
+    const area = bar?.offsetParent;
+    if (!lastCell || !bar || !map || !wrap || !area) return;
+    const position = () => {
+      const bounds = area.getBoundingClientRect(), grid = map.getBoundingClientRect();
+      const cell = grid.width / cols;
+      const x = grid.left - bounds.left + (lastCell.x + .5) * cell;
+      const y = grid.top - bounds.top + lastCell.y * cell;
+      const top = y > bar.offsetHeight + 8 ? y - bar.offsetHeight - 4 : y + cell + 4;
+      bar.style.left = Math.max(4, Math.min(x - bar.offsetWidth/2, bounds.width - bar.offsetWidth - 4))+"px";
+      bar.style.top = Math.max(4, Math.min(top, bounds.height - bar.offsetHeight - 4))+"px";
+    };
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(area);
+    observer.observe(bar);
+    wrap.addEventListener("scroll", position);
+    return () => { observer.disconnect(); wrap.removeEventListener("scroll", position); };
+  }, [lastCell, cols, zoom, pan, basePanX, basePanY]);
+  const moveActions = lastCell ? (
+    <div ref={actionsRef} className="es-move-actions">
       {/* B4：移动消耗组成（路径消耗 / 移动力；困难地形与水域已计入每格 2 点） */}
       <span
         style={{ fontSize: 11, opacity: 0.9, whiteSpace: "nowrap", background: "rgba(0,0,0,.55)", color: "#fff", borderRadius: 6, padding: "1px 6px" }}
@@ -933,7 +946,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         {pathMoveCost(activePreview!.path, costFor(activePreview!.cid), moverOf(activePreview!.cid)?.size ?? 1)} / {moveLimitOf(activePreview!.cid)} 点
       </span>
       {/* 批 2-3：1 格移动显示「快步」toggle（不引发借机攻击） */}
-      {showActions && ((editor && editor.path.length === 1) || (!dragConflict && activePreview!.path.length === 1)) && (
+      {((editor && editor.path.length === 1) || (!dragConflict && activePreview!.path.length === 1)) && (
         <button
           className={"es-move-shift" + (shiftMove ? " on" : "")}
           title="快步：只移动 1 格，不引发借机攻击"
@@ -1411,7 +1424,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               onCancelCalib();
             }}
           >
-            <div className="es-map-calib-tip">在图片上框选印刷网格的一个方格（Esc / 右键取消）</div>
+
             {calibRect && calibRect.width > 0 && (
               <div
                 className="es-map-calib-rect"
@@ -1505,8 +1518,8 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               />
             );
           })()}
-        {isLineTool(sceneTool) ? <EffectLineLayer mode={sceneTool} combatants={combatants} key={(sceneTool === "freeLine" ? "free" : "grid") + cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : sceneHint && <div className="es-obstacle-hint">{sceneHint}</div>}
-        {pendingName && <div className="es-pending-hint">在地图上点击放置「{pendingName}」</div>}
+        {isLineTool(sceneTool) ? <EffectLineLayer fog={fog} mode={sceneTool} combatants={combatants} key={(sceneTool === "freeLine" ? "free" : "grid") + cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : null}
+
 
         {combatants.map((c) =>
           c.pos ? (
@@ -1600,7 +1613,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
           ) : null,
         )}
 
-        {invalidHint && <div className={"es-drop-invalid" + (legal.ok ? "" : " long")}>{invalidHint}</div>}
+
 
         {/* 强制移动方向模式：当前移动对象周围的 8 方向箭头（实时校验：灰暗=不可达，数字=可移格数；点箭头移动 1 格） */}
         {forcedArrows && (
@@ -1660,7 +1673,6 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         )}
 
         {anchorDots}
-        {moveActions}
 
         {/* 瞄准模式：范围 / 效果线覆盖层 */}
         {auraShape && (
@@ -1711,46 +1723,10 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
           </>
         )}
 
-        {/* 放置期确认/取消条（批 2b-4）：zone=点中心后「完成」落地；wall=塑形 ≥2 格后「完成」落地 */}
-        {zoneBuild && (
-          <div className="es-zone-bar">
-            <span className="es-zone-bar-label">
-              {zoneBuild.kind === "wall"
-                ? `塑形墙体【${zoneBuild.attack.name}】· 连续点击直连（≥2 格）`
-                : (zoneBuild.movingId?"移动":"放置")+"区域【"+zoneBuild.attack.name+"】· "+(zoneBuild.manualArea?.mode==="close"?"点击选择起始空间左上格":"点击选择中心")}
-              {zoneBuild.seq.length > 0 && (
-                <b>
-                  {" · "}
-                  {zoneBuild.kind === "wall" ? `已塑形 ${zoneBuild.seq.length} 格` : `已选 ${zoneBuild.seq.length} 格`}
-                </b>
-              )}
-            </span>
-            <button
-              className="es-zone-confirm"
-              disabled={!zoneBuildValid}
-              title={zoneBuildValid ? "确认放置" : zoneBuild.kind === "wall" ? "墙至少需 2 格且直连无分叉" : "请先点击选择区域中心"}
-              onClick={(e) => {
-                e.stopPropagation();
-                onConfirmZoneBuild();
-              }}
-            >
-              完成
-            </button>
-            <button
-              className="es-zone-cancel"
-              title="取消放置"
-              onClick={(e) => {
-                e.stopPropagation();
-                onCancelZoneBuild();
-              }}
-            >
-              取消 ✕
-            </button>
-          </div>
-        )}
-
         </div>
       </div>
+    </div>
+      {moveActions}
       {/* 复制地图生成中遮罩：盖住捕获瞬间 transform:none 的布局变化，避免画面闪烁 */}
       {mapCopying && (
         <div className="es-map-copying">
@@ -1826,7 +1802,50 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
           </button>
         </div>
       )}
-    </div>
+      <div className="es-map-notices">
+        {calib && <div className="es-map-calib-tip">在图片上框选印刷网格的一个方格（Esc / 右键取消）</div>}
+        {!isLineTool(sceneTool) && sceneHint && <div className="es-obstacle-hint">{sceneHint}</div>}
+        {pendingName && <div className="es-pending-hint">在地图上点击放置「{pendingName}」</div>}
+        {invalidHint && <div className={"es-drop-invalid" + (legal.ok ? "" : " long")}>{invalidHint}</div>}
+      </div>
+        {/* 放置期确认/取消条（批 2b-4）：zone=点中心后「完成」落地；wall=塑形 ≥2 格后「完成」落地 */}
+        {zoneBuild && (
+          <div className="es-zone-bar">
+            <span className="es-zone-bar-label">
+              {zoneBuild.kind === "wall"
+                ? `塑形墙体【${zoneBuild.attack.name}】· 连续点击直连（≥2 格）`
+                : (zoneBuild.movingId?"移动":"放置")+"区域【"+zoneBuild.attack.name+"】· "+(zoneBuild.manualArea?.mode==="close"?"点击选择起始空间左上格":"点击选择中心")}
+              {zoneBuild.seq.length > 0 && (
+                <b>
+                  {" · "}
+                  {zoneBuild.kind === "wall" ? `已塑形 ${zoneBuild.seq.length} 格` : `已选 ${zoneBuild.seq.length} 格`}
+                </b>
+              )}
+            </span>
+            <button
+              className="es-zone-confirm"
+              disabled={!zoneBuildValid}
+              title={zoneBuildValid ? "确认放置" : zoneBuild.kind === "wall" ? "墙至少需 2 格且直连无分叉" : "请先点击选择区域中心"}
+              onClick={(e) => {
+                e.stopPropagation();
+                onConfirmZoneBuild();
+              }}
+            >
+              完成
+            </button>
+            <button
+              className="es-zone-cancel"
+              title="取消放置"
+              onClick={(e) => {
+                e.stopPropagation();
+                onCancelZoneBuild();
+              }}
+            >
+              取消 ✕
+            </button>
+          </div>
+        )}
+
       {/* 缩放控件：置于滚动容器 es-map-wrap 之外，absolute 锚定 es-map-area 右下角（见 styles.css），不随地图滚动/缩放偏移 */}
       <div className="es-map-zoom-controls" title="Ctrl+滚轮或点击缩放地图">
         <button className="es-map-zoom-btn es-map-copy-btn" onClick={copyMapToClipboard} title={mapCopied ? "已复制地图为 PNG" : "复制地图为 PNG 图片到剪贴板"}>

@@ -233,6 +233,7 @@ export function buildCharacterCombatant(c: RawD4e, ctx: BuildCharContext): Comba
     level,
     size: sizeToSquares(raceEntry?.size),
     sizeClass:raceEntry?.size,
+    vision: String((raceEntry as {vision?:string} | undefined)?.vision ?? ""),
     maxHp,
     bloodied,
     hp: currentHp,

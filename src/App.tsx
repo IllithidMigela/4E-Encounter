@@ -1,3 +1,4 @@
+import { visionBetween } from "./battle/vision";
 import { placeLowWall } from "./battle/lowWall";
 import { reachableCells } from "./battle/effectLine";
 import {planProtection,type ProtectionChoice} from "./battle/protection";
@@ -1786,37 +1787,20 @@ export default function App() {
     },
     [combatants, obstacles],
   );
-  /** P0-9：逐目标隐蔽等级（迷雾/隐形；近程与远程攻击才适用，由 AttackDialog 判断） */
+  /** 近战与远程攻击使用与视线工具相同的隐蔽判定。 */
   const concealForTargets = useCallback(
-    (targetIds: string[]): Record<string, "partial" | "total"> => {
+    (actor: Combatant, targetIds: string[]) => {
       const out: Record<string, "partial" | "total"> = {};
-      for (const tid of targetIds) {
-        const t = combatants.find((c) => c.cid === tid);
-        if (!t?.pos) continue;
-        // 隐形/隐蔽效果优先：隐形=全隐蔽；「获得隐蔽」=部分隐蔽
-        const effs = t.effects ?? [];
-        if (effs.some((e) => /隐形/.test(e.label) || /隐形/.test(e.raw ?? ""))) {
-          out[tid] = "total";
-          continue;
-        }
-        if (effs.some((e) => /隐蔽/.test(e.label) || /隐蔽/.test(e.raw ?? ""))) {
-          out[tid] = "partial";
-          continue;
-        }
-        // 迷雾/黑暗：按目标占格取最严重者（重雾/黑暗=全隐蔽；轻雾=部分隐蔽）
-        let level: "partial" | "total" | null = null;
-        for (let dy = 0; dy < t.size; dy++) {
-          for (let dx = 0; dx < t.size; dx++) {
-            const f = fog[t.pos.x + dx + "," + (t.pos.y + dy)];
-            if (f === "heavy" || f === "dark") level = "total";
-            else if (f === "light" && level === null) level = "partial";
-          }
-        }
-        if (level) out[tid] = level;
+      if (!actor.pos) return out;
+      for (const t of combatants) {
+        if (!t.pos || !targetIds.includes(t.cid)) continue;
+        const result = visionBetween({pos:actor.pos,size:actor.size,unit:actor},
+          {pos:t.pos,size:t.size,unit:t},obstacles,fog);
+        if (result.conceal) out[t.cid] = result.conceal;
       }
       return out;
     },
-    [combatants, fog],
+    [combatants, fog, obstacles],
   );
   /** 支付动作槽（开关关闭 = 免检）：返回扣除后的新预算；不足返回 null。
    * P0-6：晕眩（dazed）只能做一个动作 → 支付一次后所有槽位清空。 */
@@ -1837,7 +1821,7 @@ export default function App() {
       const coverByTarget = coverForTargets(attacker, attack, targetIds, anchorOverride);
       // P0-9：夹击 + 隐蔽（迷雾/隐形）
       const flankByTarget = flankForTargets(attacker, targetIds);
-      const concealByTarget = concealForTargets(targetIds);
+      const concealByTarget = concealForTargets(attacker,targetIds);
       setPendingAttack({ footprint, anchor:anchorOverride, attackerId: attacker.cid, attack, targetIds, rangeText, forced, coverByTarget, flankByTarget, concealByTarget });
       setAim(null);
       setAimSel([]);
@@ -4352,7 +4336,7 @@ export default function App() {
     const ids=targets.map(t=>t.cid);
     const coverByTarget=coverForTargets(actor,job.attack.attack,ids,pendingAttack.anchor);
     const flankByTarget=flankForTargets(actor,ids);
-    const concealByTarget=concealForTargets(ids);
+    const concealByTarget=concealForTargets(actor,ids);
     const changed=combatants.filter(c=>job.basis.has(c.cid) && (c.cid===actor.cid||ids.includes(c.cid)) &&
       job.basis.get(c.cid)!==attackBasis(c));
     const changedSpace=ids.some(id=>coverByTarget?.[id]!==pendingAttack.coverByTarget?.[id] ||

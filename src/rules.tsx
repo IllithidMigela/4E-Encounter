@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 // 批 4b-2：hover 联动万律——状态名/规则词 hover 弹迷你规则卡
 // 数据源：public/data/rules/index.json（rules:build 产物，万律书数据库）；懒加载并缓存。
 // 命中：关键词索引 → 标题精确/包含 → 正文首段含词（任中即取）；点击「查看全文」跳转万律全文。
@@ -125,8 +126,8 @@ export function RuleTip({
     (e: React.MouseEvent) => {
       const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
       setPos({
-        x: Math.min(r.left, window.innerWidth - 292),
-        y: Math.min(r.bottom + 6, window.innerHeight - 120),
+        x: Math.max(6, Math.min(r.left, window.innerWidth - 286)),
+        y: Math.max(6, r.bottom + 156 <= window.innerHeight ? r.bottom + 4 : r.top - 154),
       });
       setShow(true);
       if (timer.current) window.clearTimeout(timer.current);
@@ -139,8 +140,7 @@ export function RuleTip({
 
   const onLeave = useCallback(() => {
     if (timer.current) window.clearTimeout(timer.current);
-    setShow(false);
-    setHit(null);
+    timer.current = window.setTimeout(() => { setShow(false); setHit(null); }, 220);
   }, []);
 
   return (
@@ -148,8 +148,8 @@ export function RuleTip({
       <span className={className} onMouseEnter={onEnter} onMouseLeave={onLeave}>
         {children}
       </span>
-      {show && (
-        <div className="es-rule-tip" style={{ left: pos.x, top: pos.y }}>
+      {show && createPortal(
+        <div className="es-rule-tip" onMouseEnter={() => { if(timer.current) window.clearTimeout(timer.current); }} onMouseLeave={onLeave} style={{ left: pos.x, top: pos.y }}>
           {!hit ? (
             <div className="es-rule-tip-loading">查询万律…</div>
           ) : (
@@ -174,7 +174,7 @@ export function RuleTip({
               )}
             </>
           )}
-        </div>
+        </div>, document.body
       )}
     </>
   );

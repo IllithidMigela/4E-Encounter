@@ -1,10 +1,12 @@
+import { visionBetween } from "./vision";
 import { useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { interveningEnemies, tokenDistance, type Point } from "../engine";
-import type { Combatant, LineTool } from "../types";
+import type { Combatant, FogLevel, LineTool } from "../types";
 import { coverLines, effectLine, firstWallHit } from "./effectLine";
 
 interface Props {
+  fog: Record<string,FogLevel>;
   mode: LineTool;
   walls: ReadonlySet<string>;
   cols: number;
@@ -15,7 +17,7 @@ interface Props {
 
 const labels = {none:"无掩护", partial:"部分掩护 −2", superior:"超级掩护 −5", total:"无效果线"};
 
-export default function EffectLineLayer({ mode, walls, cols, rows, cell, combatants }: Props) {
+export default function EffectLineLayer({ mode, fog, walls, cols, rows, cell, combatants }: Props) {
   const [start,setStart] = useState<Point|null>(null);
   const [end,setEnd] = useState<Point|null>(null);
   const [locked,setLocked] = useState(false);
@@ -47,12 +49,20 @@ export default function EffectLineLayer({ mode, walls, cols, rows, cell, combata
     const enemies=mode==="coverLine" && ranged && a.unit && b.unit ?
       interveningEnemies(a.unit,b.unit,combatants) : undefined;
     const cover=mode==="coverLine" ? coverLines(a.pos,a.size,b.pos,b.size,walls,enemies,corner) : null;
-    const line=free ? null : effectLine(a.pos,b.pos,walls,a.size,b.size);
+    const sight=mode==="sightLine" ? visionBetween(a,b,walls,fog) : null;
+    const line=sight ? sight.line : free ? null : effectLine(a.pos,b.pos,walls,a.size,b.size);
     const from=line?.start ?? a.center, to=line?.end ?? b.center;
-    const hit=line ? null : firstWallHit(from,to,walls);
+    const hit=line ? null : firstWallHit(from,to,sight?.opaque ?? walls) ?? (sight ? to : null);
     const dist=free ? Math.hypot(to.x-from.x,to.y-from.y).toFixed(1) : tokenDistance(a.pos,a.size,b.pos,b.size);
     hint=dist+" 格 · "+(cover ? labels[cover.cover]+" · "+cover.blocked+"/4 受阻"
       : free ? (hit?"此线受阻":"此线畅通") : line?"有效果线":"无效果线");
+    if (sight) {
+      const effect=effectLine(a.pos,b.pos,walls,a.size,b.size);
+      const terrain=coverLines(a.pos,a.size,b.pos,b.size,walls);
+      const penalty=sight.conceal==="total"?"全隐蔽 −5":sight.conceal?"部分隐蔽 −2":"无隐蔽";
+      hint=[dist+" 格",sight.vision,line?"有视线":"无视线",effect?"有效果线":"无效果线",
+        effect && "地形"+labels[terrain.cover], ...sight.reasons, penalty].filter(Boolean).join(" · ");
+    }
     if (mode==="coverLine" && ranged && !enemies) hint+=" · 仅地形";
     drawing=<>
       {!free && [a,b].map(({pos,size},i)=><rect key={i} x={pos.x*cell} y={pos.y*cell}
@@ -94,7 +104,7 @@ export default function EffectLineLayer({ mode, walls, cols, rows, cell, combata
         </select>
       </div>}
       <strong>{hint}</strong>
-      <small>{free?"Shift 格心 · Alt 格角 · ":""}{locked?"点击重测 · ":""}右键退出</small>
+      <small>{mode==="sightLine"?"隐蔽减值仅限近战、远程 · ":""}{free?"Shift 格心 · Alt 格角 · ":""}{locked?"点击重测 · ":""}右键退出</small>
     </div>,area)}
   </>;
 }

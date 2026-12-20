@@ -9,9 +9,9 @@ export type AppView = "battle" | "flow" | "analyze" | "monsters" | "characters" 
 export type FogLevel = "light" | "heavy" | "dark" | "dim";
 
 /** 场景画笔工具 */
-export type LineTool = "freeLine" | "effectLine" | "coverLine";
+export type LineTool = "freeLine" | "effectLine" | "sightLine" | "coverLine";
 export function isLineTool(tool: TerrainTool): tool is LineTool {
-  return tool === "freeLine" || tool === "effectLine" || tool === "coverLine";
+  return tool === "freeLine" || tool === "effectLine" || tool === "sightLine" || tool === "coverLine";
 }
 
 export type TerrainTool =
@@ -36,6 +36,7 @@ export const TERRAIN_TOOLS: { key: Exclude<TerrainTool, null>; label: string; ic
   { key: "wall", label: "墙体", icon: "brick_wall", desc: "不可通行的墙/障碍，阻断移动与效果线。" },
   { key: "freeLine", label: "自由测线", icon: "straighten", desc: "点击两点测量。Shift 吸附格心，Alt 吸附格角，右键退出。" },
   { key: "effectLine", label: "效果线", icon: "timeline", desc: "点击两枚棋子或格子，寻找畅通的效果线。右键退出。" },
+  { key: "sightLine", label: "视线", icon: "visibility", desc: "点击观察者和目标，检查视线、效果线与隐蔽。" },
   { key: "coverLine", label: "掩护", icon: "shield", desc: "依次点击攻击者和目标，查看四角连线与掩护减值。右键退出。" },
   { key:"transparentWall",label:"透明墙",icon:"window",desc:"阻挡移动和效果线，但不遮挡视线。" },
   { key:"lowWall",label:"矮墙",icon:"fence",desc:"移到格子中央的横带或竖带预览，单击放置，再点同向移除。横穿时提供部分掩护，不截断效果线。移动成本按普通格处理，可另加困难地形。" },
@@ -502,6 +503,7 @@ export interface CombatantStats {
   /** 虚体：受到伤害减半（怪物「抗力」行常附带） */
   insubstantial?: boolean;
   /** 怪物数据原文（展示用） */
+  vision?: string;
   rawText?: string;
   /** 导入角色的信息（展示用） */
   char?: CharacterSummary;

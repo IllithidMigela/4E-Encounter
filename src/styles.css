@@ -2266,8 +2266,7 @@ body.es-no-grid .es-cell-color {
 
 .es-move-actions {
   position: absolute;
-  z-index: 20;
-  transform: translate(-50%, -100%); /* 底部贴落点格的上沿，向上浮出，避开终点锚点 */
+  z-index: 40;
   display: flex;
   gap: 6px;
   background: var(--md-sys-color-surface);
@@ -2276,10 +2275,6 @@ body.es-no-grid .es-cell-color {
   box-shadow: var(--md-elev-3);
 }
 
-.es-move-actions.below {
-  transform: translate(-50%, 0); /* 顶行落点：落到格子下方 */
-  top: calc(100% + 4px);
-}
 
 .es-move-confirm,
 .es-move-cancel {
@@ -10762,3 +10757,29 @@ body.es-no-grid .es-cell {
   border-bottom: 1px solid var(--md-sys-color-outline-variant);
 }
 .es-terrain-row > :first-child { justify-self: center; font-size: 20px; }
+
+/* 地图操作提示高于浮窗（30–39），保留菜单、对话框的优先级。 */
+.es-map-notices {
+  position:absolute; inset:8px 8px auto; z-index:40; pointer-events:none;
+  display:grid; justify-items:center; gap:5px;
+}
+.es-map-notices > div {
+  position:static; transform:none; max-width:100%; min-width:0;
+  white-space:normal; overflow-wrap:anywhere; text-align:center; border-radius:14px;
+}
+.es-line-tools, .es-aim-bar, .es-zone-bar, .es-map-copying {
+  z-index:40;
+}
+.es-line-tools, .es-zone-bar, .es-aim-bar {
+  max-width:calc(100% - 20px); white-space:normal; flex-wrap:wrap;
+  text-align:center; overflow-wrap:anywhere;
+}
+.es-line-tools > div { flex-wrap:wrap; justify-content:center; }
+.es-aim-bar { left:10px; }
+.es-aim-label, .es-zone-bar-label, .es-float-hint {
+  white-space:normal; overflow-wrap:anywhere;
+}
+.es-rule-tip {
+  box-sizing:border-box; max-width:calc(100vw - 12px);
+  max-height:min(150px, calc(100vh - 12px)); z-index:300;
+}

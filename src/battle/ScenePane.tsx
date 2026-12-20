@@ -58,7 +58,7 @@ export default function ScenePane({ currentTerrain, sceneTool, onSetSceneTool, m
         onClick={() => onSetSceneTool(sceneTool === key ? null : key)}
         title={t.desc}
       >
-        {["freeLine","effectLine","coverLine"].includes(key) ? <span className="material-symbols-outlined" style={{fontSize: 22}}>{t.icon}</span> :
+        {["freeLine","effectLine","sightLine","coverLine"].includes(key) ? <span className="material-symbols-outlined" style={{fontSize: 22}}>{t.icon}</span> :
         <span className={"es-scene-swatch es-sw-" + key} style={swatchBg ? { background: swatchBg } : undefined} />}
         <span>{t.label}</span>
       </button>
@@ -128,6 +128,7 @@ export default function ScenePane({ currentTerrain, sceneTool, onSetSceneTool, m
       <div className="es-scene-tools" style={{marginTop: 8}}>
         {toolBtn("freeLine")}
         {toolBtn("effectLine")}
+        {toolBtn("sightLine")}
         {toolBtn("coverLine")}
       </div>
 
