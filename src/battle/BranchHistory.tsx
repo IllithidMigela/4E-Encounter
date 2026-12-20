@@ -1,6 +1,24 @@
 import {useMemo,useState} from "react";
 import type {RollBranch} from "../rollBranches";
 
+import {describeRoll,RollHistory,type RollEvent} from "../rollHistory";
+
+export function RollDetails({dice}:{dice:RollEvent[]}){
+  if(!dice.length)return null;
+  try{
+    RollHistory.restore(dice);
+    return <details>
+      <summary>骰值履历 · {dice.length} 条</summary>
+      <ol>{dice.map(e=><li key={e.id}>
+        {e.key} · {describeRoll(e)}
+        {typeof e.branch==="string" && <small> · {e.choice==="correct"?"纠正":"新尝试"} · {e.branch}</small>}
+      </li>)}</ol>
+    </details>;
+  }catch{
+    return <p>骰值履历校验失败，请核对原始记录。</p>;
+  }
+}
+
 const pageSize=20;
 export function BranchHistory({branches}:{branches:RollBranch[]}){
   const [query,setQuery]=useState("");
@@ -31,7 +49,10 @@ export function BranchHistory({branches}:{branches:RollBranch[]}){
         </button>
         {open && <div style={{overflowWrap:"anywhere"}}><p>完整编号 {b.id}</p>
           {b.nodes.map((n,i)=><section key={i}><strong>第{n.round}轮 · {n.label}</strong>
-            {n.steps.map((step,j)=><p key={j}>{step.label}</p>)}
+            {n.steps.map((step,j)=><div key={j}><p>{step.label}</p>
+              {typeof step.detail==="string" && <p>{step.detail}</p>}
+              {step.dice && <RollDetails dice={step.dice}/>}
+            </div>)}
           </section>)}
         </div>}
       </section>

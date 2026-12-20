@@ -56,9 +56,19 @@ export default function OABar({ onProtect,history,kind, mover, provokers, ctx, a
     [history,provokers,mover.cid,kind]);
   const plan = planReactions(provokers, order, declined);
   const selected = plan?.filter(x => !x.skipped) ?? [];
-  const picked=selected.flatMap(({index})=>choices[index]?[choices[index].origin.id]:[]);
-  const awaiting=new Set(picked).size!==picked.length || selected.some(({index})=>
-    origins[index].length && !origins[index].some(o=>o.id===choices[index]?.origin.id));
+  // 嵌套反应返回后只从当前仍可用的历史中取值。
+  const activeChoices:Record<number,ReactionChoice>={};
+  const used=new Set<string>();
+  const awaiting=selected.some(({index})=>{
+    const choice=choices[index];
+    if(!origins[index].length)return false;
+    if(!choice)return true;
+    const origin=origins[index].find(o=>o.id===choice.origin.id);
+    if(!origin || used.has(origin.id) || (choice.mode==="correct" && !origin.valid))return true;
+    used.add(origin.id);
+    activeChoices[index]={origin,mode:choice.mode};
+    return false;
+  });
   const duplicate = enforceBudget && new Set(selected.map(x=>x.p.enemyCid)).size !== selected.length;
   const invalid = !autoResolve && selected.some(({index,p}) => {
     const face = Number(manualD20[index]);
@@ -71,7 +81,7 @@ export default function OABar({ onProtect,history,kind, mover, provokers, ctx, a
   function apply() {
     if (!plan || awaiting || invalid || duplicate || !selected.length) return;
     if (autoResults) return onApply(autoResults);
-    const results = settleReactions(plan, mover, ctx, autoResolve ? undefined : {manualD20,manualDmg},kind,choices);
+    const results = settleReactions(plan, mover, ctx, autoResolve ? undefined : {manualD20,manualDmg},kind,activeChoices);
     if (autoResolve) setAutoResults(results);
     else onApply(results);
   }
@@ -153,11 +163,12 @@ export default function OABar({ onProtect,history,kind, mover, provokers, ctx, a
                     const origin=origins[index].find(o=>o.id===id);
                     if(!origin || (mode!=="new" && mode!=="correct"))return;
                     setChoices(prev=>({...prev,[index]:{origin,mode}}));
-                    setManualD20(prev=>({...prev,[index]:mode==="correct"?String(origin.dice[0].total):""}));
+                    setManualDmg(prev=>({...prev,[index]:(mode==="correct"?origin.damageExpr:undefined) ?? p.power.damageExpr ?? ""}));
+                    setManualD20(prev=>({...prev,[index]:mode==="correct"?String(origin.face):""}));
                   }}>
                   <option disabled value="">选择纠正或新尝试</option>
                   {origins[index].flatMap(o=>[
-                    <option key={"c"+o.id} disabled={!o.valid} value={"correct:"+o.id}>纠正 · {o.valid?"d20 "+o.dice[0].total:"旧骰损坏"} · {o.id.slice(0,8)}</option>,
+                    <option key={"c"+o.id} disabled={!o.valid} value={"correct:"+o.id}>纠正 · {o.valid?"d20 "+o.face:"旧骰损坏"} · {o.id.slice(0,8)}</option>,
                     <option key={"n"+o.id} value={"new:"+o.id}>新尝试 · {o.id.slice(0,8)}</option>
                   ])}
                 </select>}
