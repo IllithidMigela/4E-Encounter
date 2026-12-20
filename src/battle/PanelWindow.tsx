@@ -1,3 +1,4 @@
+import {undoKey} from "./undoKey";
 // 面板独立窗口：与主窗口加载同一份 dist，只渲染被拖出的那一块面板。
 //
 // 数据全部来自主窗口推送的快照（PanelSnapshot），组件只负责显示；
@@ -38,6 +39,11 @@ export default function PanelWindow({ kind }: Props) {
     getPanelBridge()?.sendCommand(command);
   }, []);
 
+  useEffect(()=>{
+    const key=(e:KeyboardEvent)=>{if(undoKey(e)){e.preventDefault();send({type:"undoUnit",unitId:-1})}};
+    window.addEventListener("keydown",key);
+    return ()=>window.removeEventListener("keydown",key);
+  },[send]);
   const onFieldCount = useMemo(() => new Map(Object.entries(snap?.onFieldCount ?? {})), [snap?.onFieldCount]);
 
   if (!snap || snap.stage !== "run") {
@@ -105,8 +111,11 @@ export default function PanelWindow({ kind }: Props) {
         onSetTerrainOpacity={(v) => send({ type: "setTerrainOpacity", v })}
         monsters={snap.monsters}
         teams={snap.teams}
-        onAdd={(stats, team) => send({ type: "addCombatant", stats, team })}
+        combatants={snap.combatants}
+        onAdd={(stats, color, team) => send({ type: "addCombatant", stats, color, team })}
         onFieldCount={onFieldCount}
+        onSaveTeams={(teams) => send({ type: "saveTeams", teams })}
+        onAssignTeam={(cids, team) => send({ type: "assignTeam", cids, team })}
         parties={snap.parties}
         charPool={snap.charPool}
         // 车卡文件不能跨进程传 File：这里先读出文本，主窗口再还原成文件交给原导入流程

@@ -1,7 +1,8 @@
 import FreeWallLayer from "./battle/FreeWallLayer";
 import { panAxis } from "./battle/mapPan";
 import { lowWallAt } from "./battle/lowWall";
-import { effectLine, reachableCells } from "./battle/effectLine";
+import {interveningEnemies as aimEnemies} from "./engine";
+import { coverLines, effectLine, reachableCells } from "./battle/effectLine";
 import EffectLineLayer from "./battle/EffectLineLayer";
 // 方形网格地图：CSS Grid + 令牌绝对定位 + 移动预览（效果线 + 终点确认）+ 拖拽移动
 // 拖拽：按住棋子拖到落点 → 生成可编辑路径（每个格子中心有可拖动锚点）→ 点击确认落地
@@ -408,6 +409,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       cells: Set<string>; // 强高亮：近战范围 / 近程爆发 / 区域爆发
       ringCells: Set<string>; // 弱提示：射程环
       lineTo: Point | null; // 效果线终点
+      cover?:ReturnType<typeof coverLines>;
       trace: ReturnType<typeof effectLine>;
       lineOk: boolean;
       from: Point; // 效果线起点（攻击者中心 / 爆发起始格）
@@ -438,10 +440,11 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         const target = combatants.find(c => c.pos && hoverCell.x >= c.pos.x && hoverCell.x < c.pos.x+c.size &&
           hoverCell.y >= c.pos.y && hoverCell.y < c.pos.y+c.size);
         const pos=target?.pos ?? hoverCell, size=target?.size ?? 1;
+        if(target)out.cover=coverLines(attacker.pos,attacker.size,pos,size,blocked,aimEnemies(attacker,target,combatants));
         out.trace=effectLine(attacker.pos,pos,blocked,attacker.size,size);
         out.lineOk=!!out.trace && tokenDistance(attacker.pos,attacker.size,pos,size)<=pr.dist;
       }
-      out.label = `远程射程 ${pr.dist} 格（悬停查看效果线）`;
+      out.label = out.cover && hoverCell ? tokenDistance(attacker.pos,attacker.size,hoverCell,1)+"格 · "+({none:"无掩护",partial:"部分掩护 −2",superior:"超级掩护 −5",total:"无效果线"})[out.cover.cover]+" · "+out.cover.blocked+"/4 受阻" : `远程射程 ${pr.dist} 格（悬停查看效果线）`;
     } else if (pr.type === "close") {
       out.previewPoint = pr.areaKind === "blast" ? null : hoverCell; // 冲击只显示覆盖范围
       if (pr.areaKind === "blast") {
@@ -1711,6 +1714,11 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
             )}
             {aimView.lineTo && (
               <svg className="es-aim-line" width={cols * CELL} height={rows * CELL}>
+                {aimView.cover ? aimView.cover.rays.map(({end,blocked,enemy,partial},i)=>
+                  <line key={i} x1={aimView.cover!.start.x*CELL} y1={aimView.cover!.start.y*CELL}
+                    x2={end.x*CELL} y2={end.y*CELL} strokeWidth={3}
+                    stroke={blocked||!aimView.trace?"#dc4545":enemy||partial?"#ce7912":"#07866a"}
+                    strokeDasharray={blocked||enemy||partial||!aimView.trace?"7 4":undefined}/>) :
                 <line
                   x1={(aimView.trace?.start.x ?? aimView.from.x + .5) * CELL}
                   y1={(aimView.trace?.start.y ?? aimView.from.y + .5) * CELL}
@@ -1720,7 +1728,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
                   strokeWidth={3}
                   strokeDasharray="4 6"
                   strokeLinecap="round"
-                />
+                />}
               </svg>
             )}
           </>

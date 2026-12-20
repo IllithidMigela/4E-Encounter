@@ -2,11 +2,9 @@
 import { useState } from "react";
 import type { CombatantStats, Party, PartyMember } from "../types";
 import type { LogEntry } from "../types";
+import ColorSwatch from "./ColorSwatch";
 import NpcPickerDialog from "./NpcPickerDialog";
 import PartyPoolDialog from "./PartyPoolDialog";
-
-/** 棋子描边预设色（第一项为“无”） */
-const STROKES: (string | undefined)[] = [undefined, "#e5484d", "#f5a524", "#46a758", "#168fd4", "#7c5ce0", "#d43d8e"];
 
 export function nextMemberId(): string {
   return "m" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
@@ -40,11 +38,6 @@ export default function CharacterPane(props: Props) {
   const [nameDraft, setNameDraft] = useState("");
   const [poolPartyId, setPoolPartyId] = useState<string | null>(null);
   const [npcPartyId, setNpcPartyId] = useState<string | null>(null);
-
-  const cycleColor = (partyId: string, member: PartyMember) => {
-    const idx = STROKES.indexOf(member.color);
-    onMemberColor(partyId, member.id, STROKES[(idx + 1) % STROKES.length]);
-  };
 
   const subtitle = (s: CombatantStats): string => {
     const c = s.char;
@@ -127,11 +120,12 @@ export default function CharacterPane(props: Props) {
                         ＋
                       </button>
                     )}
-                    <button
-                      className={"es-char-color" + (m.color ? "" : " none")}
-                      title="点击更换棋子描边颜色"
-                      style={m.color ? { background: m.color } : undefined}
-                      onClick={(e) => { e.stopPropagation(); cycleColor(p.id, m); }}
+                    <ColorSwatch
+                      color={m.color}
+                      label="选择棋子描边颜色"
+                      clearTitle="清除描边颜色"
+                      onChange={(c) => onMemberColor(p.id, m.id, c)}
+                      onClear={() => onMemberColor(p.id, m.id, undefined)}
                     />
                     <button
                       className="es-char-del"

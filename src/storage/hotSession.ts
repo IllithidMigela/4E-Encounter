@@ -15,6 +15,9 @@ export interface HotSession {
   stage: "manage" | "run";
   /** 战斗日志（原样恢复，避免刷新后看不到刚才的判定过程） */
   log: unknown[];
+  undo?: import("../types").UndoUnit[];
+  diagnostics?: ReturnType<typeof import("../diagLog").diagnosticSnapshot>;
+  links?: [string,number | undefined][];
 }
 
 let dbPromise: Promise<IDBDatabase> | null = null;

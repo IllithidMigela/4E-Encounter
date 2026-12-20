@@ -80,7 +80,10 @@ export type PanelCommand =
   | { type: "setColorNote"; color: string; text: string }
   | { type: "setMapColor"; color: string }
   | { type: "setTerrainOpacity"; v: number }
-  | { type: "addCombatant"; stats: CombatantStats; team?: string }
+  /** 怪物编队增删改（新建/改名/删除/设色/移除成员）与自动成队标记 */
+  | { type: "saveTeams"; teams: MonsterTeam[] }
+  | { type: "assignTeam"; cids: string[]; team: string }
+  | { type: "addCombatant"; stats: CombatantStats; color?: string; team?: string }
   | { type: "placePartyMember"; partyId: string; stats: CombatantStats; color?: string }
   | { type: "importD4e"; files: { name: string; text: string }[] }
   | { type: "createParty" }

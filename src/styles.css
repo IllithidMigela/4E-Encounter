@@ -5743,6 +5743,23 @@ body.es-no-grid .es-cell-color {
   font-weight: 700;
 }
 
+/* 怪物名后的英文原名（如「阿拉巴，开路者 Allabar,Openerofthe Way」） */
+.es-mon-en,
+.es-team-row-en {
+  font-weight: 400;
+  font-size: 0.86em;
+  color: var(--md-sys-color-on-surface-variant);
+  word-break: break-word;
+}
+
+/* 怪物列表卡片：英文原名独占第二行 */
+.es-mon-card-title .es-mon-en-line {
+  display: block;
+  margin-top: 1px;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
 .es-mon-lvl {
   font-size: 11px;
   padding: 1px 6px;
@@ -8096,56 +8113,58 @@ body.es-no-grid .es-cell {
   background: conic-gradient(#e5484d 25%, #f5a524 25% 50%, #46a758 50% 75%, #168fd4 75%);
 }
 
-/* 描边色选择弹窗 */
-.es-color-pop-mask {
-  position: fixed;
+/* 颜色选择控件：色块 + 覆盖其上的原生取色 input（点击弹出系统调色器） + 清除角标 */
+.es-color-field {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  align-self: center;
+  border-radius: 999px;
+}
+.es-color-field > .es-char-color {
+  display: block;
+}
+.es-color-native {
+  position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.4);
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.es-color-native:focus-visible {
+  outline: none;
+}
+.es-color-field:focus-within {
+  box-shadow: 0 0 0 2px var(--md-sys-color-primary);
+}
+.es-color-clear {
+  position: absolute;
+  right: -5px;
+  top: -5px;
+  z-index: 1;
+  width: 12px;
+  height: 12px;
+  padding: 0;
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 120;
-}
-.es-color-pop {
-  background: var(--md-sys-color-surface-container-high);
   border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: var(--md-shape-m);
-  padding: 16px;
-  min-width: 236px;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.es-color-pop-title {
-  font-size: 14px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-.es-color-pop-mem {
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--md-sys-color-on-surface-variant);
-  background: var(--md-sys-color-surface);
   border-radius: 999px;
-  padding: 2px 10px;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 10px;
+  line-height: 1;
+  cursor: pointer;
 }
-.es-color-pop-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-}
-.es-color-pop-swatch {
-  width: 26px;
-  height: 26px;
-}
-.es-color-pop-swatch.sel {
-  box-shadow: 0 0 0 2px var(--md-sys-color-surface-container-high), 0 0 0 4px var(--md-sys-color-primary);
-}
-.es-color-pop-cancel {
-  align-self: flex-end;
+.es-color-clear:hover {
+  color: var(--md-sys-color-error);
+  border-color: var(--md-sys-color-error);
 }
 
 .es-char-del {
@@ -10748,4 +10767,113 @@ body.es-no-grid .es-cell {
 }
 .es-free-wall-tools button[aria-pressed="true"] {
   background:var(--md-sys-color-primary); color:var(--md-sys-color-on-primary);
+}
+
+/* ===== 怪物编队面板（布置桌面·怪物·怪物编队）：新建 / 识别场上怪物 / 设色 ===== */
+.es-team-view {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+}
+.es-team-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 8px;
+}
+.es-team-toolbar .md-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font: inherit;
+  font-size: 12px;
+  padding: 5px 9px;
+}
+.es-team-toolbar .md-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.es-team-toolbar .material-symbols-outlined { font-size: 16px; }
+.es-team-hint {
+  margin-top: 6px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.es-team-view .es-team-list { min-height: 0; overflow-y: auto; }
+.es-team-panel-head { gap: 6px; }
+.es-team-panel-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.es-team-panel-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: text;
+}
+.es-team-panel-name:hover { color: var(--md-sys-color-primary); }
+.es-team-rename {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 1px 5px;
+  border: 1px solid var(--md-sys-color-primary);
+  border-radius: 4px;
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+}
+.es-team-panel-del {
+  flex-shrink: 0;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.es-team-panel-del:hover {
+  color: var(--md-sys-color-error);
+  background: color-mix(in srgb, var(--md-sys-color-error) 12%, transparent);
+}
+.es-team-panel-del .material-symbols-outlined { font-size: 17px; }
+.es-team-entry .es-char-color {
+  width: 15px;
+  height: 15px;
+  border-width: 1.5px;
+}
+.es-team-entry-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+.es-team-entry .es-char-del { font-size: 14px; }
+.es-team-empty-add {
+  display: inline-flex;
+  align-items: center;
+  font: inherit;
+  font-size: 11.5px;
+  padding: 2px 8px;
+  margin-left: 4px;
+}
+.es-team-empty-add:disabled { opacity: 0.45; cursor: not-allowed; }
+
+/* 编队/成员颜色 → 地图棋子：彩色描边 + 外侧彩色投影圈，队伍归属一眼可见 */
+.es-token[style*="--tok-color"] {
+  border-color: var(--tok-color);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--tok-color) 60%, transparent);
 }

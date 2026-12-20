@@ -6,15 +6,13 @@ import { useMemo, useState } from "react";
 import type { Combatant, CombatantStats } from "./types";
 import type { MonsterTeam } from "./uiPrefs";
 import SidePanel from "./SidePanel";
+import ColorSwatch from "./battle/ColorSwatch";
 
 interface Props {
   monsters: CombatantStats[];
   teams: MonsterTeam[];
   onSaveTeams: (t: MonsterTeam[]) => void;
 }
-
-/** 棋子描边预设色（第一项为“无”）——与角色队伍保持一致 */
-const STROKES: (string | undefined)[] = [undefined, "#e5484d", "#f5a524", "#46a758", "#168fd4", "#7c5ce0", "#d43d8e"];
 
 /** 怪物身份键：优先条目 id（同名不同书/不同版本是不同单位），无 id 时退回名称 */
 function monsterKey(m: { id?: string; name: string }): string {
@@ -179,6 +177,7 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
       arr = arr.filter(
         (m) =>
           m.name.toLowerCase().includes(kw) ||
+          (m.nameEn ?? "").toLowerCase().includes(kw) ||
           monsterBooks(m).some((b) => b.toLowerCase().includes(kw)) ||
           (m.tier ?? "").toLowerCase().includes(kw) ||
           (m.role ?? "").toLowerCase().includes(kw) ||
@@ -237,29 +236,23 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
     onSaveTeams(teams.map((t) => (t.id === teamId ? { ...t, stats: t.stats.filter((s) => monsterKey(s) !== key) } : t)));
   };
 
-  // 描边色选择弹窗：目标为队伍颜色或队伍内某怪物（key=身份键，name=显示名，兼容旧存档按名称存的颜色）
-  const [colorFor, setColorFor] = useState<{ teamId: string; key?: string; name?: string } | null>(null);
-
-  const applyColor = (c: string | undefined) => {
-    if (!colorFor) return;
-    const { teamId, key, name } = colorFor;
-    if (key) {
-      onSaveTeams(
-        teams.map((t) => {
-          if (t.id !== teamId) return t;
-          const colors = { ...(t.memberColors ?? {}) };
-          if (c) colors[key] = c;
-          else {
-            delete colors[key];
-            if (name) delete colors[name]; // 旧存档按名称存的颜色一并清掉
-          }
-          return { ...t, memberColors: colors };
-        }),
-      );
-    } else {
-      onSaveTeams(teams.map((t) => (t.id === teamId ? { ...t, color: c } : t)));
-    }
-    setColorFor(null);
+  // 描边色：队伍色 / 队内某怪物的专属色（key=身份键，name=显示名，兼容旧存档按名称存的颜色）
+  const setTeamColor = (teamId: string, c: string | undefined) => {
+    onSaveTeams(teams.map((t) => (t.id === teamId ? { ...t, color: c } : t)));
+  };
+  const setMemberColor = (teamId: string, key: string, name: string | undefined, c: string | undefined) => {
+    onSaveTeams(
+      teams.map((t) => {
+        if (t.id !== teamId) return t;
+        const colors = { ...(t.memberColors ?? {}) };
+        if (c) colors[key] = c;
+        else {
+          delete colors[key];
+          if (name) delete colors[name]; // 旧存档按名称存的颜色一并清掉
+        }
+        return { ...t, memberColors: colors };
+      }),
+    );
   };
 
   // 队伍重命名（内联编辑）
@@ -288,16 +281,6 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
   );
 
   const targetValid = teams.some((t) => t.id === targetTeamId);
-
-  // 弹窗当前选中色
-  const currentColor = colorFor
-    ? colorFor.key
-      ? (() => {
-          const mc = teams.find((t) => t.id === colorFor.teamId)?.memberColors;
-          return mc?.[colorFor.key] ?? (colorFor.name ? mc?.[colorFor.name] : undefined);
-        })()
-      : teams.find((t) => t.id === colorFor.teamId)?.color
-    : undefined;
 
   return (
     <div className="es-view mon">
@@ -433,12 +416,16 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
                     </label>
                     <div className="es-mon-card-name">
                       <div className="es-mon-card-title">
-                        {m.name} {m.level !== undefined ? <span className="es-mon-lvl">{m.level}级</span> : <span className="es-mon-lvl es-mon-lvl--summon">召唤生物</span>}
-                        {m.source && (
-                          <span className="es-mon-book" title={"所属书目：" + monsterBooks(m).join("、")}>
-                            {m.source}{m.books && m.books.length > 1 ? ` +${m.books.length - 1}` : ""}
-                          </span>
-                        )}
+                        <span className="es-mon-card-title-main">
+                          <span>{m.name}</span>
+                          {m.level !== undefined ? <span className="es-mon-lvl">{m.level}级</span> : <span className="es-mon-lvl es-mon-lvl--summon">召唤生物</span>}
+                          {m.source && (
+                            <span className="es-mon-book" title={"所属书目：" + monsterBooks(m).join("、")}>
+                              {m.source}{m.books && m.books.length > 1 ? ` +${m.books.length - 1}` : ""}
+                            </span>
+                          )}
+                        </span>
+                        {m.nameEn && m.nameEn !== m.name ? <span className="es-mon-en es-mon-en-line">{m.nameEn}</span> : null}
                       </div>
                       <div className="es-mon-card-sub">
                         {[m.tier, m.role].filter(Boolean).join(" ")}{[m.tier, m.role].some(Boolean) ? " · " : ""}HP {m.maxHp} · AC {m.ac}/{m.fort}/{m.ref}/{m.will} · 速 {m.speed}
@@ -474,11 +461,12 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
             {teams.map((t) => (
               <div key={t.id} className={"es-team-card" + (expanded.has(t.id) ? " open" : "")}>
                 <div className="es-team-card-head" onClick={() => toggleExpanded(t.id)} title="展开/收起队伍详情">
-                  <button
-                    className={"es-char-color" + (t.color ? "" : " none")}
-                    style={t.color ? { background: t.color } : undefined}
-                    title="点击选择队伍描边色"
-                    onClick={(e) => { e.stopPropagation(); setColorFor({ teamId: t.id }); }}
+                  <ColorSwatch
+                    color={t.color}
+                    label="点击选择队伍描边色"
+                    clearTitle="清除队伍描边色"
+                    onChange={(c) => setTeamColor(t.id, c)}
+                    onClear={() => setTeamColor(t.id, undefined)}
                   />
                   {editingId === t.id ? (
                     <input
@@ -518,15 +506,17 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
                           title="点击在右侧查看详情"
                           onClick={() => setDetail(detail === st ? null : st)}
                         >
-                          <button
-                            className={"es-char-color" + (mc ? "" : " none")}
-                            style={mc ? { background: mc } : undefined}
-                            title="点击更换该怪物的描边色"
-                            onClick={(e) => { e.stopPropagation(); setColorFor({ teamId: t.id, key, name: st.name }); }}
+                          <ColorSwatch
+                            color={mc}
+                            label="点击更换该怪物的描边色"
+                            clearTitle="清除该怪物的描边色（跟随队伍色）"
+                            onChange={(c) => setMemberColor(t.id, key, st.name, c)}
+                            onClear={() => setMemberColor(t.id, key, st.name, undefined)}
                           />
                           <span className="es-team-row-body">
                             <span className="es-team-row-name">
                               {st.name}
+                              {st.nameEn && st.nameEn !== st.name ? <span className="es-team-row-en"> {st.nameEn}</span> : null}
                               {st.level !== undefined ? <span className="es-team-row-lvl">{st.level}级</span> : <span className="es-team-row-lvl es-team-row-lvl--summon">召唤生物</span>}
                               {g.count > 1 ? <b className="es-team-row-multi">×{g.count}</b> : ""}
                             </span>
@@ -566,36 +556,6 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
           )}
         </aside>
       </div>
-
-      {/* 描边色选择弹窗 */}
-      {colorFor && (
-        <div className="es-color-pop-mask" onClick={() => setColorFor(null)}>
-          <div className="es-color-pop" onClick={(e) => e.stopPropagation()}>
-            <div className="es-color-pop-title">
-              选择描边颜色
-              <span className="es-color-pop-mem">{colorFor.name ?? "整队"}</span>
-            </div>
-            <div className="es-color-pop-grid">
-              <button
-                key="none"
-                className="es-char-color none es-color-pop-swatch"
-                title="无描边"
-                onClick={() => applyColor(undefined)}
-              />
-              {STROKES.filter((s): s is string => !!s).map((c) => (
-                <button
-                  key={c}
-                  className={"es-char-color es-color-pop-swatch" + (currentColor === c ? " sel" : "")}
-                  style={{ background: c }}
-                  title={c}
-                  onClick={() => applyColor(c)}
-                />
-              ))}
-            </div>
-            <button className="md-btn es-color-pop-cancel" onClick={() => setColorFor(null)}>取消</button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }

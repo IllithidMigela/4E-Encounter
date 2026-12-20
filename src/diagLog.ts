@@ -13,6 +13,10 @@ type Entry = {
 const RING_MAX = 6000;
 let buffer: Entry[] = [];
 let installed = false;
+export const diagnosticSnapshot = () => buffer.slice();
+export function restoreDiagnostics(old:Entry[]){
+  buffer = [...old,...buffer].slice(-RING_MAX);
+}
 
 /** 追加一条任意分类的诊断记录（供全局导入调用，可在任意模块执行） */
 export function logEvt(kind: Entry["kind"], text: string): void {

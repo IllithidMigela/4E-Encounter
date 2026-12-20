@@ -1,7 +1,7 @@
 import type { TerrainKey } from "./terrainLegend";
 // 布置桌面栏：场景 / 怪物 / 角色 互斥 tab（可按面板设置只保留部分 tab），并可追加怪物 / 角色详情 tab
 import type { ReactNode } from "react";
-import type { CombatantStats, Party, PartyMember, TerrainTool } from "../types";
+import type { Combatant, CombatantStats, Party, PartyMember, TerrainTool } from "../types";
 import type { LogEntry } from "../types";
 import { SETUP_TABS, type MonsterTeam, type PanelKey, type SetupTabKey } from "../uiPrefs";
 import ScenePane from "./ScenePane";
@@ -34,8 +34,12 @@ interface Props {
   onSetTerrainOpacity: (v: number) => void;
   monsters: CombatantStats[];
   teams: MonsterTeam[];
-  onAdd: (stats: CombatantStats, team?: string) => void;
+  /** 场上棋子（怪物编队识别与描边色同步用） */
+  combatants: Combatant[];
+  onAdd: (stats: CombatantStats, color?: string, team?: string) => void;
   onFieldCount: Map<string, number>;
+  onSaveTeams: (teams: MonsterTeam[]) => void;
+  onAssignTeam: (cids: string[], team: string) => void;
   parties: Party[];
   charPool: CombatantStats[];
   onImportD4e: (files: File[]) => void;
@@ -106,7 +110,16 @@ export default function SetupPanel(props: Props) {
           />
         )}
         {active === "monster" && (
-          <MonsterPanel monsters={props.monsters} teams={props.teams} onAdd={props.onAdd} onFieldCount={props.onFieldCount} />
+          <MonsterPanel
+            monsters={props.monsters}
+            teams={props.teams}
+            combatants={props.combatants}
+            onAdd={props.onAdd}
+            onFieldCount={props.onFieldCount}
+            onSaveTeams={props.onSaveTeams}
+            onAssignTeam={props.onAssignTeam}
+            notify={props.notify}
+          />
         )}
         {active === "character" && (
           <CharacterPane

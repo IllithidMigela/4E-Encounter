@@ -100,6 +100,10 @@ function reachOf(a: AttackOption): number {
 }
 
 /** 敌人能否自动结算借机：无助/失去意识/震慑/石化/被支配 不能（被支配标注 DM 裁决）；目盲标注 DM 裁决。 */
+function opportunityReach(e:Combatant){
+  // 普通长兵器、体型和其他近战威能不会自动赋予威胁触及。
+  return e.attacks.some(a=>/威胁触及|威胁触及范围|threatening reach/i.test(a.name+" "+(a.trigger??""))) ? threatReachOf(e) : 1;
+}
 function oaEligible(e: Combatant, dm: string[]): boolean {
   if (e.conditions.includes("dazed") || e.conditions.includes("surprised")) return false;
   if (e.conditions.some((k) => k === "helpless" || k === "unconscious" || k === "stunned" || k === "petrified")) return false;
@@ -107,7 +111,7 @@ function oaEligible(e: Combatant, dm: string[]): boolean {
     dm.push(`${e.name} 被支配（DM 裁决是否借机）`);
     return false;
   }
-  if (e.conditions.includes("blinded")) dm.push(`${e.name} 目盲（DM 裁决借机）`);
+  if (e.conditions.includes("blinded")) return false;
   return true;
 }
 
@@ -144,14 +148,14 @@ export function detectMoveOA(mover: Combatant, path: Point[], ctx: TriggerCtx): 
   );
   for (const e of enemies) {
     if (!oaEligible(e, dm)) continue;
-    const reach = threatReachOf(e);
+    const reach = opportunityReach(e);
     const threat = threatCells(e.pos!, e.size, reach, ctx.cols, ctx.rows);
     let prevSpace = mover.pos;
     let prevHit = spaceIntersects(prevSpace, mover.size, threat);
     for (let i = 0; i < path.length; i++) {
       const next = path[i];
       const nextHit = spaceIntersects(next, mover.size, threat);
-      if (prevHit && (prevSpace.x !== next.x || prevSpace.y !== next.y)) {
+      if (prevHit && !losBlocked(e.pos!,prevSpace,ctx.obstacles,e.size,mover.size) && (prevSpace.x !== next.x || prevSpace.y !== next.y)) {
         const power = oaPowerOf(e);
         if (power) {
           out.push({ enemyCid: e.cid, power, atIndex: i, fromCell: { ...prevSpace } });
@@ -182,13 +186,13 @@ export function detectPowerOA(actor: Combatant, power: AttackOption, ctx: Trigge
   for (const e of ctx.combatants) {
     if (e.cid === actor.cid || !e.pos || sameTeam(e, actor, byCid) || e.hp <= 0) continue;
     if (!oaEligible(e, dm)) continue;
-    const reach = threatReachOf(e);
+    const reach = opportunityReach(e);
     const threat = threatCells(e.pos!, e.size, reach, ctx.cols, ctx.rows);
     let adjacent = false;
     for (const k of actorCells) {
       if (threat.has(k)) { adjacent = true; break; }
     }
-    if (adjacent) {
+    if (adjacent && !losBlocked(e.pos,actor.pos,ctx.obstacles,e.size,actor.size)) {
       const p = oaPowerOf(e);
       if (p) out.push({ enemyCid: e.cid, power: p, atIndex: 0, fromCell: { ...actor.pos } });
       else dm.push(`${e.name} 无借机威能（DM 裁决）`);

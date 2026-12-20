@@ -94,7 +94,8 @@ import { canAct, canMove, maxActionsPerTurn, saveModOf, flankingAllyOf } from ".
 import DebugConsole from "./battle/DebugConsole";
 import { parseDebugCommand, debugHelpText } from "./battle/debugCommands";
 import { battleBus } from "./battle/events";
-import { logEvt, resetDiagLog } from "./diagLog";
+import { undoKey } from "./battle/undoKey";
+import { diagnosticSnapshot, restoreDiagnostics, logEvt, resetDiagLog } from "./diagLog";
 import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, ownerTriggerCheck, hitReactionDetect, auraEffectTargets, auraCellsOf, applyOaDamage } from "./battle/triggers";
 import SurpriseDialog from "./battle/SurpriseDialog";
 import ManualInitiativeDialog from "./battle/ManualInitiativeDialog";
@@ -115,6 +116,7 @@ import { initiativeOrder } from "./core/initiative";
 import { followActive, reorderInitiative } from "./battle/initiativeEdit";
 import { CELL } from "./MapGrid";
 import { rotateBgAlignCW, rotateBgAlignCCW, type EncounterMeta, type EncounterSnapshot, type MapBgAlign } from "./battle/encounterLib";
+import { monsterKeyOf, resolveTeamColor, syncTeamTokenColors } from "./battle/monsterTeams";
 import { legacyPending, putEncounter, deleteEncounter, migrateLegacyEncounterLib } from "./storage/encounterDb";
 import { saveHotSession, loadHotSession, clearHotSession } from "./storage/hotSession";
 import {
@@ -768,6 +770,31 @@ export default function App() {
     resource:{actionPoint:false}
   }} : preferences,[preferences,manual]);
   const [teams, setTeams] = useState<MonsterTeam[]>(loadTeams);
+  // 怪物编队配色变化时同步地图棋子：带 `mt:${teamId}` 标记的棋子按「成员色 > 队伍色」更新描边与投影颜色
+  useEffect(() => {
+    setCombatants((prev) => syncTeamTokenColors(prev, teams));
+  }, [teams, setCombatants]);
+  /** 把指定场上棋子登记到怪物编队（自动识别成队时调用），并按编队当前配色立即上色 */
+  const assignTeamToTokens = useCallback(
+    (cids: string[], team: string) => {
+      if (cids.length === 0) return;
+      const set = new Set(cids);
+      const teamId = team.startsWith("mt:") ? team.slice(3) : "";
+      const t = teams.find((x) => x.id === teamId);
+      setCombatants((prev) =>
+        prev.map((c) => {
+          if (!set.has(c.cid)) return c;
+          const desired = t ? resolveTeamColor(t, monsterKeyOf(c), c.name) : undefined;
+          if (c.team === team && c.color === desired) return c;
+          const next: Combatant = { ...c, team };
+          if (desired) next.color = desired;
+          else delete next.color;
+          return next;
+        }),
+      );
+    },
+    [teams, setCombatants],
+  );
   const [parties, setParties] = useState<Party[]>(loadParties);
   // 角色池是角色卡界面与车卡存档的唯一数据源；旧版本可从队伍和独立车卡存档回收角色。
   const [charPool, setCharPool] = useState<CombatantStats[]>(loadInitialCharPool);
@@ -1239,7 +1266,7 @@ export default function App() {
   const rewindUndo = useCallback(
     (fromUnitId: number) => {
       const idx = undoStack.findIndex((u) => u.id === fromUnitId);
-      if (idx < 0) return;
+      if (idx < 0) {pushLog("此记录已超出可撤回范围。","warn");return;}
       const dropped = undoStack.slice(idx); // 含目标单元
       logEvt("op", `用户执行【撤回】，回滚到 "${dropped[0].label}" 操作之前（撤掉了 ${dropped.length} 个单元）`);
       // 反序还原受影响棋子的「操作前」快照（最后应用最先的快照=回到目标单元前）
@@ -1870,6 +1897,8 @@ export default function App() {
     [combatants, objects, pushLog],
   );
 
+  const extraPick=useRef<((cid:string)=>void)|null>(null);
+  useEffect(()=>{if(!aim)extraPick.current=null},[aim]);
   const handleAimPick = useCallback(
     (x: number, y: number) => {
       if (!aim) return;
@@ -2815,6 +2844,14 @@ export default function App() {
 
       // 0.5) 瞄准模式：点选目标 / 区域中心
       if (aim) {
+        if(extraPick.current){
+          const target=occupantAt(x,y);
+          if(!target)return;
+          extraPick.current(target.cid);
+          extraPick.current=null;
+          setAim(null);
+          return;
+        }
         handleAimPick(x, y);
         return;
       }
@@ -4362,26 +4399,26 @@ export default function App() {
 
   const reviewed=useRef(new WeakSet<object>());
   const declarations = useRef(new PowerDeclarations());
-  function recordManual(rows:ManualEntry[],picks:import("./battle/manualResponses").ResponsePick[]) {
+  function recordManual(rows:ManualEntry[],picks:import("./battle/manualResponses").ResponsePick[],response?:import("./battle/manualResponses").ResponsePick) {
     if (!pendingAttack || !manual) return;
-    const {attackerId,attack}=pendingAttack;
+    const {attackerId,attack}=response?.power?{attackerId:response.cid,attack:response.power}:pendingAttack;
     const actor=combatants.find(c=>c.cid===attackerId);
     if (!actor || rows.some(r=>!objects[r.cid] && !combatants.some(c=>c.cid===r.cid))) {
       pushLog("参战者已变化，请重新选择目标。","warn");
-      setPendingAttack(null);
+      if(!response)setPendingAttack(null);
       return;
     }
-    const payment=declarations.current.declare(pendingAttack,attack,actor.powerUses);
+    const payment=declarations.current.declare(response??pendingAttack,attack,actor.powerUses);
     if (payment.status==="duplicate") return;
     if (payment.status==="exhausted") {
       pushLog("威能次数已耗尽。","warn");
-      setPendingAttack(null);
+      if(!response)setPendingAttack(null);
       return;
     }
     const title=tokenName(actor,combatants)+" · "+KIND_LABEL[attack.kind]+"【"+attack.name+"】";
-    beginUndo(round,attackerId,title);
-    const immediate=attack.kind==="immediate" || rows.some(r=>r.followup==="即时动作");
-    const opportunity=rows.some(r=>r.followup==="借机动作");
+    beginUndo(round,response?turnOrder[turnIndex]:attackerId,title);
+    const immediate=response?.slot==="immediate" || attack.kind==="immediate" || rows.some(r=>r.followup==="即时动作");
+    const opportunity=response?.slot==="opportunity" || rows.some(r=>r.followup==="借机动作");
     if((immediate || opportunity) && attackerId!==turnOrder[turnIndex]){
       snapBefore(attackerId);
       const budget={...actor.actionBudget??freshActionBudget()};
@@ -4422,11 +4459,11 @@ export default function App() {
         });
       }
       const name=target?tokenName(target,combatants):objectAsTarget(object).name;
-      pushTurnLog(title+(row.segment===undefined?"":" · 追加 "+segment)+" → "+name+" · "+describeManual(row),row.result==="仅效果"?"normal":row.result==="未命中"?"miss":row.result==="重击"?"crit":"hit",
-        "action",attackerId,{act:row.followup==="自由动作"?"free":row.followup==="即时动作"?"immediate":row.followup==="借机动作"?"none":attack.kind,power:row.segment?.trim()||attack.name,targetIds:[row.cid]});
+      pushTurnLog((response?"响应【"+pendingAttack.attack.name+"】 · ":"")+title+(row.segment===undefined?"":" · 追加 "+segment)+" → "+name+" · "+describeManual(row),row.result==="仅效果"?"normal":row.result==="未命中"?"miss":row.result==="重击"?"crit":"hit",
+        response?"interrupt":"action",response?turnOrder[turnIndex]:attackerId,{actorId:attackerId,act:row.followup==="自由动作"?"free":row.followup==="即时动作"?"immediate":row.followup==="借机动作"?"none":attack.kind,power:row.segment?.trim()||attack.name,targetIds:[row.cid]});
     }
     commitUndo();
-    setPendingAttack(null);
+    if(!response)setPendingAttack(null);
   }
   /** 远程或区域威能先处理借机，再决定能否继续。 */
   const handleResolve = useCallback(
@@ -4824,7 +4861,7 @@ export default function App() {
       const isEffectLike = attack.attack === null && !attack.attackVar;
       const slot = actionSlotOf(attack.kind);
       // P0-6：状态约束动作入口（震慑/无助/失去意识/石化/支配不能行动）
-      if (slot) {
+      if (slot && !settings.manualMode) {
         const gate = canAct(attacker);
         if (!gate.ok) {
           pushLog(`${attacker.name} ${gate.reason}，无法使用【${attack.name}】。`, "warn");
@@ -4905,6 +4942,10 @@ export default function App() {
           if (tpSpec) {
             startTeleport(attacker, tpSpec.value && tpSpec.value > 0 ? tpSpec.value : 5);
             setPendingEffect(null);
+            return;
+          }
+          if(settings.manualMode && /自身|自己/.test(attack.target+" "+attack.range)){
+            setPendingAttack({attackerId,attack,targetIds:[attackerId],manualDamage:"0",rangeText:"自身",forced:false});
             return;
           }
           // 普通效果型威能（无灵气半径）→ 进入地图「强制移动模式」，移动结束后再结算效果
@@ -5877,12 +5918,14 @@ export default function App() {
       return saveHotSession({
         savedAt: Date.now(),
         snapshot: buildSnapshot(),
+        undo: undoStack, diagnostics: diagnosticSnapshot(),
+        links: flowNodes.map(n=>[n.id,n.undoUnitId]),
         currentEnc,
         stage,
         log,
       });
     };
-  }, [initReview, buildSnapshot, currentEnc, stage, log, pendingOA, pendingAttack, pendingEffect, effectMove, zoneBuild, startOrderPrompt, notices]);
+  }, [undoStack,flowNodes,initReview, buildSnapshot, currentEnc, stage, log, pendingOA, pendingAttack, pendingEffect, effectMove, zoneBuild, startOrderPrompt, notices]);
 
   useEffect(() => {
     window.__FIGHTFLOW_HOT__ = { save: () => hotSaveRef.current() };
@@ -5902,7 +5945,14 @@ export default function App() {
       if (!applyEncounterData(saved.snapshot as ParsedEncounter)) return;
       if (saved.currentEnc) setCurrentEnc(saved.currentEnc);
       if (saved.stage === "manage" || saved.stage === "run") setStage(saved.stage);
-      if (Array.isArray(saved.log)) setLog(saved.log as LogEntry[]);
+      const history=saved.undo??[];
+      const ids=new Set(history.map(u=>u.id));
+      setUndoStack(history);
+      undoSeqRef.current=Math.max(0,...ids);
+      if(saved.diagnostics) restoreDiagnostics(saved.diagnostics);
+      const links=new Map(saved.links);
+      setFlowNodes(nodes=>nodes.map(n=>({...n,undoUnitId:links.get(n.id)})));
+      if (Array.isArray(saved.log)) setLog((saved.log as LogEntry[]).map(e=>e.undo && !ids.has(e.undo)?{...e,undo:undefined}:e));
       void clearHotSession(saved);
       pushLog("界面已刷新，遭遇状态已从热存档恢复。", "normal");
     })();
@@ -6059,7 +6109,7 @@ export default function App() {
       <>
         <div className="es-battle-tools">
           {manual && <button className={"es-top-tool"+(reminders.length?" on":"")} title={reminders.join("\n")||"记录威能、管理效果和豁免"}
-            disabled={!!(pendingAttack||pendingEffect||pendingOA||startOrderPrompt||zoneBuild||aim||effectMove||pendingPlace||teleportMode)} onClick={()=>setDesk(true)}>手动速记{reminders.length?" · "+reminders.length:""}</button>}
+            disabled={!!(pendingAttack||pendingEffect||pendingOA||startOrderPrompt||zoneBuild||aim||effectMove||pendingPlace||teleportMode)} onClick={()=>setDesk(true)}>效果与待办{reminders.length?" · "+reminders.length:""}</button>}
           <div className="es-top-tools">
             <button className={"es-top-tool" + (setupActive ? " on" : "")} onClick={() => goLeftTab("setup")}>桌面工具</button>
             <button className={"es-top-tool" + (turnOpen ? " on" : "")} onClick={() => goLeftTab("turn")}>回合栏</button>
@@ -6098,6 +6148,17 @@ export default function App() {
   }, [effectMove]);
 
   // 遭遇流整页视图的数据投影：地图/待决点读当前状态；节点读持久化记录（不再每次从日志临时投影）
+  const undoLatest=()=>{
+    if(view!=="battle" || stage!=="run" || pendingAttack || pendingOA || pendingEffect || aim || zoneBuild || effectMove || startOrderPrompt || undoRef.current || moveSessionRef.current || desk || initReview) return;
+    const last=undoStack.at(-1);
+    if(last) undoUnit(last.id);
+  };
+  useEffect(()=>{
+    function key(e:KeyboardEvent){ if(undoKey(e)){e.preventDefault();undoLatest()} }
+    window.addEventListener("keydown",key);
+    window.addEventListener("battle-undo",undoLatest);
+    return ()=>{window.removeEventListener("keydown",key);window.removeEventListener("battle-undo",undoLatest)};
+  });
   const undoUnitIds = useMemo(() => undoStack.map((u) => u.id), [undoStack]);
   const flowProjection = buildBattleFlow({
     combatants,
@@ -6325,7 +6386,7 @@ export default function App() {
                 onAddNote={onAddNote}
                 onDeathSave={onDeathSave}
                 onSpendActionPoint={onSpendActionPoint}
-                onUndoUnit={undoUnit}
+                onUndoUnit={id=>id===-1?undoLatest():undoUnit(id)}
                 onUndoTurn={undoTurn}
                 onSurprise={surprise}
                 stage={stage}
@@ -6361,6 +6422,11 @@ export default function App() {
                 onDeleteEncounter={removeFromLib}
                 onOpenEncounter={openEncounter}
                 onAddCombatant={addCombatant}
+                onSaveTeams={(next) => {
+                  setTeams(next);
+                  saveTeams(next);
+                }}
+                onAssignTeam={assignTeamToTokens}
                 onPlacePartyMember={placePartyMember}
                 onImportD4e={importD4eToPool}
                 onCreateParty={createParty}
@@ -6559,6 +6625,12 @@ export default function App() {
       {pendingAttack && !pendingOA && !resumePower.current && combatants.some(c=>c.cid===pendingAttack.attackerId) && (
         manual && !pendingAttack.review ?
         <ManualAttack key={JSON.stringify([pendingAttack.attackerId,pendingAttack.attack.key,pendingAttack.targetIds])}
+          picking={!!aim}
+          pick={(id,power,callback)=>{
+            extraPick.current=callback;
+            setAim({attackerId:id,attack:power});
+            setAimSel([]);setAimOrigin(null);setAimArea(null);setMovePreview(null);setSceneToolState(null);
+          }}
           preset={pendingAttack.manualDamage}
           current={turnOrder[turnIndex]} source={combatants.find(c=>c.cid===pendingAttack.attackerId)!}
           ctx={{combatants,cols:mapCols,rows:mapRows,obstacles}}

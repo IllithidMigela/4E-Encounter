@@ -164,7 +164,11 @@ export interface BattleViewProps {
   /** 整回合回滚（撤销该棋子某一回合的全部操作） */
   onUndoTurn: (cid: string, round: number) => void;
   onSurprise: () => void;
-  onAddCombatant: (stats: CombatantStats, team?: string) => void;
+  /** 保存怪物编队（新建/改名/删除/设色/移除成员） */
+  onSaveTeams: (teams: MonsterTeam[]) => void;
+  /** 把场上指定棋子登记到怪物编队（`mt:${teamId}`），自动识别场上怪物成队时调用 */
+  onAssignTeam: (cids: string[], team: string) => void;
+  onAddCombatant: (stats: CombatantStats, color?: string, team?: string) => void;
   onPlacePartyMember: (partyId: string, stats: CombatantStats, color?: string) => void;
   onImportD4e: (files: File[]) => void;
   onCreateParty: () => void;
@@ -228,7 +232,7 @@ export default function BattleView(props: BattleViewProps) {
     onApplyDamageTo, onApplyHealTo,
     onRemove, onSetAttacks, onSetSceneTool, onRollInitiative, onManualInitiative, onEndTurn,
     autoActionBudget, onAction, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onDeathSave, onSpendActionPoint,
-    onUndoUnit, onUndoTurn, onSurprise, onAddCombatant, onPlacePartyMember, onImportD4e, onCreateParty,
+    onUndoUnit, onUndoTurn, onSurprise, onAddCombatant, onSaveTeams, onAssignTeam, onPlacePartyMember, onImportD4e, onCreateParty,
     onRenameParty, onDeleteParty, onAddPartyMember, onRemovePartyMember, onMemberColor, onOpenCharacter, onOpenRules, notify,
     leftTab, turnOpen, closeTurn, leftOpen, sideOpen, initiativeOpen, onSetInitiativeOpen, leftSetupTab, onSetLeftSetupTab, sideTab, onSetSideTab, panelLayout, rosterOpen, onCancelPendingPlace,
     onSetLeftOpen, onSetSideOpen, onToggleRoster, onRotateMap, onRotateMapCCW,
@@ -545,7 +549,13 @@ export default function BattleView(props: BattleViewProps) {
         onSetTerrainOpacity(cmd.v);
         break;
       case "addCombatant":
-        onAddCombatant(cmd.stats, cmd.team);
+        onAddCombatant(cmd.stats, cmd.color, cmd.team);
+        break;
+      case "saveTeams":
+        onSaveTeams(cmd.teams);
+        break;
+      case "assignTeam":
+        onAssignTeam(cmd.cids, cmd.team);
         break;
       case "placePartyMember":
         onPlacePartyMember(cmd.partyId, cmd.stats, cmd.color);
@@ -909,8 +919,11 @@ export default function BattleView(props: BattleViewProps) {
                     onSetTerrainOpacity={onSetTerrainOpacity}
                     monsters={monsters}
                     teams={teams}
+                    combatants={combatants}
                     onAdd={onAddCombatant}
                     onFieldCount={onFieldCount}
+                    onSaveTeams={onSaveTeams}
+                    onAssignTeam={onAssignTeam}
                     parties={parties}
                     charPool={charPool}
                     onImportD4e={onImportD4e}
@@ -983,8 +996,11 @@ export default function BattleView(props: BattleViewProps) {
                 onSetTerrainOpacity={onSetTerrainOpacity}
                 monsters={monsters}
                 teams={teams}
+                combatants={combatants}
                 onAdd={onAddCombatant}
                 onFieldCount={onFieldCount}
+                onSaveTeams={onSaveTeams}
+                onAssignTeam={onAssignTeam}
                 parties={parties}
                 charPool={charPool}
                 onImportD4e={onImportD4e}

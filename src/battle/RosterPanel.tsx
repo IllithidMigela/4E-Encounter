@@ -1,3 +1,4 @@
+import {defModOf} from "../engine";
 // 底栏·全员数据：遭遇中所有参战者的速查表格（先攻/防御/生命/回复力/异常状态）
 // 底栏形态同屏最多显示约 5 行，超出可滚动；表头最右角格按钮可将表格展开填满中间内容栏（不覆盖左右栏）。
 // 掷过先攻后按先攻轮序展示；未掷则保持加入顺序。点击行可查看该棋子的详情。
@@ -301,10 +302,10 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
                     {c.initResult != null ? c.initResult : fmtMod(c.init)}
                   </td>
                   <td hidden>{hidden ? "—" : c.level ?? "—"}</td>
-                  <td>{hidden ? "—" : c.ac}</td>
-                  <td>{hidden ? "—" : c.fort}</td>
-                  <td>{hidden ? "—" : c.ref}</td>
-                  <td>{hidden ? "—" : c.will}</td>
+                  <td>{hidden ? "—" : c.ac+defModOf(c,"ac")}</td>
+                  <td>{hidden ? "—" : c.fort+defModOf(c,"fort")}</td>
+                  <td>{hidden ? "—" : c.ref+defModOf(c,"ref")}</td>
+                  <td>{hidden ? "—" : c.will+defModOf(c,"will")}</td>
                   {/* HP 列：点击浮层微调（隐藏详情时不可点，避免露出数值） */}
                   <td
                     className={"c-hp" + (hidden ? "" : " es-roster-interact" + (dead ? " hp-dead" : bloodied ? " hp-low" : ""))}

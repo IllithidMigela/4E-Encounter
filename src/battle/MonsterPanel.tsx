@@ -1,13 +1,20 @@
-// 怪物面板（布置桌面·怪物）：怪物库（搜索+筛选+点击进入放置模式）与 怪物编队（双栏条目，点“+”放图并减数）
+// 怪物面板（布置桌面·怪物）：怪物库（搜索+筛选+点击进入放置模式）与 怪物编队（新建/识别场上怪物/改名/设色/双栏条目放图）
 import { useMemo, useState } from "react";
-import type { CombatantStats } from "../types";
+import type { Combatant, CombatantStats, LogEntry } from "../types";
 import type { MonsterTeam } from "../uiPrefs";
 import { fmtMod } from "../engine";
+import {
+  monsterKeyOf,
+  newTeamId,
+  resolveTeamColor,
+  statsFromCombatant,
+  unassignedFieldMonsters,
+  uniqueTeamName,
+} from "./monsterTeams";
+import ColorSwatch from "./ColorSwatch";
 
 /** 怪物身份键：优先条目 id（同名不同书是不同单位），无 id 时退回名称 */
-function monsterKey(m: { id?: string; name: string }): string {
-  return m.id ?? m.name;
-}
+const monsterKey = monsterKeyOf;
 
 /** 怪物所属书目（DDI 条目多书；现有条目 source） */
 function monsterBooks(m: CombatantStats): string[] {
@@ -18,13 +25,20 @@ function monsterBooks(m: CombatantStats): string[] {
 interface Props {
   monsters: CombatantStats[];
   teams: MonsterTeam[];
-  /** team：所属怪物编队 id（批 8 队伍判定）；怪物库直放时不传 → 默认怪物队 "monster" */
-  onAdd: (stats: CombatantStats, team?: string) => void;
+  /** 当前场上棋子（用于「识别场上怪物」与编队成员描边色回写） */
+  combatants?: Combatant[];
+  /** 放置一只怪物：color 为编队解析出的描边色（可空）；team 为所属队伍标识（怪物编队 `mt:${teamId}`） */
+  onAdd: (stats: CombatantStats, color?: string, team?: string) => void;
   /** 场上已放置棋子计数（怪物键＝`monster|怪物id`，同名不同书分别计数；队伍成员为 `队伍id|名称`），键不存在即未上场 */
   onFieldCount: Map<string, number>;
+  /** 保存怪物编队（新建 / 改名 / 删除 / 设色 / 移除成员） */
+  onSaveTeams: (teams: MonsterTeam[]) => void;
+  /** 把指定场上棋子登记到某怪物编队（`mt:${teamId}`），自动识别成队时调用 */
+  onAssignTeam: (cids: string[], team: string) => void;
+  notify?: (text: string, tone?: LogEntry["tone"]) => void;
 }
 
-export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: Props) {
+export default function MonsterPanel({ monsters, teams, combatants, onAdd, onFieldCount, onSaveTeams, onAssignTeam, notify }: Props) {
   const [sub, setSub] = useState<"library" | "team">("library");
   const [q, setQ] = useState("");
   // 筛选状态（与 MonstersView 怪物库一致）
@@ -171,6 +185,91 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
     [teams],
   );
 
+  // ---------- 怪物编队编辑（在本栏内直接新建 / 识别场上怪物 / 改名 / 设色） ----------
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [draftName, setDraftName] = useState("");
+
+  /** 地图上尚未编队的怪物棋子 */
+  const unassigned = useMemo(() => unassignedFieldMonsters(combatants ?? [], teams), [combatants, teams]);
+
+  const createTeam = () => {
+    const id = newTeamId();
+    const name = uniqueTeamName("未命名编队", teams);
+    onSaveTeams([...teams, { id, name, stats: [] }]);
+    // 立即进入改名，方便直接命名
+    setEditingId(id);
+    setDraftName(name);
+  };
+
+  /** 自动识别地图上的怪物：把尚未编队的怪物按条目分组，组成一支新编队并标记上场棋子 */
+  const detectFieldMonsters = () => {
+    if (unassigned.length === 0) {
+      notify?.("地图上没有未编队的怪物。", "warn");
+      return;
+    }
+    const id = newTeamId();
+    const name = uniqueTeamName("场上编队", teams);
+    const team: MonsterTeam = { id, name, stats: unassigned.map(statsFromCombatant) };
+    onSaveTeams([...teams, team]);
+    onAssignTeam(
+      unassigned.map((c) => c.cid),
+      `mt:${id}`,
+    );
+    notify?.(`已识别场上 ${unassigned.length} 只怪物，组成编队「${name}」。`, "normal");
+  };
+
+  /** 把地图上未编队的怪物并入已有编队（空编队/补员用） */
+  const fillTeamFromField = (team: MonsterTeam) => {
+    if (unassigned.length === 0) {
+      notify?.("地图上没有未编队的怪物。", "warn");
+      return;
+    }
+    onSaveTeams(teams.map((t) => (t.id === team.id ? { ...t, stats: [...t.stats, ...unassigned.map(statsFromCombatant)] } : t)));
+    onAssignTeam(
+      unassigned.map((c) => c.cid),
+      `mt:${team.id}`,
+    );
+    notify?.(`已把场上 ${unassigned.length} 只未编队怪物并入「${team.name}」。`, "normal");
+  };
+
+  const startRename = (team: MonsterTeam) => {
+    setEditingId(team.id);
+    setDraftName(team.name);
+  };
+
+  const commitRename = () => {
+    if (!editingId) return;
+    const id = editingId;
+    const nm = draftName.trim() || "未命名编队";
+    setEditingId(null);
+    const cur = teams.find((t) => t.id === id);
+    if (cur && cur.name !== nm) onSaveTeams(teams.map((t) => (t.id === id ? { ...t, name: nm } : t)));
+  };
+
+  const removeMemberGroup = (teamId: string, key: string) => {
+    onSaveTeams(teams.map((t) => (t.id === teamId ? { ...t, stats: t.stats.filter((s) => monsterKey(s) !== key) } : t)));
+  };
+
+  /** 设置整队颜色（undefined = 清除） */
+  const setTeamColor = (teamId: string, c: string | undefined) => {
+    onSaveTeams(teams.map((t) => (t.id === teamId ? { ...t, color: c } : t)));
+  };
+  /** 设置/清除队内某类怪物的专属颜色（title 传显示名，兼容旧存档按名称存色） */
+  const setMemberColor = (teamId: string, key: string, name: string | undefined, c: string | undefined) => {
+    onSaveTeams(
+      teams.map((t) => {
+        if (t.id !== teamId) return t;
+        const memberColors = { ...(t.memberColors ?? {}) };
+        if (c) memberColors[key] = c;
+        else {
+          delete memberColors[key];
+          if (name) delete memberColors[name]; // 旧存档按名称存的颜色一并清掉
+        }
+        return { ...t, memberColors };
+      }),
+    );
+  };
+
   return (
     <div className="es-mon">
       <div className="es-lib-tabs">
@@ -286,7 +385,10 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
               >
                 <div className="es-library-item-name es-library-item-name--meta">
                   <span className="es-library-item-title">
-                    <span className="es-library-item-text">{m.name}</span>
+                    <span className="es-library-item-text">
+                      {m.name}
+                      {m.nameEn && m.nameEn !== m.name ? <span className="es-mon-en"> {m.nameEn}</span> : null}
+                    </span>
                     {m.source && (
                       <span className="es-library-item-book" title={"所属书目：" + monsterBooks(m).join("、")}>
                         {m.source}{m.books && m.books.length > 1 ? ` +${m.books.length - 1}` : ""}
@@ -315,57 +417,146 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
           </div>
         </>
       ) : (
-        <div className="es-team-list">
-          {teams.length === 0 && (
-            <div className="es-library-empty">还没有怪物编队。请到「怪物」页创建编队，再回到这里逐个放入地图。</div>
-          )}
-          {teamGroups.map(({ team, groups }) => (
-            <div key={team.id} className="es-team-panel">
-              <div className="es-team-panel-head">
-                <span className="es-team-panel-name">{team.name}</span>
-                <span className="es-team-panel-count">{team.stats.length} 只</span>
-              </div>
-              <div className="es-team-2col">
-                {groups.map(([key, { stats, count: total }]) => {
-                  // “剩余/已有”统一以地图实有数为准：剩余 = 编队总数 − 场上同一条目实有只数
-                  const onField = onFieldCount.get("monster|" + key) ?? 0;
-                  const remain = total - onField;
-                  const canAdd = remain > 0;
-                  return (
-                    <div
-                      key={key}
-                      className={"es-team-entry" + (canAdd ? "" : " empty") + (onField > 0 ? " placed" : "")}
-                      title={
-                        canAdd
-                          ? `场上有 ${onField}/${total} 只，还可放 ${remain} 只：点「＋」放一只到地图`
-                          : `<${stats.name}> 编队配额已用尽（场上 ${onField} 只）：需先从地图移除才能再放`
-                      }
-                    >
-                      <div className="es-team-entry-info">
-                        <div className="es-team-entry-name">
-                          {stats.name}
-                          {stats.level !== undefined && <span className="es-library-item-level">{stats.level}级</span>}
-                          {stats.source && <span className="es-team-entry-book" title={"所属书目：" + monsterBooks(stats).join("、")}>{stats.source}</span>}
-                          {onField > 0 && <span className="es-char-member-badge">已有{onField > 1 ? `×${onField}` : ""}</span>}
-                        </div>
-                        <div className="es-team-entry-sub">
-                          {stats.role ?? "怪物"} · 剩余 {Math.max(0, remain)}/{total}
-                        </div>
-                      </div>
+        <div className="es-team-view">
+          <div className="es-team-toolbar">
+            <button className="md-btn es-btn-sm" onClick={createTeam} title="新建一个空的怪物编队（可立即改名）">
+              <span className="material-symbols-outlined">group_add</span> 新建编队
+            </button>
+            <button
+              className="md-btn es-btn-sm"
+              onClick={detectFieldMonsters}
+              disabled={unassigned.length === 0}
+              title={
+                unassigned.length > 0
+                  ? `把地图上尚未编队的 ${unassigned.length} 只怪物按种类组成新编队，并给它们设色做准备`
+                  : "地图上没有未编队的怪物：先从怪物库放置怪物；已在编队里的怪物保留原编队"
+              }
+            >
+              <span className="material-symbols-outlined">travel_explore</span> 识别场上怪物{unassigned.length > 0 ? `（${unassigned.length}）` : ""}
+            </button>
+          </div>
+          <div className="es-team-hint">给编队或其中怪物设色后，地图上该编队棋子的描边与投影会同步变色。</div>
+          <div className="es-team-list">
+            {teams.length === 0 && (
+              <div className="es-library-empty">还没有怪物编队。点「新建编队」创建，或点「识别场上怪物」把地图上的怪物自动组成编队。</div>
+            )}
+            {teamGroups.map(({ team, groups }) => (
+              <div key={team.id} className="es-team-panel">
+                <div className="es-team-panel-head">
+                  <div className="es-team-panel-title">
+                    <ColorSwatch
+                      color={team.color}
+                      label="设置编队颜色（地图上该编队棋子随即同步描边与投影颜色）"
+                      clearTitle="清除编队颜色"
+                      onChange={(c) => setTeamColor(team.id, c)}
+                      onClear={() => setTeamColor(team.id, undefined)}
+                    />
+                    {editingId === team.id ? (
+                      <input
+                        className="es-team-rename"
+                        autoFocus
+                        value={draftName}
+                        onChange={(e) => setDraftName(e.target.value)}
+                        onBlur={commitRename}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === "Enter") commitRename();
+                          else if (e.key === "Escape") {
+                            setEditingId(null);
+                            setDraftName("");
+                          }
+                        }}
+                        onClick={(e) => e.stopPropagation()}
+                      />
+                    ) : (
+                      <span className="es-team-panel-name" title="点击重命名" onClick={() => startRename(team)}>
+                        {team.name}
+                      </span>
+                    )}
+                    <span className="es-team-panel-count">{team.stats.length} 只</span>
+                  </div>
+                  <button
+                    className="es-team-panel-del"
+                    title="删除该编队（地图上的棋子保留）"
+                    onClick={() => onSaveTeams(teams.filter((t) => t.id !== team.id))}
+                  >
+                    <span className="material-symbols-outlined">delete</span>
+                  </button>
+                </div>
+                <div className="es-team-2col">
+                  {groups.length === 0 && (
+                    <div className="es-library-empty">
+                      空编队：从怪物库放怪物到地图后，
                       <button
-                        className="md-btn add"
-                        title="放一只到地图"
-                        disabled={!canAdd}
-                        onClick={() => onAdd(stats, `mt:${team.id}`)}
+                        className="md-btn es-btn-sm es-team-empty-add"
+                        disabled={unassigned.length === 0}
+                        title={unassigned.length > 0 ? `把地图上 ${unassigned.length} 只未编队怪物并入此编队` : "地图上没有未编队的怪物"}
+                        onClick={() => fillTeamFromField(team)}
                       >
-                        <span className="material-symbols-outlined">add</span>
+                        把场上未编队怪物（{unassigned.length}）加入
                       </button>
                     </div>
-                  );
-                })}
+                  )}
+                  {groups.map(([key, { stats, count: total }]) => {
+                    // “剩余/已有”统一以地图实有数为准：剩余 = 编队总数 − 场上同一条目实有只数
+                    const onField = onFieldCount.get("monster|" + key) ?? 0;
+                    const remain = total - onField;
+                    const canAdd = remain > 0;
+                    const memberColor = team.memberColors?.[key] ?? team.memberColors?.[stats.name];
+                    const tokenColor = resolveTeamColor(team, key, stats.name);
+                    return (
+                      <div
+                        key={key}
+                        className={"es-team-entry" + (canAdd ? "" : " empty") + (onField > 0 ? " placed" : "")}
+                        title={
+                          canAdd
+                            ? `场上有 ${onField}/${total} 只，还可放 ${remain} 只：点「＋」放一只到地图`
+                            : `<${stats.name}> 编队配额已用尽（场上 ${onField} 只）：需先从地图移除才能再放`
+                        }
+                      >
+                        <ColorSwatch
+                          color={memberColor}
+                          label={memberColor ? "该怪物在此编队中的专属颜色（清除后跟随编队颜色）" : "设置该怪物在此编队中的专属颜色（未设时跟随编队颜色）"}
+                          clearTitle="跟随编队颜色"
+                          onChange={(c) => setMemberColor(team.id, key, stats.name, c)}
+                          onClear={() => setMemberColor(team.id, key, stats.name, undefined)}
+                        />
+                        <div className="es-team-entry-info">
+                          <div className="es-team-entry-name">
+                            {stats.name}
+                            {stats.nameEn && stats.nameEn !== stats.name ? <span className="es-mon-en"> {stats.nameEn}</span> : null}
+                            {stats.level !== undefined && <span className="es-library-item-level">{stats.level}级</span>}
+                            {stats.source && <span className="es-team-entry-book" title={"所属书目：" + monsterBooks(stats).join("、")}>{stats.source}</span>}
+                            {onField > 0 && <span className="es-char-member-badge">已有{onField > 1 ? `×${onField}` : ""}</span>}
+                          </div>
+                          <div className="es-team-entry-sub">
+                            {stats.role ?? "怪物"} · 剩余 {Math.max(0, remain)}/{total}
+                          </div>
+                        </div>
+                        <div className="es-team-entry-actions">
+                          <button
+                            className="md-btn add"
+                            title="放一只到地图（带编队描边色）"
+                            disabled={!canAdd}
+                            onClick={() => onAdd(stats, tokenColor, `mt:${team.id}`)}
+                          >
+                            <span className="material-symbols-outlined">add</span>
+                          </button>
+                          <button
+                            className="es-char-del"
+                            title="从编队移除这类怪物"
+                            onClick={() => removeMemberGroup(team.id, key)}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          ))}
+            ))}
+          </div>
         </div>
       )}
     </div>

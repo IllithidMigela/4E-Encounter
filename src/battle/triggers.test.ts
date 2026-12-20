@@ -63,6 +63,16 @@ describe("detectMoveOA：逐格检测的批量与去重", () => {
   const mover = () => mk("pc", { kind: "pc", pos: { x: 1, y: 1 } });
   const enemyAt = (cid: string, x: number, y: number) => mk(cid, { pos: { x, y }, attacks: [mkPower("斩击")] });
 
+  it("银叶的长距离威能不扩大普通借机范围，实体墙阻断借机",()=>{
+    const m=mover(), e=enemyAt("银叶",3,3);
+    e.attacks.push({...mkPower("远击"),range:"近战5"});
+    const ctx=ctxOf([m,e]);
+    expect(detectMoveOA(m,[{x:2,y:1},{x:3,y:1}],ctx)).toHaveLength(0);
+    e.pos={x:1,y:2};
+    expect(detectMoveOA(m,[{x:2,y:1}],ctx)).toHaveLength(1);
+    ctx.obstacles.add("H1,2");
+    expect(detectMoveOA(m,[{x:2,y:1}],ctx)).toHaveLength(0);
+  });
   it("晕眩与被突袭者都不能借机", () => {
     for (const condition of ["dazed","surprised"] as const) {
       const m = mover(), e = enemyAt("e", 0, 0);
