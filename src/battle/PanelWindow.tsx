@@ -10,6 +10,7 @@ import InitiativeBar from "./InitiativeBar";
 import SetupPanel from "./SetupPanel";
 import TurnPanel from "./TurnPanel";
 import TokenSidePanel from "./TokenSidePanel";
+import RosterCopyButtons from "./RosterCopyButtons";
 import RosterPanel from "./RosterPanel";
 import { getPanelBridge, type PanelCommand, type PanelKind, type PanelSnapshot } from "./panelBridge";
 
@@ -19,6 +20,9 @@ interface Props {
 
 /** 怪物 / 角色详情面板：动作全部按「本面板展示的棋子」定位，不受主窗口当前选中影响 */
 export default function PanelWindow({ kind }: Props) {
+  const [compact, setCompact] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const [opacity, setOpacity] = useState(100);
   const [snap, setSnap] = useState<PanelSnapshot | null>(null);
 
   useEffect(() => {
@@ -176,7 +180,31 @@ export default function PanelWindow({ kind }: Props) {
   }
 
   return (
-    <div className="es-panelwin es-panelwin--roster">
+    <div className={"es-panelwin es-panelwin--roster es-float-win--roster" + (compact ? " is-compact" : "")}>
+      <header className="es-float-head">
+        <span className="material-symbols-outlined es-float-icon">table_chart</span>
+        <span className="es-float-title">战斗数据</span>
+        <input type="range" className="es-panel-opacity" min={20} max={100} value={opacity}
+          aria-label="战斗数据窗口不透明度" title={"窗口不透明度 " + opacity + "%"}
+          onChange={e => {
+            setOpacity(e.currentTarget.valueAsNumber);
+            getPanelBridge()?.setRosterOpacity?.(e.currentTarget.valueAsNumber);
+          }} />
+        <button className="es-float-btn" aria-pressed={compact} title={compact ? "恢复完整视图" : "精简视图"}
+          onClick={() => setCompact(value => !value)}>
+          <span className="material-symbols-outlined">{compact ? "open_in_full" : "close_fullscreen"}</span>
+        </button>
+        <RosterCopyButtons />
+        <button className="es-float-btn" title="收回主窗口" onClick={() => getPanelBridge()?.dockSelf()}>
+          <span className="material-symbols-outlined">open_in_browser</span>
+        </button>
+        <button className="es-float-btn" title="最小化" onClick={() => getPanelBridge()?.minimizeRoster?.()}>
+          <span className="material-symbols-outlined">remove</span>
+        </button>
+        <button className="es-float-btn" title="关闭独立窗口" onClick={() => window.close()}>
+          <span className="material-symbols-outlined">close</span>
+        </button>
+      </header>
       <RosterPanel
         combatants={snap.combatants}
         turnOrder={snap.turnOrder}
@@ -187,9 +215,8 @@ export default function PanelWindow({ kind }: Props) {
         onToggleCondition={(cid, k) => send({ type: "toggleCondition", cid, k })}
         onPatchCid={(cid, patch) => send({ type: "patchCid", cid, patch })}
         onSetInitiative={(cid, total) => send({ type: "setInitiative", cid, total })}
-        expanded
-        hideExpand
-        onToggleExpanded={() => undefined}
+        expanded={expanded}
+        onToggleExpanded={() => setExpanded(value => !value)}
         onRemove={(cid) => send({ type: "remove", cid })}
       />
     </div>

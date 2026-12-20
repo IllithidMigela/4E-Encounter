@@ -33,5 +33,7 @@ contextBridge.exposeInMainWorld("fightflow", {
   onCommand: (cb) => subscribe("ff:command", cb),
 
   // ---- 面板窗口用：收回主窗口（关掉本窗口，主窗口恢复内嵌浮窗） ----
+  setRosterOpacity: (value) => ipcRenderer.send("ff:roster-opacity", value),
+  minimizeRoster: () => ipcRenderer.send("ff:roster-minimize"),
   dockSelf: () => ipcRenderer.send("ff:panel-dock"),
 });

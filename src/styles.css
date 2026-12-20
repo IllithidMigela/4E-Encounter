@@ -10360,7 +10360,10 @@ body.es-no-grid .es-cell {
 
 /* 战斗数据窗口：表格铺满，隐藏给底栏用的拖拽手柄 */
 .es-panelwin--roster {
-  padding: 8px 10px 10px;
+  --pane-tint: var(--md-sys-color-surface);
+}
+.es-panelwin--roster .es-float-head {
+  cursor: default;
 }
 .es-panelwin--roster .es-roster-bar {
   flex: 1;

@@ -48,7 +48,7 @@ export default function RosterCopyButtons() {
   const [busy, setBusy] = useState<number | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
   async function copy(button: HTMLButtonElement, index: number) {
-    const table = button.closest(".es-float-win")?.querySelector<HTMLTableElement>(".es-roster-table");
+    const table = button.closest(".es-float-win, .es-panelwin--roster")?.querySelector<HTMLTableElement>(".es-roster-table");
     if (!table || busy !== null) return;
     setBusy(index);
     setCopied(null);

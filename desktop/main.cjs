@@ -560,6 +560,14 @@ function registerPanelIpc() {
     if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send("ff:command", command);
   });
 
+  ipcMain.on("ff:roster-opacity", (event, value) => {
+    if (panelIdOf(event.sender) !== "roster" || !Number.isFinite(value)) return;
+    BrowserWindow.fromWebContents(event.sender)?.setOpacity(Math.max(0.2, Math.min(1, value / 100)));
+  });
+  ipcMain.on("ff:roster-minimize", (event) => {
+    if (panelIdOf(event.sender) === "roster") BrowserWindow.fromWebContents(event.sender)?.minimize();
+  });
+
   // 面板窗口自己要求收回（面板里的「收回主窗口」按钮）
   ipcMain.on("ff:panel-dock", (event) => {
     const id = panelIdOf(event.sender);

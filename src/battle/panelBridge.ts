@@ -114,6 +114,8 @@ export interface DesktopBridge {
   requestSnapshot(): void;
   sendCommand(command: PanelCommand): void;
   onCommand(cb: (command: PanelCommand) => void): () => void;
+  setRosterOpacity?(value: number): void;
+  minimizeRoster?(): void;
   dockSelf(): void;
 }
 
