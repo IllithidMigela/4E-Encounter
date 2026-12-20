@@ -834,8 +834,8 @@ function canonicalRange(raw) {
     if (mm) return `远程${mm[1]}`;
     mm = t.match(/触及\s*(\d+)/);
     if (mm) return `近战${mm[1]}`;
-    // 兜底：压空格
-    return t.replace(/\s+/g, "");
+    // 兜底：保留词间空格（供译文库按原文精确匹配；压缩空格会导致英文片段无法翻译）
+    return t.replace(/\s+/g, " ").trim();
   };
   if (multi) {
     const parts = s.split(/或|\bor\b/i).map(normOne).filter(Boolean);

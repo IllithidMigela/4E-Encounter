@@ -10,6 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
+const normTables = new WeakMap();
 export const DDI_ZH_STORE_PATH = join(__dirname, "ddi-zh.json");
 
 /** 读取译文库；不存在时返回 null（调用方据此跳过翻译，保持英文骨架） */
@@ -176,8 +177,11 @@ function walkDescContent(label, content, visit) {
       if (rep != null) { changed = true; return `（${rep}）`; }
       return whole;
     });
-    if (out.replace(/（[^（）]*）/g, "").match(/(?<![.\w])[A-Za-z]{2,}/) && !/\bvs\.?\s*(AC|Fortitude|Reflex|Will|强韧|反射|意志)\b/i.test(out)) {
-      // 仍含非 vs. 的英文（射程/加值异常写法）→ 整段按 prose 单位处理
+    const leftover = out
+      .replace(/（[^（）]*）/g, "")
+      .replace(/\bvs\.?\s*(AC|Fortitude|Reflex|Will|强韧|反射|意志)\b/gi, "");
+    if (/(?<![.\w])[A-Za-z]{2,}/.test(leftover)) {
+      // 仍含英文（射程/目标说明等）→ 整段按 prose 单位处理
       const rep = visit({ kind: "prose", key: content, text: content });
       if (rep != null) return rep;
     }
@@ -213,9 +217,38 @@ export function applyDdiZh(entry, store) {
   const KIND_TABLE = { name: "names", power: "powers", species: "species", keywords: "keywords", targets: "targets", prose: "prose" };
   const look = (kind, key) => {
     const table = store[KIND_TABLE[kind] ?? kind];
-    if (table && Object.prototype.hasOwnProperty.call(table, key)) {
-      const v = table[key];
-      if (typeof v === "string" && v.length) return v;
+    if (table) {
+      if (Object.prototype.hasOwnProperty.call(table, key)) {
+        const v = table[key];
+        if (typeof v === "string" && v.length) return v;
+      }
+      // 译文库部分条目的首字母大小写与骨架不一致：按首字母大小写变体回退查找
+      if (typeof key === "string" && key.length > 1) {
+        const lk = key[0].toLowerCase() + key.slice(1);
+        const uk = key[0].toUpperCase() + key.slice(1);
+        for (const alt of [lk, uk]) {
+          if (alt !== key && Object.prototype.hasOwnProperty.call(table, alt)) {
+            const v = table[alt];
+            if (typeof v === "string" && v.length) return v;
+          }
+        }
+      }
+      // 译文库部分攻击行键由旧版骨架压掉空格生成：按去空白+忽略大小写归一后回退查找
+      if (typeof key === "string") {
+        let nm = normTables.get(table);
+        if (!nm) {
+          nm = new Map();
+          for (const [k, v] of Object.entries(table)) {
+            if (typeof v === "string" && v.length) {
+              const nk = k.replace(/\s+/g, "").toLowerCase();
+              if (!nm.has(nk)) nm.set(nk, v);
+            }
+          }
+          normTables.set(table, nm);
+        }
+        const v = nm.get(key.replace(/\s+/g, "").toLowerCase());
+        if (typeof v === "string" && v.length) return v;
+      }
     }
     missing.push({ kind, key });
     return null;
