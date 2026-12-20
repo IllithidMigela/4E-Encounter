@@ -1,21 +1,24 @@
 # 依赖与构建产物（别人可通过 npm install 重新生成）
 node_modules/
 dist/
+release/
+build/
+*.enc.json
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+# 已追踪的数据仍由 Git 显示差异，新增生成资料需单独审核
+/public/data/
 
 # 本地缓存与临时目录
 .npm-cache-local/
 .pnpm-store-local/
-.tmp-compile/
-.tmp-test/
-.tmp-validate/
 .trae/
 
-# 一次性调试脚本
-.tmp-rules.mjs
-inspect-noise.mjs
-inspect-titles.mjs
-inspect-type.mjs
-_probe-sub.mjs
+# AI 模型配置（含 apiKey，绝不入库）
+flow.llm.json
 
 # 编辑器 / 系统
 .vscode/
