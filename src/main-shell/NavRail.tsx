@@ -36,7 +36,7 @@ export default function NavRail({ modeButton, view, onView, debugOpen, onToggleD
         </button>
       ))}
       <div className="es-nav-bottom">
-          {modeButton}
+          {encounterOpen && modeButton}
           {encounterOpen && showDebug && (
             <button
               className={"es-nav-item" + (debugOpen ? " on" : "")}
