@@ -8,7 +8,7 @@
   "description": "D&D 4E 中文社区遭遇战模拟器（DM 工具型，与车卡器并行）",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/copy-data.mjs && node scripts/import-creatures.mjs && node scripts/import-ddi.mjs && node scripts/build-rules.mjs && node scripts/clean-dist.mjs && tsc --noEmit && vite build && node scripts/touch-build-stamp.mjs",
+    "build": "node scripts/copy-data.mjs && node scripts/build-mm1.mjs && node scripts/import-creatures.mjs && node scripts/import-ddi.mjs && node scripts/build-rules.mjs && node scripts/clean-dist.mjs && tsc --noEmit && vite build && node scripts/touch-build-stamp.mjs",
     "preview": "vite preview",
     "desktop": "electron .",
     "desktop:dev": "node scripts/desktop-dev.mjs",
@@ -21,6 +21,7 @@
     "copy-data": "node scripts/copy-data.mjs",
     "4ebuild:sync": "node scripts/sync-4ebuild.mjs",
     "rules:build": "node scripts/build-rules.mjs",
+    "mm1:build": "node scripts/build-mm1.mjs",
     "rules:query": "node scripts/query-rules.mjs",
     "creatures:build": "node scripts/build-creatures.mjs",
     "creatures:check": "node scripts/build-creatures.mjs",

@@ -6,8 +6,10 @@ import RulesQuickSearch from "./rules/RulesQuickSearch";
 import "./rules/manual.css";
 import "./encyclopedia.css";
 
-const sections = ["万律书", "玩家手册1", "城主手册1", "玩家资源", "表格速查", "全部搜索"] as const;
+const sections = ["万律书", "玩家手册1", "城主手册1", "怪物图鉴1", "玩家资源", "表格速查", "全部搜索"] as const;
 type Section = typeof sections[number];
+const bookTabs = ["万律书", "玩家手册1", "城主手册1", "怪物图鉴1"] as const;
+const isBookTab = (s: Section): s is typeof bookTabs[number] => (bookTabs as readonly string[]).includes(s);
 
 export default function Encyclopedia({ layout, initialQuery = "", deploy }: { initialQuery?: string; deploy: (name: string) => boolean; layout: "single" | "double" }) {
   const [section, select] = useState<Section>("万律书");
@@ -26,7 +28,7 @@ export default function Encyclopedia({ layout, initialQuery = "", deploy }: { in
           onClick={() => select(name)}>{name}</button>)}
       </nav>
     </header>
-    {(section === "万律书" || section === "玩家手册1" || section === "城主手册1") &&
+    {isBookTab(section) &&
       <RulesView key={section} book={section} prefill={section === "万律书" ? initialQuery : ""} />}
     {section === "全部搜索" && <>
       <input type="search" className="es-search es-book-search" placeholder="跨书搜索词条、规则、公式或表名…" aria-label="全部搜索" value={query} onChange={e => setQuery(e.target.value)} />
@@ -42,7 +44,7 @@ export default function Encyclopedia({ layout, initialQuery = "", deploy }: { in
         </section>}
         <div className="book-columns">
           <section><h3 className="block-title">玩家资源</h3><SearchView deploy={deploy} sharedQuery={term} /></section>
-          {(["万律书", "玩家手册1", "城主手册1"] as const).map(book =>
+          {bookTabs.map(book =>
             <section key={book}><h3 className="block-title">{book}</h3><RulesQuickSearch book={book} sharedQuery={term} /></section>)}
         </div>
       </>}

@@ -14,7 +14,28 @@ if (require.main === module) {
   })).catch(error => { console.error(error); process.exitCode = 1; });
 }
 
-module.exports = function watchDesktop({ target, apply, report }) {
+// public 里新增或更新的静态数据，发布包的 dist 不会随热更新自动复制，需要按文件补齐。
+function changedPublicFiles(fromRoot, toRoot) {
+  const out = [];
+  if (!fs.existsSync(fromRoot)) return out;
+  const walk = (dir, rel) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const relPath = rel ? path.join(rel, entry.name) : entry.name;
+      const from = path.join(dir, entry.name);
+      if (entry.isDirectory()) { walk(from, relPath); continue; }
+      if (!entry.isFile()) continue;
+      const to = path.join(toRoot, relPath);
+      let dst = null;
+      try { dst = fs.statSync(to); } catch { /* 目标缺失 */ }
+      const src = fs.statSync(from);
+      if (!dst || dst.size !== src.size || dst.mtimeMs < src.mtimeMs) out.push([from, to]);
+    }
+  };
+  walk(fromRoot, "");
+  return out;
+}
+
+function watchDesktop({ target, apply, report }) {
   const watchers = [];
   let timer, busy = false, pending = false, stopped = false;
   function schedule() {
@@ -45,11 +66,16 @@ module.exports = function watchDesktop({ target, apply, report }) {
       const dist = path.join(target, "dist");
       const index = fs.readFileSync(path.join(stage, "index.html"));
       const frontend = !index.equals(fs.readFileSync(path.join(dist, "index.html")));
-      if (stopped || pending || (!frontend && !changes.length)) return;
+      const publicFiles = changedPublicFiles(source("public"), dist);
+      if (stopped || pending || (!frontend && !publicFiles.length && !changes.length)) return;
       await apply(changes.length > 0, () => {
         if (frontend) {
           fs.cpSync(path.join(stage, "assets"), path.join(dist, "assets"), { recursive: true });
           fs.writeFileSync(path.join(dist, "index.html"), index);
+        }
+        for (const [from, to] of publicFiles) {
+          fs.mkdirSync(path.dirname(to), { recursive: true });
+          fs.copyFileSync(from, to);
         }
         for (const [file, data] of changes) fs.writeFileSync(path.join(target, file), data);
       }, schedule);
@@ -61,8 +87,8 @@ module.exports = function watchDesktop({ target, apply, report }) {
       if (pending) { pending = false; schedule(); }
     }
   }
-  for (const name of ["src", "desktop", "index.html", "vite.config.ts"]) {
-    const watcher = fs.watch(source(name), { recursive: name === "src" }, (_, file) => {
+  for (const name of ["src", "public", "desktop", "index.html", "vite.config.ts"]) {
+    const watcher = fs.watch(source(name), { recursive: name === "src" || name === "public" }, (_, file) => {
       if (!file || !/\.test\.[tj]sx?$/.test(file)) schedule();
     });
     watcher.on("error", report);
@@ -74,4 +100,6 @@ module.exports = function watchDesktop({ target, apply, report }) {
     clearTimeout(timer);
     watchers.forEach(watcher => watcher.close());
   };
-};
+}
+watchDesktop.changedPublicFiles = changedPublicFiles;
+module.exports = watchDesktop;

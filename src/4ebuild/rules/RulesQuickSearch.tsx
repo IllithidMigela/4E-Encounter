@@ -12,8 +12,13 @@ import { safeHtml } from "../lib/sanitize";
 
 const DATA_URL = import.meta.env.BASE_URL + "data/rules.json";
 
-/** 常用入口：给出新手也点得动的第一批关键词 */
-const HOT_TERMS = ["冲锋", "借机攻击", "濒死与死亡", "豁免检定", "战斗优势", "困难地形", "威能格式", "行动点"];
+/** 各书常用入口：给出新手也点得动的第一批关键词 */
+const HOT_TERMS: Record<Book, string[]> = {
+  "万律书": ["冲锋", "借机攻击", "濒死与死亡", "豁免检定", "战斗优势", "困难地形", "威能格式", "行动点"],
+  "玩家手册1": ["冲锋", "借机攻击", "濒死与死亡", "豁免检定", "战斗优势", "困难地形", "威能格式", "行动点"],
+  "城主手册1": ["技能挑战", "陷阱", "经验值", "创建怪物"],
+  "怪物图鉴1": ["灵气", "充能", "体型", "行动点", "重伤", "豁免"],
+};
 
 const KIND_LABEL: Record<string, string> = {
   rule: "规则",
@@ -230,7 +235,7 @@ export default function RulesQuickSearch({ sharedQuery, book = "万律书" }: { 
         <>
           <div className="rules-hot">
             <span className="rules-hot-label">常查</span>
-            {(book === "城主手册1" ? ["技能挑战", "陷阱", "经验值", "创建怪物"] : HOT_TERMS).map((t) => (
+            {HOT_TERMS[book].map((t) => (
               <AssistChip key={t} label={t} onClick={() => setQuery(t)} />
             ))}
           </div>
