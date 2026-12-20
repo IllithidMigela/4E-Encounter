@@ -10294,6 +10294,22 @@ body.es-no-grid .es-cell {
   background-color: color-mix(in srgb, var(--md-sys-color-primary) 18%, transparent);
 }
 .es-roster-table .c-hp { min-width: 58px; }
+/* 战斗数据：跳过隐藏等级和两端工具列。用渐变叠在行底色上，保留回合和悬停提示。 */
+.es-roster-table :is(thead, tbody) tr > :is(th, td):not(.c-details, .c-name, [hidden], [colspan]) {
+  --column-tint: color-mix(in srgb, var(--md-sys-color-primary) var(--column-strength, 0%), transparent);
+  --column-rule: color-mix(in srgb, var(--md-sys-color-primary) 14%, transparent);
+  background-image: linear-gradient(to right, var(--column-rule) 1px, var(--column-tint) 1px);
+}
+.es-roster-table tr > :nth-child(odd of :not([hidden], [colspan], .c-details, .c-name, .c-full)) {
+  --column-strength: 8%;
+}
+.es-roster-table thead tr > :nth-child(odd of :not([hidden], .c-details, .c-name, .c-full)) {
+  --column-strength: 14%;
+}
+.es-roster-table :is(thead, tbody) tr > :is(th, td):is(.c-hp, .c-conds):not([colspan]) {
+  --column-rule: color-mix(in srgb, var(--md-sys-color-primary) 32%, transparent);
+}
+
 .roster-health {
   display: block;
   height: 3px;
