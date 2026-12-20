@@ -1,0 +1,5 @@
+dist/
+out/
+android/assets/
+android/build/
+*.jks

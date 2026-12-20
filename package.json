@@ -16,6 +16,8 @@
     "desktop:green:sync": "npm run build && node scripts/desktop-green.mjs --sync",
     "desktop:pack": "electron-builder --win portable",
     "desktop:build": "npm run build && electron-builder --win portable",
+    "mobile:build": "node mobile/build.mjs",
+    "mobile:apk": "node mobile/build.mjs --apk",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "copy-data": "node scripts/copy-data.mjs",
