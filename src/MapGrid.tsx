@@ -73,6 +73,7 @@ function cellsOutlinePath(cells: ReadonlySet<string>, scale: number): string | n
 }
 
 interface Props {
+  manualMode?:boolean;
   cols: number;
   rows: number;
   combatants: Combatant[];
@@ -201,7 +202,7 @@ function indexToLabel(i: number): string {
   return s;
 }
 
-export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, calib, onCalibRect, onCancelCalib, combatants, selectedId, movePreview, pendingName, obstacles, difficult, fog, water, chasm, traps, cellColors, objects, sceneTool, onCancelSceneTool, onCancelPendingPlace, aim, aimOrigin, aimSel, aimArea, auraView, zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild, forcedMove, currentCid, showHpBar, terrainOpacity, onConfirmAim, onCellClick, onSceneStrokeStart, onSceneStrokeEnd, onConfirmMove, onCancelMove, onCancelAim, onRemoveAimSel, onForcedMoveDir, onMoveTokenTo, onToggleCondition, bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon, bindMaster, onSetMaster, onClearMaster, onAction, onSelectCombatant, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onOpenRules, onRotateMap, onRotateMapCCW }: Props) {
+export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOpenMapBg, calib, onCalibRect, onCancelCalib, combatants, selectedId, movePreview, pendingName, obstacles, difficult, fog, water, chasm, traps, cellColors, objects, sceneTool, onCancelSceneTool, onCancelPendingPlace, aim, aimOrigin, aimSel, aimArea, auraView, zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild, forcedMove, currentCid, showHpBar, terrainOpacity, onConfirmAim, onCellClick, onSceneStrokeStart, onSceneStrokeEnd, onConfirmMove, onCancelMove, onCancelAim, onRemoveAimSel, onForcedMoveDir, onMoveTokenTo, onToggleCondition, bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon, bindMaster, onSetMaster, onClearMaster, onAction, onSelectCombatant, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onOpenRules, onRotateMap, onRotateMapCCW }: Props) {
   const mapRef = useRef<HTMLDivElement>(null); // 地图网格（transform: scale 缩放视觉；坐标换算按 CELL*zoom 反解）
   const wrapRef = useRef<HTMLDivElement>(null); // 地图滚动容器：Excel 式原生滚动（滚轮纵向 + Shift 横向），Ctrl+滚轮缩放
   const [zoom, setZoom] = useState(1); // 缩放 0.5~2：网格用 transform: scale 缩放，外层滚动容器按 CELL*zoom 撑开以支持原生滚动
@@ -393,7 +394,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   /** 该棋子的实际可用移动力（含状态修正） */
   const moveLimitOf = (cid: string): number => {
     const c = moverOf(cid);
-    return c ? effectiveMoveLimit(c) : 6;
+    return c ? (manualMode?Math.max(1,c.speed,effectiveMoveLimit(c)):effectiveMoveLimit(c)) : 6;
   };
 
   // ---------- 瞄准模式：范围 / 效果线可视化 ----------
@@ -645,12 +646,12 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   const dragPreview: MovePreview | null = useMemo(() => {
     const mover = dragMover;
     if (!mover || !mover.pos || !dragCell?.cell) return null;
-    const ml = effectiveMoveLimit(mover);
+    const ml = (manualMode?Math.max(1,mover.speed,effectiveMoveLimit(mover)):effectiveMoveLimit(mover));
     if (ml <= 0) return { cid: mover.cid, path: [], dist: 0, limited: true };
     const bp = buildPath(mover.pos, dragCell.cell, ml, cols, rows, blockedFor(mover.cid), wallSet, costFor(mover.cid), mover.size);
     return { cid: mover.cid, path: bp.path, dist: bp.dist, limited: bp.limited };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dragMover, dragCell, obstacles, difficult, water, chasm, combatants, cols, rows]);
+  }, [manualMode, dragMover, dragCell, obstacles, difficult, water, chasm, combatants, cols, rows]);
 
   // 当前展示的路径：优先已确认待落的编辑路径，其次拖拽实时预览，再次两步式点击路径
   const dragConflict = !!dragCell || !!editor;
@@ -770,7 +771,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       const start = startOf(cid);
       if (dragOn.current && cell && start && !(cell.x === start.x && cell.y === start.y)) {
         const mover = moverOf(cid);
-        const limit = mover ? effectiveMoveLimit(mover) : 6;
+        const limit = mover ? (manualMode?Math.max(1,mover.speed,effectiveMoveLimit(mover)):effectiveMoveLimit(mover)) : 6;
         const size = mover?.size ?? 1;
         const bp = limit > 0 ? buildPath(start, cell, limit, cols, rows, blockedFor(cid), wallSet, costFor(cid), size) : { path: [], cost: 0, dist: 0, limited: true };
         setEditor({ cid, path: bp.path, dist: bp.dist, limited: bp.limited });
@@ -812,7 +813,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       const start = startOf(cur.cid);
       const mover = moverOf(cur.cid);
       if (!start || !mover) return cur;
-      const limit = effectiveMoveLimit(mover);
+      const limit = (manualMode?Math.max(1,mover.speed,effectiveMoveLimit(mover)):effectiveMoveLimit(mover));
       if (limit <= 0) return { cid: cur.cid, path: [], dist: 0, limited: true };
       const isEndAnchor = index >= cur.path.length - 1;
       const end = cur.path[cur.path.length - 1];

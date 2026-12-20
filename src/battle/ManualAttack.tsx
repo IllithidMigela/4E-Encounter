@@ -80,10 +80,11 @@ export function describeManual(row:Entry) {
 
 export function judged(row:Entry,target:Combatant,key:DefenseKey):Entry{
   if(!row.total || row.result==="跳过")return row;
+  // 重新比较当前防御。自动失手不沿用命中时登记的伤害及效果。
   const defense=target[key]+defModOf(target,key);
   const result=row.override?row.result:Number(row.total)>=defense?"命中":"未命中";
   return {...row,versus:DEFENSE_LABEL[key]+defense,result,
-    damage:result==="未命中" && !row.override?"0":row.damage};
+    ...(result==="未命中" && !row.override?{damage:"0",parts:undefined,note:undefined,mods:undefined,condition:"" as const,extra:undefined}:{})};
 }
 
 export default function ManualAttack({attack,actor,targets,onClose,onApply,all=targets,preset,source,current,ctx,pick,picking,parent}:{
@@ -154,7 +155,7 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
     {attack.effectText && <details><summary>查看威能效果</summary>{attack.effectText}</details>}
     <small>填写最终值 · 掩护仅提示 · 临时生命优先抵扣</small>
     {rows.map((row,i)=>{
-      const update=(patch:Partial<Entry>)=>setRows(old=>old.map((r,j)=>j===i?{...r,...patch}:r));
+      const update=(patch:Partial<Entry>)=>setRows(old=>old.map((r,j)=>j===i?{...row,...(row.result==="未命中"?{override:true}:{}),...patch}:r));
       const statuses=[row,...row.extra??[]];
       const target=targets.find(t=>t.cid===row.cid)??all.find(t=>t.cid===row.cid);
       if(!target)return null;
@@ -172,7 +173,7 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
             const total=e.target.value;
             update({total,override:false,result:"",damage:row.result==="未命中"?"":row.damage});
           }}/></label></>}
-        {pick && <button type="button" title="在地图上更换目标" onClick={()=>pick(source.cid,attack,cid=>update({cid}))}>换目标</button>}
+        {pick && <button type="button" title="在地图上更换本次攻击的目标" onClick={()=>pick(source.cid,attack,cid=>update({cid,override:false}))}>换目标</button>}
         {row.segment!==undefined && <span className="manual-status">
           {marker && marker.cid!==row.cid && row.result!=="仅效果" && <small>追加攻击核对标记 −2</small>}
           <select aria-label="追加动作类型" value={row.followup} onChange={e=>update({followup:e.target.value as Entry["followup"]})}>

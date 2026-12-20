@@ -73,6 +73,7 @@ export interface BattleViewProps {
   colorHistory: string[];
   /** 物体目标（批 4-4a-3）：墙/陷阱格 → 物体数据；地图上显示 HP 徽标 */
   objects: Record<string, ObjectTarget>;
+  manualMode?:boolean;
   sceneTool: TerrainTool;
   mapCols: number;
   mapRows: number;
@@ -762,7 +763,7 @@ export default function BattleView(props: BattleViewProps) {
         /* 进行阶段：地图铺满，四个边栏作为悬浮窗覆盖其上 */
         <div className="es-float-stage" ref={stageRef}>
           <div className="es-map-area es-map-area--float">
-            <MapGrid
+            <MapGrid manualMode={props.manualMode}
               cols={mapCols}
               rows={mapRows}
               mapBg={mapBg}

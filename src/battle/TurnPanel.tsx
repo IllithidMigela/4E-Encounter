@@ -87,7 +87,7 @@ function buildNodes(entries: LogEntry[]): TurnNode[] {
     }
     // 仅在「回合中」给有威能的连续条目聚合成动作块
     if (e.phase === "action" && e.power) {
-      if (block && (block.power !== e.power || block.act !== e.act)) flush();
+      if (block && (block.power !== e.power || block.act !== e.act || block.lines[0]?.undo!==e.undo)) flush();
       if (!block) block = { act: e.act, power: e.power, lines: [] };
       block.lines.push(e);
     } else {

@@ -79,6 +79,7 @@ export interface EncounterSnapshot {
   /** 遭遇流节点（Stage 1 起随遭遇保存）；旧档可能缺失 → 空流程 */
   branches?: import("../rollBranches").RollBranch[];
   nodes?: FlowNode[];
+  turnHistory?: import("../types").LogEntry[];
   /** 区域/墙效果（持续到回合结束、进入触发等）；旧档缺失 → 读档时清空，避免残留上一场 */
   zones?: Zone[];
 }

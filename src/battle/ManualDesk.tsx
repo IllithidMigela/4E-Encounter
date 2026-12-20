@@ -31,8 +31,8 @@ export function effectGroups(all:Combatant[],source:string){
   }
   return [...groups];
 }
-export default function ManualDesk({all,current,initialActor,close,start,resolve,round,apply,advance,zones,place,remove}:{
-  initialActor?:string;
+export default function ManualDesk({aimPower,all,current,initialActor,close,start,resolve,round,apply,advance,zones,place,remove}:{
+  initialActor?:string;aimPower?:(id:string,power:AttackOption)=>void;
   zones:Zone[];place:(cid:string,a:AttackOption,spec:AreaSpec,movingId?:string)=>void;remove:(z:Zone)=>void;
   round:number;apply:(task:Task,result:string)=>void;advance?:()=>void;
   all:Combatant[];current:string;close:()=>void;
@@ -104,7 +104,8 @@ export default function ManualDesk({all,current,initialActor,close,start,resolve
       </section>;
     })}
     {advance && <button className="md-btn" onClick={advance}>{active && (tasks(active,round).length || active.conditions.some(k=>active.condUntil?.[k]?.saveOn && !done(active,round,"save:"+k)))?"跳过剩余待办并结束回合":"结束回合"}</button>}
-    {!advance && actor && <>
+    {!advance && actor && <details className="manual-group" open={!!initialActor}>
+      <summary>使用威能、区域与自定义动作</summary>
       <section>
         <select aria-label="行动者" value={actor.cid} onChange={e=>{setId(e.target.value);setPower("");setText("");setIds([]);setKind("standard")}}>
           {roster.map(c=><option key={c.cid} value={c.cid}>{name(c)}</option>)}
@@ -125,6 +126,8 @@ export default function ManualDesk({all,current,initialActor,close,start,resolve
         {actor.cid!==current && <div className="manual-budget">即时动作{actor.actionBudget?.immediate===false?"已用":"未用"} · 借机动作{actor.actionBudget?.opportunity===false?"已用":"未用"}</div>}
         {!power && <input placeholder="动作或效果名" value={text} onChange={e=>setText(e.target.value)}/>}
         {power && !attack && !info && <p>未找到原文，请核对动作类型并按角色卡裁定。</p>}
+        {attack && aimPower && (attack.attack!==null || attack.attackVar) &&
+          <button className="md-btn" onClick={()=>aimPower(actor.cid,{...attack,kind})}>在地图上选择目标</button>}
         {description && <p>{info?.actionType} {description}</p>}
         {title && <details className="manual-group" key={actor.cid+power}>
           <summary>放置区域或灵气</summary>
@@ -174,6 +177,6 @@ export default function ManualDesk({all,current,initialActor,close,start,resolve
       <button className="md-btn" disabled={!title || !ids.length} onClick={()=>start(actor.cid,attack?{...attack,kind}:{
         name:title,key:"manual:"+title,kind,range:"",target:"",attack:null,defense:"ac",damageExpr:"",effectText:description??""
       },ids)}>录入结果（{ids.length}）</button>
-    </>}
+    </details>}
   </dialog>;
 }

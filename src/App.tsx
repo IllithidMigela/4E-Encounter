@@ -990,7 +990,7 @@ export default function App() {
     if (!battleRecordEnabledRef.current) return;
     const undo = undoRef.current?.id;
     logEvt("battle", text);
-    setLog((prev) => [...prev.slice(-199), makeLog(text, tone, undo ? { undo } : undefined)]);
+    setLog((prev) => [...prev, makeLog(text, tone, undo ? { undo } : undefined)]);
   }, []);
 
   /** 旋转整张地图 90°（dir=1 顺时针，dir=-1 逆时针）：网格宽高互换，地形/迷雾/涂色/区域/物体/棋子/背景图一起旋转。
@@ -1375,8 +1375,8 @@ export default function App() {
   );
   const undoTurn = useCallback(
     (cid: string, rd: number) => {
-      const idx = undoStack.findIndex((u) => u.turnCid === cid && u.round === rd);
-      if (idx < 0) return;
+      const idx = undoStack.findIndex((u) => (u.activeCid??u.turnCid) === cid && u.round === rd);
+      if (idx < 0) {pushLog("该回合已超出可撤回范围。","warn");return;}
       rewindUndo(undoStack[idx].id);
       // 回滚整回合 → 回到上一个角色的「回合结束」阶段，并重置开始结算守卫以便重来
       settledStartRef.current.delete(`${rd}:${cid}`);
@@ -1411,7 +1411,7 @@ export default function App() {
         ...(opts?.dice ? { dice:opts.dice } : {}),
         ...(undo ? { undo } : {}),
       });
-      setLog((prev) => [...prev.slice(-199), entry]);
+      setLog((prev) => [...prev, entry]);
       recordFlowNode(entry);
     },
     [combatants, round, turnIndex, turnOrder, recordFlowNode],
@@ -2019,16 +2019,17 @@ export default function App() {
           pushLog("无法判定射程（一方未放置）。", "warn");
           return;
         }
-        if (!range.ok) {
+        if (!range.ok && !manual) {
           pushLog(`${range.label}，无法攻击 ${target.name}。`, "warn");
           return;
         }
-        if (range.losBlocked) {
+        if (range.losBlocked && !manual) {
           pushLog(`对 ${target.name} 的效果线被障碍遮挡，无法攻击。`, "warn");
           return;
         }
+        if(manual && (!range.ok||range.losBlocked))pushLog("请核对射程及效果线："+range.label,"warn");
         const specHint = targetSpecHint(spec, attacker, target);
-        if (specHint) {
+        if (specHint && !manual) {
           pushLog(specHint, "warn");
           return;
         }
@@ -2177,7 +2178,7 @@ export default function App() {
       setAimArea({ anchor:center, cells: acells, label: `区域爆发 ${pr.areaSize ?? pr.dist}` });
       pushLog(`已确定区域，点击区域内的目标生物（目标词条：${aim.attack.target}）。`, "normal");
     },
-    [aim, aimOrigin, aimArea, aimSel, combatants, obstacles, chasm, water, mapCols, mapRows, occupantAt, pushLog, settleAttack, difficult, paySlot, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, round, objects, writeEconomy],
+    [manual, aim, aimOrigin, aimArea, aimSel, combatants, obstacles, chasm, water, mapCols, mapRows, occupantAt, pushLog, settleAttack, difficult, paySlot, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, round, objects, writeEconomy],
   );
 
   const paintTerrain = useCallback(
@@ -3138,7 +3139,7 @@ export default function App() {
         pushLog(`${destOccupant.name} 占据该格，不能停在其上。`, "warn");
         return;
       }
-      const ml = effectiveMoveLimit(mover);
+      const ml = settings.manualMode?Math.max(1,mover.speed,effectiveMoveLimit(mover)):effectiveMoveLimit(mover);
       const costOf = terrainCostFor(mover, difficult, water);
       const bp =
         ml > 0
@@ -3331,7 +3332,7 @@ export default function App() {
     const c = combatants.find((x) => x.cid === cid);
     if (c) {
       const entry = makeLog(`→ 轮到 ${c.name} 行动`, "normal", { round: newRound, turnCid: cid, phase: "system", hp: `${c.hp}/${c.maxHp}` });
-      setLog((prev) => [...prev.slice(-199), entry]);
+      setLog((prev) => [...prev, entry]);
       recordFlowNode(entry);
     }
   }, [combatants, pushLog, round, surpriseView, turnIndex, turnOrder, zones, expireZones, updateWorld, recordFlowNode]);
@@ -4858,6 +4859,7 @@ export default function App() {
     (attackerId: string, attack: AttackOption) => {
       const attacker = combatants.find((c) => c.cid === attackerId);
       if (!attacker) return;
+      if(settings.manualMode && pendingAttack){pushLog("请先完成当前攻击，或从右侧使用响应。","warn");return;}
       if (!attacker.pos) {
         pushLog(`${attacker.name} 尚未放置，请先在地图上放置。`, "warn");
         return;
@@ -4897,6 +4899,7 @@ export default function App() {
       // 效果型（特性/灵气等无攻击动作，attack=null 且非召唤兽加成）：
       // 不进入「地图点目标」瞄准流；灵气带上半径并在地图高亮，其余仅展示描述。
       if (isEffectLike) {
+        // 纯自身威能也使用手动结算面板，保留来源与时限。
         setAim(null);
         setAimOrigin(null);
         setAimSel([]);
@@ -4971,7 +4974,7 @@ export default function App() {
       setSceneToolState(null);
       pushLog(`选中威能【${attack.name}】：在地图上点击目标（点击攻击者自身可取消瞄准）。`, "normal");
     },
-    [combatants, pushLog, turnOrder, turnIndex, settings, autoMasterTeleport, startTeleport],
+    [pendingAttack, combatants, pushLog, turnOrder, turnIndex, settings, autoMasterTeleport, startTeleport],
   );
 
   // ---------- 批 3-3b：基础动作（移动动作/标准动作快捷入口，顶栏动作槽旁按钮组触发） ----------
@@ -5453,9 +5456,10 @@ export default function App() {
     phase,
     branches,
     nodes: flowNodes,
+    turnHistory: log.filter(e=>e.turnCid).map(e=>({...e,undo:undefined})),
     // 区域/墙效果是战斗状态的一部分（进入触发、持续到回合结束），必须随遭遇保存
     zones: zones.map((z) => ({ ...z, cells: [...z.cells] })),
-  }), [combatants, mapCols, mapRows, obstacles, difficult, fog, water, chasm, traps, cellColors, colorNotes, objects, parties, turnIndex, turnOrder, round, phase, mapBgKey, mapBgAlign, branches, flowNodes, zones]);
+  }), [combatants, mapCols, mapRows, obstacles, difficult, fog, water, chasm, traps, cellColors, colorNotes, objects, parties, turnIndex, turnOrder, round, phase, mapBgKey, mapBgAlign, branches, flowNodes, zones, log]);
 
   const saveEncounter = useCallback(async () => {
     // 立绘字节在 IndexedDB：导出前回填，保证 .enc.json 在别的设备上仍带立绘
@@ -5494,6 +5498,7 @@ export default function App() {
     /** 遭遇流节点（Stage 1 起保存）；旧档缺失 → 空流程 */
     branches?: unknown;
     nodes?: unknown;
+    turnHistory?:LogEntry[];
     /** 区域/墙效果；旧档缺失 → 读档时清空 */
     zones?: unknown;
   }
@@ -5609,7 +5614,8 @@ export default function App() {
         : [];
       setBranches(readBranches(data.branches));
       setFlowNodes(restoredNodes);
-      setLog([]);
+      setLog(Array.isArray(data.turnHistory)?data.turnHistory.filter(e=>e && typeof e.text==="string" && typeof e.turnCid==="string")
+        .map(e=>({...e,id:makeLog("").id,undo:undefined})):[]);
       flowNodeSeqRef.current = restoredNodes.reduce((max, n) => {
         const m = /^n(\d+)$/.exec(n.id);
         return Math.max(max, m ? Number(m[1]) : 0);
@@ -5956,7 +5962,7 @@ export default function App() {
       if(saved.diagnostics) restoreDiagnostics(saved.diagnostics);
       const links=new Map(saved.links);
       setFlowNodes(nodes=>nodes.map(n=>({...n,undoUnitId:links.get(n.id)})));
-      if (Array.isArray(saved.log)) setLog((saved.log as LogEntry[]).map(e=>e.undo && !ids.has(e.undo)?{...e,undo:undefined}:e));
+      if (Array.isArray(saved.log)) setLog((saved.log as LogEntry[]).map(e=>({...e,id:makeLog("").id,undo:e.undo && ids.has(e.undo)?e.undo:undefined})));
       void clearHotSession(saved);
       pushLog("界面已刷新，遭遇状态已从热存档恢复。", "normal");
     })();
@@ -6152,16 +6158,23 @@ export default function App() {
   }, [effectMove]);
 
   // 遭遇流整页视图的数据投影：地图/待决点读当前状态；节点读持久化记录（不再每次从日志临时投影）
+  const undoBusy=!!(pendingAttack || pendingOA || pendingEffect || aim || zoneBuild || effectMove || startOrderPrompt || desk || initReview);
+  const requestUndo=(run:()=>void)=>{
+    if(undoBusy || undoRef.current || moveSessionRef.current){
+      pushLog("请先完成或取消当前操作。","warn");
+      return;
+    }
+    run();
+  };
   const undoLatest=()=>{
-    if(view!=="battle" || stage!=="run" || pendingAttack || pendingOA || pendingEffect || aim || zoneBuild || effectMove || startOrderPrompt || undoRef.current || moveSessionRef.current || desk || initReview) return;
+    if(view!=="battle" || stage!=="run") return;
     const last=undoStack.at(-1);
-    if(last) undoUnit(last.id);
+    if(last)requestUndo(()=>undoUnit(last.id));
   };
   useEffect(()=>{
-    function key(e:KeyboardEvent){ if(undoKey(e)){e.preventDefault();undoLatest()} }
+    function key(e:KeyboardEvent){ if(e.key==="Escape" && extraPick.current){cancelAim();return} if(undoKey(e)){e.preventDefault();undoLatest()} }
     window.addEventListener("keydown",key);
-    window.addEventListener("battle-undo",undoLatest);
-    return ()=>{window.removeEventListener("keydown",key);window.removeEventListener("battle-undo",undoLatest)};
+    return ()=>{window.removeEventListener("keydown",key);};
   });
   const undoUnitIds = useMemo(() => undoStack.map((u) => u.id), [undoStack]);
   const flowProjection = buildBattleFlow({
@@ -6305,7 +6318,7 @@ export default function App() {
           {/* 页面切换只隐藏战场，独立窗口继续接收快照和回传操作。 */}
           <div style={{ display: view === "battle" ? "contents" : "none" }}>
             {ready ? (
-              <BattleView
+              <BattleView manualMode={manual}
                 combatants={combatants}
                 selectedId={selectedId}
                 movePreview={movePreview}
@@ -6390,8 +6403,8 @@ export default function App() {
                 onAddNote={onAddNote}
                 onDeathSave={onDeathSave}
                 onSpendActionPoint={onSpendActionPoint}
-                onUndoUnit={id=>id===-1?undoLatest():undoUnit(id)}
-                onUndoTurn={undoTurn}
+                onUndoUnit={id=>id===-1?undoLatest():requestUndo(()=>undoUnit(id))}
+                onUndoTurn={(cid,rd)=>requestUndo(()=>undoTurn(cid,rd))}
                 onSurprise={surprise}
                 stage={stage}
                 onCreateMap={createMap}
@@ -6577,7 +6590,7 @@ export default function App() {
       </AppShell>
       </MapTools.Provider>
       </QuickContext.Provider>
-      {manual && desk && <ManualDesk all={combatants} current={turnOrder[turnIndex]??""} round={round}
+      {manual && desk && <ManualDesk aimPower={(cid,power)=>{setDesk(false);onPickAttack(cid,power)}} all={combatants} current={turnOrder[turnIndex]??""} round={round}
         initialActor={typeof desk==="string"?desk:undefined}
         zones={visibleZones}
         remove={z=>expireZones([z.id],"手动移除区域","system",z.ownerCid)}
