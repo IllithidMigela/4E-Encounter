@@ -1,3 +1,4 @@
+import type { TerrainKey } from "./terrainLegend";
 // 桌面版「面板独立窗口」桥（渲染层侧）。
 //
 // 主窗口是唯一状态源：它把四个悬浮面板（先攻栏 / 左栏 / 棋子栏 / 战斗数据）的状态压成一份快照，
@@ -52,6 +53,7 @@ export interface PanelSnapshot {
   mapColor: string;
   colorHistory: string[];
   /** 地形工具在地图上的显示不透明度（0~1），布置面板滑块使用 */
+  currentTerrain: TerrainKey[];
   terrainOpacity: number;
   monsters: CombatantStats[];
   teams: MonsterTeam[];

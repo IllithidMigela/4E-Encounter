@@ -10737,3 +10737,26 @@ body.es-no-grid .es-cell {
   background: repeating-linear-gradient(90deg,#996e38 0 8px,#d7b785 8px 10px) center / 92% 26% no-repeat;
   border: 1px dashed #996e38; box-shadow: none;
 }
+
+.es-scene-size { flex-wrap: wrap; }
+.es-terrain-toggle {
+  margin-left: auto;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 16px;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  cursor: pointer;
+}
+.es-terrain-toggle:hover { filter: brightness(1.12); }
+.es-terrain-row {
+  display: grid;
+  grid-template-columns: 20px 4em minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  padding: 9px 6px;
+  font-size: 13px;
+  line-height: 1.5;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+.es-terrain-row > :first-child { justify-self: center; font-size: 20px; }

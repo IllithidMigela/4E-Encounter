@@ -98,6 +98,7 @@ export default function PanelWindow({ kind }: Props) {
         mapColor={snap.mapColor}
         onSetMapColor={(color) => send({ type: "setMapColor", color })}
         colorHistory={snap.colorHistory}
+        currentTerrain={snap.currentTerrain}
         terrainOpacity={snap.terrainOpacity}
         onSetTerrainOpacity={(v) => send({ type: "setTerrainOpacity", v })}
         monsters={snap.monsters}

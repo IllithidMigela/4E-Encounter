@@ -1,3 +1,4 @@
+import type { TerrainKey } from "./terrainLegend";
 // 布置桌面栏：场景 / 怪物 / 角色 互斥 tab（可按面板设置只保留部分 tab），并可追加怪物 / 角色详情 tab
 import type { ReactNode } from "react";
 import type { CombatantStats, Party, PartyMember, TerrainTool } from "../types";
@@ -25,6 +26,7 @@ interface Props {
   /** 历史涂色（最近 16 个，最新在前） */
   colorHistory: string[];
   /** 地形工具在地图上的显示不透明度（0~1） */
+  currentTerrain: TerrainKey[];
   terrainOpacity: number;
   onSetTerrainOpacity: (v: number) => void;
   monsters: CombatantStats[];
@@ -94,6 +96,7 @@ export default function SetupPanel(props: Props) {
             mapColor={props.mapColor}
             onSetMapColor={props.onSetMapColor}
             colorHistory={props.colorHistory}
+            currentTerrain={props.currentTerrain}
             terrainOpacity={props.terrainOpacity}
             onSetTerrainOpacity={props.onSetTerrainOpacity}
           />

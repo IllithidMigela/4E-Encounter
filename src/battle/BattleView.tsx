@@ -1,3 +1,4 @@
+import { terrainLegend } from "./terrainLegend";
 // 遭遇视图：地图铺满内容区，先攻栏 / 左栏(桌面工具·回合栏) / 右栏棋子栏 / 底部战斗数据四块改为可拖拽悬浮窗（位置与尺寸会记忆）；
 // 工具条(地图尺寸+开关)位于顶部操作栏，顶部四个开关继续控制各浮窗显隐。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -665,6 +666,10 @@ export default function BattleView(props: BattleViewProps) {
   }, [bridge]);
 
   /** 推给面板窗口的状态快照：能在这里算好的都算好，面板窗口只负责画 */
+  const currentTerrain = useMemo(
+    () => terrainLegend(mapCols, mapRows, obstacles, difficult, water, chasm, fog),
+    [mapCols, mapRows, obstacles, difficult, water, chasm, fog],
+  );
   const panelSnapshot: PanelSnapshot = useMemo(
     () => ({
       stage,
@@ -688,7 +693,7 @@ export default function BattleView(props: BattleViewProps) {
       mapRows,
       mapColor,
       colorHistory,
-      terrainOpacity,
+      currentTerrain, terrainOpacity,
       monsters,
       teams,
       parties,
@@ -696,7 +701,7 @@ export default function BattleView(props: BattleViewProps) {
       monsterToken,
       characterToken,
     }),
-    [stage, combatants, selectedId, turnOrder, turnIndex, round, autoActionBudget, hint, log, leftTab, leftSetupTab, sideTab, leftSetupTabs, rightSetupTabs, detailKeysBySide, onFieldCount, sceneTool, mapCols, mapRows, mapColor, colorHistory, terrainOpacity, monsters, teams, parties, charPool, monsterToken, characterToken],
+    [stage, combatants, selectedId, turnOrder, turnIndex, round, autoActionBudget, hint, log, leftTab, leftSetupTab, sideTab, leftSetupTabs, rightSetupTabs, detailKeysBySide, onFieldCount, sceneTool, mapCols, mapRows, mapColor, colorHistory, currentTerrain, terrainOpacity, monsters, teams, parties, charPool, monsterToken, characterToken],
   );
 
   // 有面板在外面才推快照（publishPanelSnapshot 内部限流，约 8 次/秒）
@@ -891,6 +896,7 @@ export default function BattleView(props: BattleViewProps) {
                     mapColor={mapColor}
                     onSetMapColor={onSetMapColor}
                     colorHistory={colorHistory}
+                    currentTerrain={currentTerrain}
                     terrainOpacity={terrainOpacity}
                     onSetTerrainOpacity={onSetTerrainOpacity}
                     monsters={monsters}
@@ -963,6 +969,7 @@ export default function BattleView(props: BattleViewProps) {
                 mapColor={mapColor}
                 onSetMapColor={onSetMapColor}
                 colorHistory={colorHistory}
+                currentTerrain={currentTerrain}
                 terrainOpacity={terrainOpacity}
                 onSetTerrainOpacity={onSetTerrainOpacity}
                 monsters={monsters}
