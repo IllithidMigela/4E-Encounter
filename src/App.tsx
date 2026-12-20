@@ -1,3 +1,4 @@
+import { placeLowWall } from "./battle/lowWall";
 import { reachableCells } from "./battle/effectLine";
 import {planProtection,type ProtectionChoice} from "./battle/protection";
 import {BranchHistory} from "./battle/BranchHistory";
@@ -968,7 +969,9 @@ export default function App() {
     if (oldCols <= 0 || oldRows <= 0) return;
 
     const rotKey = (key: string): string => {
-      if (/^[TL]/.test(key)) return key[0] + rotKey(key.slice(1));
+      if (key.startsWith("LV")) return "L" + rotKey(key.slice(2));
+      if (key.startsWith("L")) return "LV" + rotKey(key.slice(1));
+      if (/^T/.test(key)) return key[0] + rotKey(key.slice(1));
       if(validEdge(key,oldCols,oldRows))return dir === 1 ? rotateEdge(key, oldRows) : rotateEdgeCCW(key, oldCols);
       const i = key.indexOf(",");
       if (i < 0) return key;
@@ -2157,17 +2160,19 @@ export default function App() {
   );
 
   const paintTerrain = useCallback(
-    (x: number, y: number, apply?: boolean) => {
+    (x: number, y: number, apply?: boolean, axis?: "L" | "LV") => {
       if (sceneTool === "edgeWall" || isLineTool(sceneTool)) return; // 边框墙体由 MapTools.EdgeLayer 沿格边捕获，不走格绘制手势
       const k = x + "," + y;
       sceneDirtyRef.current = true; // D-059：本手势有改动 → 抬起时提交撤回单元
-      if (sceneTool === "lowWall" || sceneTool === "transparentWall") {
+      if (sceneTool === "lowWall") {
+        if (axis) setObstacles(prev => placeLowWall(prev, k, axis, apply));
+      } else if (sceneTool === "transparentWall") {
         // 透明墙保留实体格键以复用移动检测；前缀键随笔画一并保存和撤回。
         setObstacles(prev => {
           const next = new Set(prev);
-          const marker = (sceneTool === "lowWall" ? "L" : "T") + k;
+          const marker = "T" + k;
           if (prev.has(k) && !prev.has("T"+k)) return prev;
-          next.delete("L"+k);
+          next.delete("L"+k); next.delete("LV"+k);
           next.delete("T"+k);
           next.delete(k);
           if (apply || !prev.has(marker)) {
@@ -2179,7 +2184,7 @@ export default function App() {
       } else if (sceneTool === "wall") {
         setObstacles((prev) => {
           const n = new Set(prev);
-          n.delete("L"+k);
+          n.delete("L"+k); n.delete("LV"+k);
           if (n.delete("T"+k)) return n;
           if (apply) {
             n.add(k);
@@ -2255,11 +2260,11 @@ export default function App() {
         // 擦除工具：一键清除该格全部地形与涂色（墙/困难/水域/坠落/迷雾）；墙体被擦除 → 物体目标数据一并清理
         setObstacles((prev) => {
           const hasWall = prev.has(k);
-          if (!hasWall && !prev.has("L"+k) && !prev.has("T"+k)) return prev;
+          if (!hasWall && !prev.has("L"+k) && !prev.has("LV"+k) && !prev.has("T"+k)) return prev;
           const n = new Set(prev);
           n.delete(k);
           n.delete("T"+k);
-          n.delete("L"+k);
+          n.delete("L"+k); n.delete("LV"+k);
           if (hasWall) setObjects((prev2) => {
             const oid = objectIdOf("wall", x, y);
             if (!prev2[oid]) return prev2;
@@ -2663,10 +2668,10 @@ export default function App() {
   );
 
   const onCellClick = useCallback(
-    (x: number, y: number, apply?: boolean) => {
+    (x: number, y: number, apply?: boolean, axis?: "L" | "LV") => {
       // 0) 场景绘制模式（墙体/困难/遮蔽）：apply=true 为画笔拖动涂抹（只上色），否则单击切换
       if (sceneTool) {
-        paintTerrain(x, y, apply);
+        paintTerrain(x, y, apply, axis);
         return;
       }
 
@@ -5471,7 +5476,7 @@ export default function App() {
       const obs = new Set<string>();
       if (Array.isArray(data.obstacles)) {
         for (const k of data.obstacles) {
-          if (typeof k === "string" && (/^[TL]?\d+,\d+$/.test(k)||validEdge(k,10000,10000))) obs.add(k);
+          if (typeof k === "string" && (/^(?:T|LV?)?\d+,\d+$/.test(k)||validEdge(k,10000,10000))) obs.add(k);
         }
       }
       const diff = new Set<string>();

@@ -1,3 +1,5 @@
+import { panAxis } from "./battle/mapPan";
+import { lowWallAt } from "./battle/lowWall";
 import { effectLine, reachableCells } from "./battle/effectLine";
 import EffectLineLayer from "./battle/EffectLineLayer";
 // 方形网格地图：CSS Grid + 令牌绝对定位 + 移动预览（效果线 + 终点确认）+ 拖拽移动
@@ -118,7 +120,7 @@ interface Props {
   terrainOpacity: number;
   onConfirmAim: () => void;
   /** 格子点击：单击切换地形；apply=true 时强制涂抹（画笔拖动语义，只上色不切换） */
-  onCellClick: (x: number, y: number, apply?: boolean) => void;
+  onCellClick: (x: number, y: number, apply?: boolean, axis?: "L" | "LV") => void;
   /** 场景绘制手势：按下开始 / 抬起结束（一次手势=一个撤回单元；D-059） */
   onSceneStrokeStart?: () => void;
   onSceneStrokeEnd?: () => void;
@@ -202,7 +204,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   const mapRef = useRef<HTMLDivElement>(null); // 地图网格（transform: scale 缩放视觉；坐标换算按 CELL*zoom 反解）
   const wrapRef = useRef<HTMLDivElement>(null); // 地图滚动容器：Excel 式原生滚动（滚轮纵向 + Shift 横向），Ctrl+滚轮缩放
   const [zoom, setZoom] = useState(1); // 缩放 0.5~2：网格用 transform: scale 缩放，外层滚动容器按 CELL*zoom 撑开以支持原生滚动
-  // 中键平移：地图比视口大时滚动视口；比视口小时用 margin 平移地图本身，自由摆放四周空白
+  // 初始居中与中键自由平移分别计算。
   const [wrapSize, setWrapSize] = useState({ w: 0, h: 0 });
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [panning, setPanning] = useState(false);
@@ -272,7 +274,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
     wrap.addEventListener("wheel", onWheelGuard, { passive: false });
     return () => wrap.removeEventListener("wheel", onWheelGuard);
   }, []);
-  // 记录滚动容器可视尺寸：判断地图是否小于视口（决定中键拖动走滚动还是平移）
+  // 记录视口尺寸，用于小地图居中。
   useEffect(() => {
     const wrap = wrapRef.current;
     if (!wrap) return;
@@ -289,21 +291,13 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   const GUTTER_W = 22; // 左侧行标栏宽度（容纳 AA/AB…）
   const GUTTER_H = 16; // 顶部列标栏高度
   const C = CELL * zoom; // 当前缩放下单元格的物理渲染尺寸（CSS 像素）
-  // 中键平移的边界：地图小于视口时，允许把地图在视口内自由挪动，但至少保留 96px 可见
   const contentW = GUTTER_W + cols * C;
   const contentH = GUTTER_H + rows * C;
   const fitX = wrapSize.w > 0 && contentW <= wrapSize.w - 1;
   const fitY = wrapSize.h > 0 && contentH <= wrapSize.h - 1;
   const basePanX = fitX ? (wrapSize.w - contentW) / 2 : 0;
   const basePanY = fitY ? (wrapSize.h - contentH) / 2 : 0;
-  const panMinX = fitX ? -(basePanX + contentW - 96) : 0;
-  const panMaxX = fitX ? wrapSize.w - 96 - basePanX : 0;
-  const panMinY = fitY ? -(basePanY + contentH - 96) : 0;
-  const panMaxY = fitY ? wrapSize.h - 96 - basePanY : 0;
-  const panX = fitX ? Math.min(panMaxX, Math.max(panMinX, pan.x)) : 0;
-  const panY = fitY ? Math.min(panMaxY, Math.max(panMinY, pan.y)) : 0;
-
-  /** 鼠标中键拖动：地图超出视口 → 滚动视口；小于视口 → 平移地图本身（自由摆放四周空白） */
+  // 先用原生滚动，越过边缘的位移交给地图本身，两轴独立处理。
   const handlePanStart = (e: React.PointerEvent<HTMLDivElement>) => {
     if (e.button !== 1) return;
     const wrap = wrapRef.current;
@@ -313,19 +307,14 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
     e.stopPropagation();
     setPanning(true);
     const start = { x: e.clientX, y: e.clientY, sx: wrap.scrollLeft, sy: wrap.scrollTop, px: pan.x, py: pan.y };
-    const canScrollX = wrap.scrollWidth > wrap.clientWidth + 1;
-    const canScrollY = wrap.scrollHeight > wrap.clientHeight + 1;
     const move = (ev: PointerEvent) => {
-      const dx = ev.clientX - start.x;
-      const dy = ev.clientY - start.y;
-      if (canScrollX) wrap.scrollLeft = start.sx - dx;
-      if (canScrollY) wrap.scrollTop = start.sy - dy;
-      if (!canScrollX || !canScrollY) {
-        setPan({
-          x: canScrollX ? start.px : Math.min(panMaxX, Math.max(panMinX, start.px + dx)),
-          y: canScrollY ? start.py : Math.min(panMaxY, Math.max(panMinY, start.py + dy)),
-        });
-      }
+      const x = start.px - start.sx + ev.clientX - start.x;
+      const y = start.py - start.sy + ev.clientY - start.y;
+      const horizontal = panAxis(x, contentW, wrap.clientWidth);
+      const vertical = panAxis(y, contentH, wrap.clientHeight);
+      wrap.scrollLeft = horizontal.scroll;
+      wrap.scrollTop = vertical.scroll;
+      setPan({ x: horizontal.offset, y: vertical.offset });
     };
     const end = () => {
       setPanning(false);
@@ -970,6 +959,15 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
           ? "路径不合法：" + (legal.reason ?? "落点不可达，请调整锚点。")
           : null;
 
+  const [wallHint, setWallHint] = useState<string | null>(null);
+  const firstAxis = useRef<"L" | "LV" | null>(null);
+  useEffect(() => setWallHint(null), [sceneTool, zoom, panning, obstacles]);
+  function wallAt(e: {clientX:number; clientY:number}) {
+    const rect = mapRef.current?.getBoundingClientRect();
+    if (!rect || sceneTool !== "lowWall") return null;
+    return lowWallAt((e.clientX - rect.left) / C, (e.clientY - rect.top) / C);
+  }
+
   // 网格底格
   const cells = [];
   for (let y = 0; y < rows; y++) {
@@ -979,13 +977,16 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
           key={`${x}-${y}`}
           className="es-cell"
           style={{ gridColumn: x + 1, gridRow: y + 1 }}
-          onClick={() => {
+          onClick={(e) => {
             // 拖动涂抹后：click 随手势而来，吞掉防双上色；未拖动（单击）时走正常切换
             if (paintGuardRef.current) return;
-            onCellClick(x, y);
+            const axis = wallAt(e);
+            if (sceneTool !== "lowWall" || axis) onCellClick(x, y, false, axis ?? undefined);
           }}
           onPointerDown={(e) => {
-            if (!sceneTool) return;
+            if (!sceneTool || e.button !== 0) return;
+            firstAxis.current = wallAt(e);
+            if (sceneTool === "lowWall" && !firstAxis.current) return;
             e.preventDefault(); // 阻止拖动过程中的文本选择 / 图片拖拽等默认行为
             paintingRef.current = true;
             strokeActiveRef.current = true;
@@ -1012,15 +1013,21 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   });
 
   // 障碍格
-  const obstacleCells = [...obstacles].map((k) => {
+  const preview = sceneTool === "lowWall" && !panning ? wallHint : null;
+  const obstacleCells = [...obstacles, ...(preview ? [preview] : [])].map((k, index) => {
+    const ghost = index === obstacles.size;
+    const vertical = k.startsWith("LV");
+    if (!ghost && preview && k.startsWith("L") && k.replace(/^LV?/, "") === preview.replace(/^LV?/, "")) return null;
     const low = k.startsWith("L");
-    const [ox, oy] = (low ? k.slice(1) : k).split(",").map((n) => parseInt(n, 10));
+    const [ox, oy] = (low ? k.slice(vertical ? 2 : 1) : k).split(",").map((n) => parseInt(n, 10));
     if (Number.isNaN(ox) || Number.isNaN(oy)) return null;
     return (
       <div
-        key={"o" + k}
+        key={(ghost ? "preview" : "o") + k}
         className={"es-obstacle" + (low ? " es-low-wall" : obstacles.has("T"+k) ? " es-glass-wall" : "")}
-        style={{ left: ox * CELL, top: oy * CELL, width: CELL, height: CELL }}
+        style={{ left: ox * CELL, top: oy * CELL, width: CELL, height: CELL,
+          transform: vertical ? "rotate(90deg)" : undefined,
+          ...(ghost ? {opacity: .75, outline: "2px solid var(--md-sys-color-primary)", zIndex: 3} : {}) }}
       />
     );
   });
@@ -1094,11 +1101,20 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
     const wr = wrap.getBoundingClientRect();
     const dispX = e.clientX - wr.left;
     const dispY = e.clientY - wr.top;
-    // 缩放前后保持光标下的网格点不动：换算该点在表面坐标的位置，再写回 scrollLeft/scrollTop
-    const targetSX = GUTTER_W + (wrap.scrollLeft + dispX - GUTTER_W) * k;
-    const targetSY = GUTTER_H + (wrap.scrollTop + dispY - GUTTER_H) * k;
+    // 保留光标下的网格点，包括已拖出滚动范围的偏移。
+    const nextW = GUTTER_W + cols * CELL * z1;
+    const nextH = GUTTER_H + rows * CELL * z1;
+    const x = dispX - GUTTER_W - (dispX + wrap.scrollLeft - basePanX - pan.x - GUTTER_W) * k;
+    const y = dispY - GUTTER_H - (dispY + wrap.scrollTop - basePanY - pan.y - GUTTER_H) * k;
     setZoom(z1);
-    requestAnimationFrame(() => { wrap.scrollLeft = targetSX - dispX; wrap.scrollTop = targetSY - dispY; });
+    requestAnimationFrame(() => {
+      const horizontal = panAxis(x, nextW, wrap.clientWidth);
+      const vertical = panAxis(y, nextH, wrap.clientHeight);
+      wrap.scrollLeft = horizontal.scroll;
+      wrap.scrollTop = vertical.scroll;
+      setPan({ x: horizontal.offset - Math.max(0, (wrap.clientWidth - nextW) / 2),
+               y: vertical.offset - Math.max(0, (wrap.clientHeight - nextH) / 2) });
+    });
   };
 
   // 复制地图为 PNG 到剪贴板：整体捕获 es-map-scale（列标栏/行标栏/网格一体），
@@ -1225,8 +1241,8 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         }}
       >
       {/* 缩放容器：按 CELL*zoom 撑开真实尺寸供原生滚动；内含冻结行列标注 + 网格（网格 transform: scale 缩放）。
-          地图小于视口时用 margin 平移（中键拖动），大于视口时由滚动容器平移 */}
-      <div className="es-map-scale" style={{ width: contentW, height: contentH, marginLeft: basePanX + panX, marginTop: basePanY + panY }}>
+          地图较小时默认居中，中键可在任意缩放比例下自由平移 */}
+      <div className="es-map-scale" style={{ width: contentW, height: contentH, marginLeft: basePanX, marginTop: basePanY, left: pan.x, top: pan.y }}>
         {/* 左上角（含义格）：冻结固定 */}
         <div className="es-map-corner" />
         {/* 顶部列标 A/B/C…：sticky 顶部 + 横向随列滚动，始终可见 */}
@@ -1263,6 +1279,14 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         }}
         onWheel={handleMapWheel}
         onPointerMove={(e) => {
+          const axis = wallAt(e);
+          if (sceneTool === "lowWall") {
+            const cell = cellFromEvent(e.clientX, e.clientY);
+            const k = cell && cell.x + "," + cell.y;
+            const valid = axis && k && (!obstacles.has(k) || obstacles.has("T" + k));
+            setWallHint(valid && !dragPaintedRef.current ? axis + k : null);
+            if (!valid) return;
+          }
           // 画笔模式：按住左键拖动 → 划过的格连续涂抹（apply=true 只上色不切换，可延伸已画线条）；
           // 滑到新格才触发一次，同一格不重复涂
           if (paintingRef.current && sceneTool) {
@@ -1272,12 +1296,13 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               if (lastPaintCellRef.current !== key) {
                 if (!dragPaintedRef.current) {
                   // 首次滑入新格：确定是拖动而非单击，起点格一并涂抹
+                  setWallHint(null);
                   dragPaintedRef.current = true;
                   const [sx, sy] = lastPaintCellRef.current!.split(",").map(Number);
-                  onCellClick(sx, sy, true);
+                  onCellClick(sx, sy, true, firstAxis.current ?? undefined);
                 }
                 lastPaintCellRef.current = key;
-                onCellClick(cell.x, cell.y, true);
+                onCellClick(cell.x, cell.y, true, axis ?? undefined);
               }
             }
             return;
@@ -1285,7 +1310,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
           if (!aim && !zoneBuild) return;
           setHoverCell(cellFromEvent(e.clientX, e.clientY));
         }}
-        onPointerLeave={() => setHoverCell(null)}
+        onPointerLeave={() => { setHoverCell(null); setWallHint(null); }}
         onContextMenu={(e) => {
           // 场景绘制模式下右键 → 退出绘制；待放置模式下右键 → 取消放置；区域放置模式下右键 → 取消放置；均阻止 token 右键菜单弹出
           if (sceneTool) {
@@ -1532,7 +1557,10 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
                 // （拖拽棋子后未清零）。此时绝不能把「点击目标」当成点击误触吞掉，
                 // 否则瞄准中点击目标会毫无反应。非瞄准模式仍按原逻辑忽略拖拽后误触。
                 if (dragOn.current && !aim && !sceneTool && !zoneBuild) return;
-                onCellClick(c.pos!.x, c.pos!.y);
+                if (sceneTool === "lowWall") {
+                  const cell = cellFromEvent(e.clientX, e.clientY), axis = wallAt(e);
+                  if (cell && axis) onCellClick(cell.x, cell.y, false, axis);
+                } else onCellClick(c.pos!.x, c.pos!.y);
               }}
               onContextMenu={(e) => {
                 e.preventDefault();

@@ -13,7 +13,7 @@ export function terrainLegend(cols: number, rows: number, obstacles: Set<string>
       const k = x + "," + y;
       if (obstacles.has("T" + k)) found.add("transparentWall");
       else if (obstacles.has(k)) found.add("wall");
-      if (obstacles.has("L" + k)) found.add("lowWall");
+      if (obstacles.has("L" + k) || obstacles.has("LV" + k)) found.add("lowWall");
       if (difficult.has(k)) found.add("difficult");
       if (water.has(k)) found.add("water");
       if (chasm.has(k)) found.add("chasm");

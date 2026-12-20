@@ -39,7 +39,7 @@ export interface EncounterWorld {
 }
 
 function inRange(key: string, cols: number, rows: number): boolean {
-  if (/^[TL]/.test(key)) key = key.slice(1);
+  key = key.replace(/^(?:LV?|T)/, "");
   if(validEdge(key,cols,rows))return true;
   const [xs, ys] = key.split(",");
   const x = Number(xs);

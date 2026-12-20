@@ -121,7 +121,13 @@ export function reachableCells(origin:Point,size:number,area:Set<string>,walls:W
 export function coverLines(a:Point,sizeA:number,b:Point,sizeB:number,walls:Walls,
   enemies:Walls=new Set(), corner?:number) {
   const terrain=boxes(walls), creatures=boxes(enemies);
-  const low=boxes(new Set([...walls].filter(k=>k.startsWith("L")).map(k=>k.slice(1))));
+  const low: Box[] = [];
+  for (const key of walls) {
+    const match = /^L(V?)(\d+),(\d+)$/.exec(key);
+    if (!match) continue;
+    const x = +match[2], y = +match[3];
+    low.push(match[1] ? {x:x+.5, X:x+.5, y, Y:y+1} : {x, X:x+1, y:y+.5, Y:y+.5});
+  }
   const connected=!!effectLine(a,b,walls,sizeA,sizeB);
   const sources=cells(a,sizeA).flatMap(corners);
   const targets=cells(b,sizeB);
