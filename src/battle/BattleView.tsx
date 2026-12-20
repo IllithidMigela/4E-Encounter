@@ -244,7 +244,10 @@ export default function BattleView(props: BattleViewProps) {
     if (stage !== "run") return;
     const el = stageRef.current;
     if (!el) return;
-    const sync = () => setStageSize({ w: el.clientWidth, h: el.clientHeight });
+    const sync = () => {
+      const { clientWidth: w, clientHeight: h } = el;
+      if (w && h) setStageSize({ w, h });
+    };
     sync();
     const ro = new ResizeObserver(sync);
     ro.observe(el);
@@ -651,7 +654,7 @@ export default function BattleView(props: BattleViewProps) {
     }
   }, [bridge, stage, initiativeOpen, leftOpen, turnOpen, sideOpen, rosterOpen, rosterExpanded, closeDetached]);
 
-  // 离开遭遇视图时收回全部独立窗口（组件卸载后没人回命令，窗口会僵住）
+  // 战场真正卸载时才收回面板。导航切页仅隐藏战场，继续处理面板命令。
   useEffect(() => {
     if (!bridge) return;
     return () => {

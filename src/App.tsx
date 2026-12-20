@@ -6218,30 +6218,9 @@ export default function App() {
           showDebug={view === "battle" && stage === "run"}
         >
         <div className="es-content">
-          {view === "flow" ? (
-            <FlowPage
-              encounterName={currentEnc?.name ?? "未命名遭遇"}
-              world={flowProjection.world}
-              nodes={flowProjection.nodes}
-              pending={flowProjection.pending}
-              names={flowProjection.names}
-              actorOrder={turnOrder}
-              activeId={turnOrder[turnIndex] ?? null}
-              undoUnitIds={undoUnitIds}
-              onRewindNode={(node) => {
-                if (node.undoUnitId !== undefined) undoUnit(node.undoUnitId);
-              }}
-              onBack={() => handleNav("battle")}
-            />
-          ) : view === "analyze" ? (
-            <AnalysisPage
-              encounterName={currentEnc?.name ?? "未命名遭遇"}
-              combatants={combatants}
-              library={monsters}
-              onBack={() => handleNav("battle")}
-            />
-          ) : view === "battle" ? (
-            ready ? (
+          {/* 页面切换只隐藏战场，独立窗口继续接收快照和回传操作。 */}
+          <div style={{ display: view === "battle" ? "contents" : "none" }}>
+            {ready ? (
               <BattleView
                 combatants={combatants}
                 selectedId={selectedId}
@@ -6401,8 +6380,31 @@ export default function App() {
               <div className="es-loading">
                 {error ? `数据加载失败：${error}` : "加载怪物数据…"}
               </div>
-            )
-          ) : view === "monsters" ? (
+            )}
+          </div>
+          {view === "flow" ? (
+            <FlowPage
+              encounterName={currentEnc?.name ?? "未命名遭遇"}
+              world={flowProjection.world}
+              nodes={flowProjection.nodes}
+              pending={flowProjection.pending}
+              names={flowProjection.names}
+              actorOrder={turnOrder}
+              activeId={turnOrder[turnIndex] ?? null}
+              undoUnitIds={undoUnitIds}
+              onRewindNode={(node) => {
+                if (node.undoUnitId !== undefined) undoUnit(node.undoUnitId);
+              }}
+              onBack={() => handleNav("battle")}
+            />
+          ) : view === "analyze" ? (
+            <AnalysisPage
+              encounterName={currentEnc?.name ?? "未命名遭遇"}
+              combatants={combatants}
+              library={monsters}
+              onBack={() => handleNav("battle")}
+            />
+          ) : view === "battle" ? null : view === "monsters" ? (
             <MonstersView
               monsters={monsters}
               teams={teams}
@@ -6470,7 +6472,7 @@ export default function App() {
               notify={pushLog}
             />
           ) : (
-            <div className="es-view es-4e"><ThemeScope>
+            <div className="es-view rules es-library-books"><ThemeScope>
               <Encyclopedia layout="double" initialQuery={rulesPrefill} deploy={name => {
                 const stats = monsters.find(m => m.name === name);
                 if (!stats) { window.alert("当前遭遇怪物库没有匹配的怪物。"); return false; }

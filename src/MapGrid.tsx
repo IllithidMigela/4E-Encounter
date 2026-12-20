@@ -227,7 +227,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   useEffect(() => {
     if (!calib) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onCancelCalib();
+      if (e.key === "Escape" && wrapRef.current?.getClientRects().length) onCancelCalib();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -274,7 +274,10 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   useEffect(() => {
     const wrap = wrapRef.current;
     if (!wrap) return;
-    const sync = () => setWrapSize({ w: wrap.clientWidth, h: wrap.clientHeight });
+    const sync = () => {
+      const { clientWidth: w, clientHeight: h } = wrap;
+      if (w && h) setWrapSize({ w, h });
+    };
     sync();
     const ro = new ResizeObserver(sync);
     ro.observe(wrap);
