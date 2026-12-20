@@ -1,3 +1,4 @@
+import { loadManual, manualBody, type Book } from "./4ebuild/rules/Manual";
 // 万律规则书：层级目录 + 全文搜索 + 条目阅读器（可读可查，供玩家/DM/开发者/AI）
 import { useEffect, useMemo, useState } from "react";
 
@@ -32,18 +33,19 @@ interface Entry {
   node: RuleNode & { intro?: string };
 }
 
-const TITLE_FALLBACK = "万律书 · 规则速查";
+
 
 interface Props {
   /** 外部触发时预填的搜索词（如场景棋子栏「万律条目」跳转） */
   prefill?: string;
+  book?: Book;
 }
 
-export default function RulesView({ prefill }: Props) {
+export default function RulesView({ prefill, book = "万律书" }: Props) {
   const [ready, setReady] = useState(false);
   const [fail, setFail] = useState(false);
   const [data, setData] = useState<RulesData | null>(null);
-  const [q, setQ] = useState("");
+  const [q, setQ] = useState(prefill ?? "");
   const [activeId, setActiveId] = useState<string | null>(null);
   // 目录展开集合：含章节 id 与节点 id
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
@@ -55,13 +57,25 @@ export default function RulesView({ prefill }: Props) {
   }, [prefill]);
 
   useEffect(() => {
-    fetch(import.meta.env.BASE_URL + "data/rules/index.json")
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status))))
+    const request: Promise<RulesData> = book === "万律书"
+      ? fetch(import.meta.env.BASE_URL + "data/rules/index.json")
+          .then(r => r.ok ? r.json() : Promise.reject(new Error("HTTP " + r.status)))
+      : loadManual(book).then(({ chapters, entries }) => ({
+          title: book,
+          chapters: chapters.map(({ title, order, intro }) => ({
+            id: book + "-" + order + "-chapter", order, title, intro,
+            tree: entries.filter(entry => entry.chapter === title).map(entry => ({
+              id: entry.id, level: 1, title: entry.title, body: entry.text,
+              keywords: [], refs: [], children: [],
+            })),
+          })),
+        }));
+    request
       .then((d) => {
         setData(d);
-        const first = d?.chapters?.[0];
+        const first = d.chapters[0];
         if (first) {
-          setActiveId(first.id);
+          setActiveId(book === "万律书" ? first.id : first.tree[0]?.id ?? first.id);
           setExpanded(new Set([first.id]));
         }
         setReady(true);
@@ -70,7 +84,7 @@ export default function RulesView({ prefill }: Props) {
         setFail(true);
         setReady(true);
       });
-  }, []);
+  }, [book]);
 
   // 扁平索引：id → 条目（含章节导言），便于阅读与导航
   const entries = useMemo(() => {
@@ -234,7 +248,7 @@ export default function RulesView({ prefill }: Props) {
       const isActive = activeId === c.id;
       return (
         <div key={c.id} className="es-toc-chapter">
-          <div className={"es-toc-chapter-title" + (isActive ? " on" : "")} onClick={() => { setActiveId(c.id); setQ(""); }}>
+          <div className={"es-toc-chapter-title" + (isActive ? " on" : "")} onClick={() => openEntry(c.id)}>
             <span className="es-toc-caret" onClick={(e) => { e.stopPropagation(); toggle(c.id); }}>{isOpen ? "▾" : "▸"}</span>
             <span className="es-toc-label">{c.title}</span>
           </div>
@@ -280,7 +294,7 @@ export default function RulesView({ prefill }: Props) {
         )}
         <div className="es-book-body">
           {paragraphs.length === 0 && !isChapter && <div className="es-empty">（此条目为分组标题，正文见其子条目。）</div>}
-          {paragraphs.map((p, i) => (
+          {book !== "万律书" && body ? manualBody(body) : paragraphs.map((p, i) => (
             <p key={i}>{highlight(p)}</p>
           ))}
           {!isChapter && paragraphs.length === 0 && (
@@ -314,16 +328,12 @@ export default function RulesView({ prefill }: Props) {
 
   return (
     <div className="es-view rules">
-      <header className="es-view-head es-book-head">
-        <h2>万律</h2>
-        <span className="es-view-sub">{data?.title ?? TITLE_FALLBACK}</span>
-      </header>
-      <input className="es-search es-book-search" placeholder="搜索规则（如：借机攻击／困难地形／濒死）…" value={q} onChange={(e) => setQ(e.target.value)} />
+      <input className="es-search es-book-search" aria-label={"搜索" + book} placeholder={"搜索" + book + "标题或正文…"} value={q} onChange={(e) => setQ(e.target.value)} />
 
       {!ready ? (
-        <div className="es-loading">加载万律数据…</div>
+        <div className="es-loading">加载{book}…</div>
       ) : fail ? (
-        <div className="es-error">万律数据加载失败，请确认已运行 npm run rules:build 生成 data/rules/index.json。</div>
+        <div className="es-error">{book}加载失败，请检查本地资料。</div>
       ) : (
         <div className="es-book">
           <div className="es-book-toc">
@@ -347,7 +357,7 @@ export default function RulesView({ prefill }: Props) {
               <div className="es-toc-tree">{renderToc()}</div>
             )}
           </div>
-          <div className="es-book-main">{readerBody()}</div>
+          <div className="es-book-main" key={activeId}>{readerBody()}</div>
         </div>
       )}
     </div>

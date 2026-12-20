@@ -1,7 +1,6 @@
 import { useIncremental } from "./lib/incremental";
-import { BookFilter, BookSearch } from "./components/BookControls";
 import { useEffect, useMemo, useState } from "react";
-import { List, ListItem, FilledTonalButton } from "./components/md";
+import { FilledTonalButton } from "./components/md";
 import { loadSearchIndex, loadCategory } from "./data/loaders";
 import type { SearchEntry, Entry } from "./data/types";
 import { CATEGORY_LABELS } from "./data/labels";
@@ -139,10 +138,14 @@ export default function SearchView({ sharedQuery, deploy }: { deploy: (name: str
   const renderList = () => (
     <div className="search-view">
       {sharedQuery === undefined && <>
-      <BookSearch value={query} change={setQuery} label={cat === "all" ? "搜索全部玩家资源" : "搜索" + catLabel} />
-      <BookFilter label="资源分类" options={[...CAT_CHIPS.map(chipLabel), "全部分类"]}
-        selected={cat === "all" ? CAT_CHIPS.length : CAT_CHIPS.indexOf(cat)}
-        change={i => setCat(CAT_CHIPS[i] ?? "all")} />
+      <div className="es-resource-filters">
+        <input className="es-search es-book-search" type="search" value={query} onChange={e => setQuery(e.target.value)}
+          placeholder={cat === "all" ? "搜索全部玩家资源" : "搜索" + catLabel} aria-label="搜索玩家资源" />
+        <select className="es-book-nav-btn" aria-label="资源分类" value={cat} onChange={e => setCat(e.target.value)}>
+          <option value="all">全部分类</option>
+          {CAT_CHIPS.map(key => <option key={key} value={key}>{chipLabel(key)}</option>)}
+        </select>
+      </div>
       </>}
       {failed && <p role="alert">部分资料加载失败，请重新打开目录。</p>}
       <div className="meta">
@@ -162,14 +165,14 @@ export default function SearchView({ sharedQuery, deploy }: { deploy: (name: str
               </span>
             </div>
           )}
-          <List className="book-resource-list">
+          <div className="es-toc-results">
           {visible.map((r) => (
-            <ListItem key={r.id} type="button" aria-current={detail?.id === r.id ? "true" : undefined} onClick={() => open(r)}>
-              <span className="result-name">{r.name}{r.nameEn ? " " + r.nameEn : ""}</span>
-              <span slot="supporting-text">{(CATEGORY_LABELS[r.category] ?? r.category)}{r.source ? " · " + r.source : ""}</span>
-            </ListItem>
+            <button className="es-toc-result" key={r.id} type="button" aria-current={detail?.id === r.id ? "true" : undefined} onClick={() => open(r)}>
+              <span className="es-toc-result-title">{r.name}{r.nameEn ? " " + r.nameEn : ""}</span>
+              <span className="es-toc-result-path">{(CATEGORY_LABELS[r.category] ?? r.category)}{r.source ? " · " + r.source : ""}</span>
+            </button>
           ))}
-          </List>
+          </div>
           <div ref={sentinelRef} aria-hidden="true" />
           {!done && <span className="meta">正在加载更多…</span>}
         </div>

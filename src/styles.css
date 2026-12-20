@@ -10662,3 +10662,55 @@ body.es-no-grid .es-cell {
 .es-side-namebar .es-pin-detail { font-size: 16px; padding: 3px; }
 
 .es-panelwin-body.es-pinned-monster { overflow: auto; padding: 8px; }
+
+/* 百科沿用万律的目录、正文和翻页控件。 */
+.es-library-books > div, .es-library-books .es-classic {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  gap: 0;
+}
+.es-classic .es-view.rules { padding: 0; min-height: 0; }
+.es-classic .es-book-head nav, .es-classic .es-resource-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.es-classic .es-book-nav-btn[aria-current="page"],
+.es-classic .es-toc-result[aria-current="true"] {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 14%, transparent);
+  color: var(--md-sys-color-primary);
+  border-color: var(--md-sys-color-primary);
+}
+.es-classic .es-book-body .manual-table td {
+  padding: 6px 10px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+.es-classic .es-reference-scroll { flex: 1; min-height: 0; overflow: auto; }
+.es-classic .es-resource-filters input { margin: 0; }
+.es-classic .es-reference-scroll > .search-view {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  gap: 8px;
+}
+.es-classic .es-reference-scroll .search-view .split {
+  display: grid;
+  grid-template-columns: 300px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  gap: 14px;
+}
+.es-classic .search-view .split .result-list {
+  height: auto;
+  max-height: none;
+  overflow: auto;
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-shape-m);
+  padding: 8px 6px;
+}
+.es-classic .search-view .split .entry-detail { overflow: auto; max-height: none; }
+.es-classic .es-toc-result span { display: block; }
