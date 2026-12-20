@@ -58,7 +58,7 @@ export default function ManualDesk({all,current,initialActor,close,start,resolve
   const hints=manualHints(all,current,round);
   const active=all.find(c=>c.cid===current);
   return <dialog className="manual-desk" ref={ref} onCancel={close}>
-    <header><b>{advance?"回合待办 · "+active?.name:"手动速记"}</b><button onClick={close}>{advance?"返回本回合":"关闭"}</button></header>
+    <header><b>{advance?"回合待办 · "+active?.name:"效果与待办"}</b><button onClick={close}>{advance?"返回本回合":"关闭"}</button></header>
     {active && <TurnTasks actor={active} round={round} apply={apply}/>}
     {areaReminders(zones,active).map((line,i)=><p key={i}>{line}</p>)}
     {!advance && roster.some(c=>c.summoned) && <details className="manual-group">

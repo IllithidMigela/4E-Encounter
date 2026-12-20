@@ -3001,6 +3001,10 @@ export default function App() {
       if (!s.oaChecked && settings.auto.trigger.oppDetect && !s.opts.shift) {
         const plan = filterTriggersByEconomy(detectMoveOA(mover, [to], ctx), "opportunity");
         if (plan.length) {
+          logEvt("op",mover.name+" 离开 "+(from.x+1)+","+(from.y+1)+"，借机候选 "+plan.map(p=>{
+            const c=combatants.find(t=>t.cid===p.enemyCid);
+            return c?.name+" "+((c?.pos?.x??-1)+1)+","+((c?.pos?.y??-1)+1);
+          }).join("；"));
           oaDeferredRef.current = resumeMoveAfterOA;
           setPendingOA({ kind: "move", mover, provokers: plan });
           return;
@@ -3052,7 +3056,7 @@ export default function App() {
       if (pendingOA || moveSessionRef.current) return;
       // P0-6：状态约束移动（定身/束缚/震慑/无助/失去意识/石化/支配）
       const gate = canMove(mover);
-      if (!gate.ok) {
+      if (!gate.ok && !settings.manualMode) {
         setMovePreview(null);
         setPendingOA(null);
         pushLog(`${mover.name} ${gate.reason}。`, "warn");
@@ -3080,7 +3084,7 @@ export default function App() {
       moveSessionRef.current = { mover, remaining: path, traveled: [], startPos: mover.pos, opts };
       runMoveSessionRef.current();
     },
-    [pendingOA, turnOrder, turnIndex, settings.auto.turn.actionBudget, writeEconomy, beginUndo, snapBefore, round, pushLog,mapCols,mapRows,obstacles],
+    [pendingOA, turnOrder, turnIndex, settings.manualMode, settings.auto.turn.actionBudget, writeEconomy, beginUndo, snapBefore, round, pushLog,mapCols,mapRows,obstacles],
   );
 
   /** 关闭一条待裁决弹窗；若有暂停中的逐格移动，由副作用同步 effect 负责继续。 */
@@ -3106,7 +3110,7 @@ export default function App() {
       const mover = combatants.find((c) => c.cid === cid);
       if (!mover || !mover.pos) return;
       const gate = canMove(mover);
-      if (!gate.ok) {
+      if (!gate.ok && !settings.manualMode) {
         pushTurnLog(`${mover.name} ${gate.reason}。`, "warn", "action", cid, { act: "move" });
         return;
       }

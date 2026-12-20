@@ -128,7 +128,18 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
   if(picking)return <div className="ff-picking">{actor} · {attack.name}　选择目标 · 右键返回</div>;
   if(mini)return <button className="ff-picking" onClick={()=>setMini(false)}>恢复结算　{actor} · {attack.name}</button>;
   return <form className="manual-attack ff-resolution" onSubmit={e=>{e.preventDefault();if(active.length && active.every(r=>r.result))onApply(active,[])}}>
-    <header><strong>{parent && <small>响应 {parent}　›　</small>}{actor} · {attack.name}</strong>
+    <header onPointerDown={e=>{
+      if((e.target as HTMLElement).closest("button"))return;
+      const panel=e.currentTarget.parentElement!,rect=panel.getBoundingClientRect();
+      const dx=e.clientX-rect.left,dy=e.clientY-rect.top;
+      e.currentTarget.setPointerCapture(e.pointerId);
+      e.currentTarget.onpointermove=ev=>{
+        if(!ev.buttons)return;
+        panel.style.left=Math.max(0,Math.min(innerWidth-rect.width,ev.clientX-dx))+rect.width/2+"px";
+        panel.style.bottom=Math.max(0,Math.min(innerHeight-rect.height,innerHeight-ev.clientY+dy-rect.height))+"px";
+      };
+      e.currentTarget.onlostpointercapture=()=>{const h=panel.querySelector("header");if(h)h.onpointermove=null};
+    }}><strong>{parent && <small>响应 {parent}　›　</small>}{actor} · {attack.name}</strong>
       <button type="button" onClick={()=>setCollapsed(!collapsed)}>可能响应 {possible.length} {collapsed?"展开":"收起"}</button>
       <button type="button" aria-label="最小化" onClick={()=>setMini(true)}>—</button>
     </header>
@@ -161,6 +172,7 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
             const total=e.target.value;
             update({total,override:false,result:"",damage:row.result==="未命中"?"":row.damage});
           }}/></label></>}
+        {pick && <button type="button" title="在地图上更换目标" onClick={()=>pick(source.cid,attack,cid=>update({cid}))}>换目标</button>}
         {row.segment!==undefined && <span className="manual-status">
           {marker && marker.cid!==row.cid && row.result!=="仅效果" && <small>追加攻击核对标记 −2</small>}
           <select aria-label="追加动作类型" value={row.followup} onChange={e=>update({followup:e.target.value as Entry["followup"]})}>
@@ -193,6 +205,12 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
             <button type="button" onClick={()=>update({parts:[...(row.parts??[]),{name:"",amount:"",type:""}]})}>＋ 已含来源</button>
             其余 {Number(row.damage)-(row.parts??[]).reduce((sum,p)=>sum+Number(p.amount),0)}
           </details>
+          {!isObjectCid(row.cid) && row.result!=="未命中" && ALL_CONDITIONS.filter(k=>k!=="bloodied" && k!=="dying" && !statuses.some(s=>s.condition===k) &&
+            (attack.effectText?.includes(CONDITION_LABEL[k]) || attack.effectSpecs?.some(s=>s.kind==="condition" && s.condition===k))).map(k=>
+            <button key={k} type="button" onClick={()=>{
+              const value:Status={condition:k,duration:/豁免终止/.test(attack.effectText)?"save":"sourceEnd"};
+              update(row.condition?{extra:[...row.extra??[],value]}:value);
+            }}>＋ {CONDITION_LABEL[k]}</button>)}
           {!isObjectCid(row.cid) && statuses.map((s,j)=>{
             const change=(patch:Partial<Status>)=>j===0?update(patch):update({extra:row.extra?.map((v,n)=>n===j-1?{...v,...patch}:v)});
             return <span key={j} className="manual-status">
@@ -207,10 +225,12 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
           </span>})}
           {!isObjectCid(row.cid) && row.note===undefined && row.result!=="未命中" && attack.effectText?.includes("擒抱") &&
             <button type="button" onClick={()=>update({note:"擒抱",timer:"keep"})}>＋擒抱</button>}
+          {row.note===undefined && attack.effectText && row.result==="仅效果" &&
+            <button type="button" onClick={()=>update({note:attack.name+" · "+attack.effectText,timer:/下.*回合开始/.test(attack.effectText)?"sourceStart":"sourceEnd"})}>挂载威能原文</button>}
           {!isObjectCid(row.cid) && (row.note===undefined ?
             <button type="button" onClick={()=>update({note:""})}>＋自定义</button> :
             <span className="manual-status">
-              <input style={{width:145}} maxLength={80} required placeholder="效果名称" value={row.note} onChange={e=>update({note:e.target.value})}/>
+              <input style={{width:145}} maxLength={4096} required placeholder="效果名称" value={row.note} onChange={e=>update({note:e.target.value})}/>
               <select aria-label="自定义效果时限" value={row.timer??"keep"} onChange={e=>update({timer:e.target.value as Entry["timer"]})}>
                 {Object.entries(durations).filter(([key])=>key!=="save").map(([key,label])=><option key={key} value={key}>{label}</option>)}
               </select>

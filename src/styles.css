@@ -10877,3 +10877,38 @@ body.es-no-grid .es-cell {
   border-color: var(--tok-color);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--tok-color) 60%, transparent);
 }
+
+/* 手动攻击：两栏分别滚动，操作区固定。 */
+.manual-attack.ff-resolution {
+  width:min(960px,94vw);max-width:96vw;height:min(420px,66vh);max-height:88vh;
+  min-width:min(520px,90vw);min-height:min(270px,55vh);resize:both;
+  display:flex;flex-direction:column;padding:0;overflow:hidden;
+  border:1px solid var(--md-sys-color-outline-variant);box-shadow:0 12px 42px #14264740;
+  font-variant-numeric:tabular-nums;line-height:1.55;
+}
+.ff-resolution header,.ff-resolution>.manual-target {display:flex;align-items:center;gap:10px;padding:10px 16px;margin:0;flex:none;position:static}
+.ff-resolution header,.ff-picking {background:#405a91;color:white}
+.ff-resolution header {cursor:move;touch-action:none}
+.ff-resolution header strong,.ff-resolution>.manual-target span {margin-right:auto}
+.ff-resolution header strong {font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ff-resolution header button {background:#ffffff20;color:white;border:0;border-radius:7px;padding:5px 9px;white-space:nowrap}
+.ff-resolution button {cursor:pointer}
+.ff-resolution button:hover {filter:brightness(.93)}
+.ff-body {display:flex;min-height:0;flex:1;background:var(--md-sys-color-surface)}
+.ff-body>section,.ff-body>aside {padding:14px 16px;overflow:auto;min-width:0;overflow-wrap:anywhere}
+.ff-body>section {flex:1}
+.ff-body>aside {flex:0 0 33%;box-sizing:border-box;background:var(--md-sys-color-surface-container-low,#eef2fa);border-left:1px solid var(--md-sys-color-outline-variant)}
+.ff-body article,.ff-body .manual-target {border:1px solid var(--md-sys-color-outline-variant);border-radius:10px;padding:10px;background:var(--md-sys-color-surface);margin:8px 0}
+.ff-body .manual-target {position:static;justify-content:flex-start;gap:8px}
+.ff-body h4 {margin:12px 0 4px}
+.ff-body article button,.ff-add {float:right;color:var(--md-sys-color-primary);background:transparent;border:1px solid currentColor;border-radius:8px;padding:5px 10px}
+.ff-body small {display:block;opacity:.78;font-weight:400;font-size:12px}
+.ff-body input[type=number] {width:68px;box-sizing:border-box}
+.ff-body details>summary {cursor:pointer;color:var(--md-sys-color-primary);padding:4px 0}
+.ff-body .ff-parts[open],.ff-body .manual-status:has(details) {width:100%}
+.ff-meta {font-weight:600;padding-bottom:6px}
+.ff-verdict.命中 {color:#06704f;background:#dcf6ec}
+.ff-verdict.重击 {color:#874b00;background:#ffedbc}
+.ff-verdict.未命中 {color:#586278;background:#e6eaf2}
+.ff-picking {position:fixed;z-index:125;top:82px;left:50%;transform:translateX(-50%);border:0;border-radius:15px;padding:9px 18px}
+@media(max-width:720px){.ff-body{flex-direction:column}.ff-body>aside{flex-basis:36%}}
