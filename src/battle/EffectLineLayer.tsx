@@ -1,10 +1,11 @@
 import { useState, type PointerEvent } from "react";
 import { createPortal } from "react-dom";
 import { interveningEnemies, tokenDistance, type Point } from "../engine";
-import type { Combatant } from "../types";
+import type { Combatant, LineTool } from "../types";
 import { coverLines, effectLine, firstWallHit } from "./effectLine";
 
 interface Props {
+  mode: LineTool;
   walls: ReadonlySet<string>;
   cols: number;
   rows: number;
@@ -13,11 +14,8 @@ interface Props {
 }
 
 const labels = {none:"无掩护", partial:"部分掩护 −2", superior:"超级掩护 −5", total:"无效果线"};
-const modes = ["自由测线","效果线","掩护"] as const;
-type Mode = typeof modes[number];
 
-export default function EffectLineLayer({ walls, cols, rows, cell, combatants }: Props) {
-  const [mode,setMode] = useState<Mode>("效果线");
+export default function EffectLineLayer({ mode, walls, cols, rows, cell, combatants }: Props) {
   const [start,setStart] = useState<Point|null>(null);
   const [end,setEnd] = useState<Point|null>(null);
   const [locked,setLocked] = useState(false);
@@ -25,7 +23,7 @@ export default function EffectLineLayer({ walls, cols, rows, cell, combatants }:
   const [ranged,setRanged] = useState(true);
   const [host,setHost] = useState<SVGSVGElement|null>(null);
   const area=host?.closest(".es-map-area");
-  const free=mode==="自由测线";
+  const free=mode==="freeLine";
 
   function point(e: PointerEvent<SVGSVGElement>) {
     const box=e.currentTarget.getBoundingClientRect();
@@ -46,16 +44,16 @@ export default function EffectLineLayer({ walls, cols, rows, cell, combatants }:
   let hint=!start ? "点击起点" : "移动预览，点击终点固定";
   let drawing=null;
   if (a && b) {
-    const enemies=mode==="掩护" && ranged && a.unit && b.unit ?
+    const enemies=mode==="coverLine" && ranged && a.unit && b.unit ?
       interveningEnemies(a.unit,b.unit,combatants) : undefined;
-    const cover=mode==="掩护" ? coverLines(a.pos,a.size,b.pos,b.size,walls,enemies,corner) : null;
+    const cover=mode==="coverLine" ? coverLines(a.pos,a.size,b.pos,b.size,walls,enemies,corner) : null;
     const line=free ? null : effectLine(a.pos,b.pos,walls,a.size,b.size);
     const from=line?.start ?? a.center, to=line?.end ?? b.center;
     const hit=line ? null : firstWallHit(from,to,walls);
     const dist=free ? Math.hypot(to.x-from.x,to.y-from.y).toFixed(1) : tokenDistance(a.pos,a.size,b.pos,b.size);
     hint=dist+" 格 · "+(cover ? labels[cover.cover]+" · "+cover.blocked+"/4 受阻"
       : free ? (hit?"此线受阻":"此线畅通") : line?"有效果线":"无效果线");
-    if (mode==="掩护" && ranged && !enemies) hint+=" · 仅地形";
+    if (mode==="coverLine" && ranged && !enemies) hint+=" · 仅地形";
     drawing=<>
       {!free && [a,b].map(({pos,size},i)=><rect key={i} x={pos.x*cell} y={pos.y*cell}
         width={size*cell} height={size*cell} stroke="#4978cf" strokeWidth={2} fill="#4978cf20"/>)}
@@ -84,12 +82,7 @@ export default function EffectLineLayer({ walls, cols, rows, cell, combatants }:
       {drawing ?? (start && <circle cx={start.x*cell} cy={start.y*cell} r={5} fill="white" stroke={clear} strokeWidth={3}/>)}
     </svg>
     {area && createPortal(<div className="es-line-tools">
-      <div>{modes.map(m=><button key={m} aria-pressed={mode===m} onClick={()=>{
-        if(m===mode)return;
-        if(m==="自由测线"||free){setStart(null);setEnd(null);setLocked(false);}
-        setMode(m);setCorner(undefined);
-      }}>{m}</button>)}</div>
-      {mode==="掩护" && <div>
+      {mode==="coverLine" && <div>
         <select aria-label="攻击类型" value={ranged?"r":"m"} onChange={e=>setRanged(e.target.value==="r")}>
           <option value="r">远程（计入敌人）</option><option value="m">近战 / 近程 / 区域</option>
         </select>

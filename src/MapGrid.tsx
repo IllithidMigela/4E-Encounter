@@ -11,7 +11,7 @@ import { mapBadges,mapLinks } from "./battle/mapStatus";
 import {areaCells} from "./battle/manualAreas";
 import { markerOf } from "./battle/manualResponses";
 import type { AttackOption, BattleActionKind, Combatant, ConditionKey, DamageType, FogLevel, MovePreview, ObjectTarget, OngoingDamage, TerrainTool, Zone, ZoneBuild } from "./types";
-import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, TERRAIN_TOOLS } from "./types";
+import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
 import { cellsInRect, buildPath, validatePath, parseRange, centerOf, burstCells, blastSquare, reachCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
 import { toCanvas } from "html-to-image"; // 地图复制为 PNG：捕获 es-map 网格 div（临时去除 transform 后按真实尺寸渲染）
 import { RuleTip } from "./rules"; // 批 4b-2：状态名 hover 联动万律
@@ -1471,7 +1471,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               />
             );
           })()}
-        {sceneTool === "effectLine" ? <EffectLineLayer combatants={combatants} key={cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : sceneHint && <div className="es-obstacle-hint">{sceneHint}</div>}
+        {isLineTool(sceneTool) ? <EffectLineLayer mode={sceneTool} combatants={combatants} key={(sceneTool === "freeLine" ? "free" : "grid") + cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : sceneHint && <div className="es-obstacle-hint">{sceneHint}</div>}
         {pendingName && <div className="es-pending-hint">在地图上点击放置「{pendingName}」</div>}
 
         {combatants.map((c) =>

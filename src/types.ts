@@ -9,12 +9,17 @@ export type AppView = "battle" | "flow" | "analyze" | "monsters" | "characters" 
 export type FogLevel = "light" | "heavy" | "dark" | "dim";
 
 /** 场景画笔工具 */
+export type LineTool = "freeLine" | "effectLine" | "coverLine";
+export function isLineTool(tool: TerrainTool): tool is LineTool {
+  return tool === "freeLine" || tool === "effectLine" || tool === "coverLine";
+}
+
 export type TerrainTool =
   | "wall"
   | "edgeWall"
   | "transparentWall"
   | "lowWall"
-  | "effectLine"
+  | LineTool
   | "difficult"
   | "lightFog"
   | "heavyFog"
@@ -29,7 +34,9 @@ export type TerrainTool =
 /** 场景画笔工具（布置桌面·场景面板）的定义：key → 标签 / 图标 / 说明 */
 export const TERRAIN_TOOLS: { key: Exclude<TerrainTool, null>; label: string; icon: string; desc: string }[] = [
   { key: "wall", label: "墙体", icon: "brick_wall", desc: "不可通行的墙/障碍，阻断移动与效果线。" },
-  { key: "effectLine", label: "效果线", icon: "timeline", desc: "点击两枚棋子或格子检查效果线与掩护，或自由测线。Shift 吸附格心，Alt 吸附格角，右键退出。" },
+  { key: "freeLine", label: "自由测线", icon: "straighten", desc: "点击两点测量。Shift 吸附格心，Alt 吸附格角，右键退出。" },
+  { key: "effectLine", label: "效果线", icon: "timeline", desc: "点击两枚棋子或格子，寻找畅通的效果线。右键退出。" },
+  { key: "coverLine", label: "掩护", icon: "shield", desc: "依次点击攻击者和目标，查看四角连线与掩护减值。右键退出。" },
   { key:"transparentWall",label:"透明墙",icon:"window",desc:"阻挡移动和效果线，但不遮挡视线。" },
   { key:"lowWall",label:"矮墙",icon:"fence",desc:"横穿时提供部分掩护，不截断效果线。移动成本按普通格处理，可另加困难地形。" },
   { key:"edgeWall",label:"边框墙体",icon:"border_outer",desc:"靠近格边中段 1/3 预览，单击绘制、按住左键拖动连续绘制，再点一次移除。" },

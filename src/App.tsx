@@ -30,7 +30,7 @@ import type {
   ZoneBuild,
 } from "./types";
 import { buildPath, dealDamage, heal, makeLog, nextCid, syncBloodied, toggleCondition, useSurge, remainingSurgesForStats, addEffect, clearTurnStartEffects, basicAttackOf, chargeAttackOf, rushAttackOf, chargePathOf, isDead, freqKindOf, freqLimitOf, isSummoned, addOngoingDamage, applyAuraCondition } from "./engine";
-import { CONDITION_LABEL, isObjectCid, objectIdOf, OBJECT_DEFAULTS, DAMAGE_TYPE_LABEL, TERRAIN_TOOLS } from "./types";
+import { CONDITION_LABEL, isObjectCid, objectIdOf, OBJECT_DEFAULTS, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
 import type { DamageType } from "./types";
 import {
   parseRange,
@@ -2158,7 +2158,7 @@ export default function App() {
 
   const paintTerrain = useCallback(
     (x: number, y: number, apply?: boolean) => {
-      if (sceneTool === "edgeWall" || sceneTool === "effectLine") return; // 边框墙体由 MapTools.EdgeLayer 沿格边捕获，不走格绘制手势
+      if (sceneTool === "edgeWall" || isLineTool(sceneTool)) return; // 边框墙体由 MapTools.EdgeLayer 沿格边捕获，不走格绘制手势
       const k = x + "," + y;
       sceneDirtyRef.current = true; // D-059：本手势有改动 → 抬起时提交撤回单元
       if (sceneTool === "lowWall" || sceneTool === "transparentWall") {

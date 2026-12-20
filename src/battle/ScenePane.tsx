@@ -44,7 +44,7 @@ export default function ScenePane({ sceneTool, onSetSceneTool, mapCols, mapRows,
         onClick={() => onSetSceneTool(sceneTool === key ? null : key)}
         title={t.desc}
       >
-        {["effectLine","transparentWall","lowWall"].includes(key) ? <span className="material-symbols-outlined" style={{fontSize: 22}}>{t.icon}</span> :
+        {["freeLine","effectLine","coverLine","transparentWall","lowWall"].includes(key) ? <span className="material-symbols-outlined" style={{fontSize: 22}}>{t.icon}</span> :
         <span className={"es-scene-swatch es-sw-" + key} style={swatchBg ? { background: swatchBg } : undefined} />}
         <span>{t.label}</span>
       </button>
@@ -89,7 +89,11 @@ export default function ScenePane({ sceneTool, onSetSceneTool, mapCols, mapRows,
           <span>选择棋子</span>
         </button>
         {toolBtn("erase")}
+      </div>
+      <div className="es-scene-tools" style={{marginTop: 8}}>
+        {toolBtn("freeLine")}
         {toolBtn("effectLine")}
+        {toolBtn("coverLine")}
       </div>
 
       {/* 地形工具：8 类地形 */}
