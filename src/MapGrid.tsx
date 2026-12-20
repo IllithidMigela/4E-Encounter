@@ -444,7 +444,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       }
       out.label = `远程射程 ${pr.dist} 格（悬停查看效果线）`;
     } else if (pr.type === "close") {
-      out.previewPoint = hoverCell; // 判定点：悬停格整格高亮
+      out.previewPoint = pr.areaKind === "blast" ? null : hoverCell; // 冲击只显示覆盖范围
       if (pr.areaKind === "blast") {
         out.blastRect = hoverCell ? blastSquare(attacker.pos, attacker.size, pr.dist, hoverCell, cols, rows) : null;
         if (out.blastRect) out.cells=reachableCells(attacker.pos,attacker.size,cellsInRect(out.blastRect),blocked);
