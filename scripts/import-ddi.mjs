@@ -25,7 +25,9 @@ const destFile = join(root, "public", "data", "creature.json");
 const reportFile = join(root, "public", "data", "ddi-import-report.md");
 const ddiDir = process.env.FOUR_E_DDI_DIR
   ? resolve(process.env.FOUR_E_DDI_DIR)
-  : resolve(root, "..", "..", "..", "【2】书", "DDI", "4e_database_files");
+  : existsSync(join(root, "..", "DDI", "zh", "monster"))
+    ? join(root, "..", "DDI")
+    : resolve(root, "..", "..", "..", "【2】书", "DDI", "4e_database_files");
 const zhMonsterDir = join(ddiDir, "zh", "monster");
 const enMonsterDir = join(ddiDir, "en", "monster");
 
