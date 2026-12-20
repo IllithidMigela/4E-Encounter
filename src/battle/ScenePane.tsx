@@ -111,7 +111,7 @@ export default function ScenePane({ currentTerrain, sceneTool, onSetSceneTool, m
         <b>{Math.round(terrainOpacity * 100)}%</b>
       </label>
 
-      {/* 基础工具：选择（退出绘制）/ 擦除 */}
+      {/* 基础工具：选择、擦除和测线 */}
       <div className="es-scene-group">基础工具</div>
       <div className="es-scene-tools">
         <button
@@ -124,8 +124,6 @@ export default function ScenePane({ currentTerrain, sceneTool, onSetSceneTool, m
           <span>选择棋子</span>
         </button>
         {toolBtn("erase")}
-      </div>
-      <div className="es-scene-tools" style={{marginTop: 8}}>
         {toolBtn("freeLine")}
         {toolBtn("effectLine")}
         {toolBtn("sightLine")}
