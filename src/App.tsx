@@ -73,6 +73,7 @@ import {QuickContext,previewHealth} from "./battle/QuickHealth";
 import {MapTools,footprint,gridSize} from "./battle/MapTools";
 import {validatePath} from "./engine";
 import {rotateEdge,rotateEdgeCCW,validEdge,insideEdge} from "./battle/edgeWall";
+import {borderKey,edgeKeyOfSegment,sameWallKeys} from "./battle/freeWall";
 import {areaCells,areaReminders,liveAreas} from "./battle/manualAreas";
 import {done,markDone,saveId,settleTask,tasks} from "./battle/ManualTurn";
 import { KIND_LABEL } from "./types";
@@ -2152,7 +2153,7 @@ export default function App() {
 
   const paintTerrain = useCallback(
     (x: number, y: number, apply?: boolean, axis?: "L" | "LV") => {
-      if (sceneTool === "edgeWall" || isLineTool(sceneTool)) return; // 边框墙体由 MapTools.EdgeLayer 沿格边捕获，不走格绘制手势
+      if (sceneTool === "freeWall" || sceneTool === "edgeWall" || isLineTool(sceneTool)) return; // 边框墙体由 MapTools.EdgeLayer 沿格边捕获，不走格绘制手势
       const k = x + "," + y;
       sceneDirtyRef.current = true; // D-059：本手势有改动 → 抬起时提交撤回单元
       if (sceneTool === "lowWall") {
@@ -2751,7 +2752,7 @@ export default function App() {
           const p = pts[i];
           if (p.x < 0 || p.y < 0 || p.x >= mapCols || p.y >= mapRows) { blockedAt = i; blockedBy = "地图边界"; break; }
           if (obstacles.has(p.x + "," + p.y)) { blockedAt = i; blockedBy = "障碍"; break; }
-          if (!validatePath([pts[i-1] ?? mover.pos,p],new Set(),mapCols,mapRows,1,obstacles).ok) {
+          if (!validatePath([pts[i-1] ?? mover.pos,p],new Set(),mapCols,mapRows,mover.size,obstacles).ok) {
             blockedAt=i; blockedBy="墙体"; break;
           }
           if (source?.pos && losBlocked(source.pos,p,obstacles,source.size)) {
@@ -2786,7 +2787,7 @@ export default function App() {
           pushLog("传送落点必须是没有其它棋子的空格。", "warn");
           return;
         }
-        let hasObstacle = false;
+        let hasObstacle = insideEdge(obstacles,x,y,mover.size);
         for (let dy = 0; dy < mover.size && !hasObstacle; dy++) {
           for (let dx = 0; dx < mover.size; dx++) {
             if (obstacles.has(x + dx + "," + (y + dy))) {
@@ -2823,7 +2824,7 @@ export default function App() {
         const target = combatants.find((c) => c.cid === pendingPlace);
         if (target) {
           const size = Math.max(1, target.size);
-          let reason = "";
+          let reason = insideEdge(obstacles,x,y,size) ? "棋子不能跨墙放置。" : "";
           outer: for (let dy = 0; dy < size; dy++) {
             for (let dx = 0; dx < size; dx++) {
               const gx = x + dx;
@@ -4778,7 +4779,7 @@ export default function App() {
           const x = master.pos.x + dx;
           const y = master.pos.y + dy;
           if (!inBounds(x, y)) continue;
-          if (obstacles.has(`${x},${y}`)) continue;
+          if (obstacles.has(`${x},${y}`) || insideEdge(obstacles,x,y)) continue;
           if (occupantAt(x, y)) continue;
           free.push({ x, y });
         }
@@ -6157,9 +6158,12 @@ export default function App() {
       <MapTools.Provider value={{
         beginStroke:()=>{edgeStrokeRef.current=true;beginSceneStroke();},
         endStroke:()=>{edgeStrokeRef.current=false;commitSceneStroke();},
-        edge:(key,apply)=>{
+        edge:(key,apply,material)=>{
           if(!validEdge(key,mapCols,mapRows))return;
-          const cur=obstaclesRef.current, has=cur.has(key);
+          const cur=obstaclesRef.current;
+          // 同一几何位置的边框墙体可能存为旧 H/V 键或不同材质的整格墙段键
+          const same=sameWallKeys(key).filter(k=>cur.has(k));
+          const has=same.length>0;
           // apply=true=拖动绘制（只加），false=拖动擦除（只删），省略=单击切换
           if(apply===true&&has)return;
           if(apply===false&&!has)return;
@@ -6167,14 +6171,20 @@ export default function App() {
           if(!removing){
             // 不允许把格边墙画进棋子当前占地内部（否则该棋子会被判定为跨墙占格而无法行动）
             if(combatants.some(c=>c.pos&&insideEdge(new Set([key]),c.pos.x,c.pos.y,c.size))){
-              pushLog("边框墙体不能穿过棋子的占格。","warn");
-              return;
+              pushLog("墙体不能穿过棋子的占格。","warn");
+              return false;
             }
           }
           const next=new Set(cur);
-          if(removing)next.delete(key);else next.add(key);
+          if(removing){for(const k of same)next.delete(k);}
+          else {
+            // 边框墙体统一存为带材质的整格墙段键（F键）；清掉同几何位置的旧 H/V 键或其他材质
+            const target=key.startsWith("F")?key:borderKey(key,material??"S");
+            for(const k of sameWallKeys(target))next.delete(k);
+            next.add(target);
+          }
           obstaclesRef.current=next;
-          const label=removing?"移除边框墙体":"绘制边框墙体";
+          const label=(removing?"移除":"绘制")+(key.startsWith("F")&&!edgeKeyOfSegment(key)?"自由墙体":"边框墙体");
           if(edgeStrokeRef.current){
             // 拖动笔画中：撤回快照由 beginStroke 建好，抬起时由 endStroke 统一提交
             sceneDirtyRef.current=true;

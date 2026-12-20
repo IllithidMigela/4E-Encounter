@@ -175,7 +175,7 @@ export function buildPath(
   const blocked = blockedSet ?? new Set<string>();
   const wall = walls ?? new Set<string>();
   const edges=walls??blocked;
-  const hasEdges=Array.from(edges).some(k=>k[0]==="H"||k[0]==="V");
+  const hasEdges=Array.from(edges).some(k=>/^[HVF]/.test(k));
   const empty=new Set<string>();
   const costFn = costOf ?? (() => 1);
   const key = (p: Point) => p.x + "," + p.y;

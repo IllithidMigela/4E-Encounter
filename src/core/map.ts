@@ -85,8 +85,8 @@ export function hasLineOfEffect(map: GridMap, a: Point, b: Point, sizeA=1, sizeB
 
 /** 有视线：起点到目标之间没有障碍格，也没有障目格。透明墙不挡视线。 */
 export function hasLineOfSight(map: GridMap, a: Point, b: Point): boolean {
-  const opaque = new Set([...map.obstacles].filter(key => !map.obstacles.has("T"+key)));
-  if (lineHitsBlocked(a, b, opaque)) return false;
+  const opaque = new Set([...map.obstacles].filter(key => !key.startsWith("FT") && !map.obstacles.has("T"+key)));
+  if (!effectLine(a,b,opaque) || lineHitsBlocked(a, b, opaque)) return false;
   if (lineHitsBlocked(a, b, map.sightBlocking)) return false;
   return true;
 }

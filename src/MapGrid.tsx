@@ -1,3 +1,4 @@
+import FreeWallLayer from "./battle/FreeWallLayer";
 import { panAxis } from "./battle/mapPan";
 import { lowWallAt } from "./battle/lowWall";
 import { effectLine, reachableCells } from "./battle/effectLine";
@@ -1443,6 +1444,8 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         {cells}
         {colorCells}
         {obstacleCells}
+        <FreeWallLayer key={(sceneTool ?? "")+":"+cols+":"+rows} walls={obstacles} cols={cols} rows={rows}
+          cell={CELL} draw={sceneTool==="freeWall"} erase={sceneTool==="erase"}/>
         <EdgeLayer key={sceneTool ?? "idle"} walls={obstacles} cols={cols} rows={rows} cell={CELL}
           active={sceneTool==="edgeWall" || sceneTool==="erase"}
           onEraseCell={sceneTool==="erase" ? (x,y) => {
@@ -1811,7 +1814,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       )}
       <div className="es-map-notices">
         {calib && <div className="es-map-calib-tip">在图片上框选印刷网格的一个方格（Esc / 右键取消）</div>}
-        {!isLineTool(sceneTool) && sceneHint && <div className="es-obstacle-hint">{sceneHint}</div>}
+        {sceneTool!=="freeWall" && sceneTool!=="edgeWall" && !isLineTool(sceneTool) && sceneHint && <div className="es-obstacle-hint">{sceneHint}</div>}
         {pendingName && <div className="es-pending-hint">在地图上点击放置「{pendingName}」</div>}
         {invalidHint && <div className={"es-drop-invalid" + (legal.ok ? "" : " long")}>{invalidHint}</div>}
       </div>

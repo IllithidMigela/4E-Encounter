@@ -1,14 +1,17 @@
 import {createContext,useContext,useEffect,useRef,useState} from "react";
-import {edgeAt,edgesAlong,eraseEdgeAt} from "./edgeWall";
+import {createPortal} from "react-dom";
+import {hasEdgeWall,edgeAt,edgesAlong,eraseEdgeAt} from "./edgeWall";
+import type {Material} from "./freeWall";
 import type {Combatant} from "../types";
 export const MapTools=createContext<{
-  /** apply=true 强制添加（拖动绘制），apply=false 强制移除（拖动擦除），省略=单击切换 */
-  edge:(key:string,apply?:boolean)=>void;
+  /** apply=true 强制添加（拖动绘制），apply=false 强制移除（拖动擦除），省略=单击切换；material 仅绘制边框墙体时使用 */
+  edge:(key:string,apply?:boolean,material?:Material)=>boolean | void;
   resize:(cid:string,label:string)=>boolean;
   /** 一次按下→抬起=一个撤回单元（边框墙体拖动笔画） */
   beginStroke?:()=>void;
   endStroke?:()=>void;
 }|null>(null);
+const WALL_MATERIALS:Record<Material,string>={S:"实体墙",T:"透明墙",L:"矮墙"};
 export const sizes=["超小型","小型","中型","大型","巨型","超巨型"];
 export function footprint(label:string){return label==="超大型"?3:[1,1,1,2,3,4][sizes.indexOf(label)]??1}
 export function gridSize(c:{size:number;sizeClass?:string}){
@@ -34,6 +37,12 @@ export function EdgeLayer({walls,cols,rows,cell,active,onEraseCell}:{onEraseCell
   const toolsRef=useRef(tools);
   toolsRef.current=tools;
   const [hover,setHover]=useState("");
+  const [material,setMaterial]=useState<Material>("S");
+  const [area,setArea]=useState<Element|null>(null);
+  const brushRef=useRef<HTMLDivElement|null>(null);
+  useEffect(()=>{
+    setArea(active && !onEraseCell ? brushRef.current?.closest(".es-map-area") ?? null : null);
+  },[active, onEraseCell]);
   // 拖动笔画：按下时按该格边当前是否存在决定「绘制(添加)」或「擦除(移除)」，
   // 拖动途中沿途经过的格边统一按同一模式强制应用（幂等，不来回切换）。
   const dragRef=useRef<{mode:"add"|"remove"}|null>(null);
@@ -69,9 +78,11 @@ export function EdgeLayer({walls,cols,rows,cell,active,onEraseCell}:{onEraseCell
     ? eraseEdgeAt(walls,p.x,p.y,cols,rows)
     : edgeAt(p.x,p.y,cols,rows);
   const dragging=dragRef.current;
-  const previewRemove=dragging?dragging.mode==="remove":walls.has(hover);
-  return <>{[...walls].filter(k=>/^[HV]/.test(k)).map(k=>bar(k))}
-    {active&&<div className="edge-brush" style={{position:"absolute",inset:0,zIndex:12,cursor:"crosshair",touchAction:"none"}}
+  const previewRemove=dragging?dragging.mode==="remove":hasEdgeWall(walls,hover);
+  return <>
+    {/* 旧存档的 H/V 格边键由本层渲染；新绘制的边框墙体（含透明/矮墙）统一存为整格墙段键，由 FreeWallLayer 渲染 */}
+    {[...walls].filter(k=>/^[HV]/.test(k)).map(k=>bar(k))}
+    {active&&<div className="edge-brush" ref={brushRef} style={{position:"absolute",inset:0,zIndex:12,cursor:"crosshair",touchAction:"none"}}
       onPointerMove={e=>{
         const p=point(e);
         setHover(onEraseCell && e.buttons && !dragRef.current ? "" : hit(p));
@@ -81,7 +92,7 @@ export function EdgeLayer({walls,cols,rows,cell,active,onEraseCell}:{onEraseCell
         if(!last)return;
         const add=drag.mode==="add";
         // 快速拖动补全两点之间跳过的格边；强制应用幂等，重复命中无副作用
-        for(const k of edgesAlong(last.x,last.y,p.x,p.y,cols,rows)) tools.edge(k,add);
+        for(const k of edgesAlong(last.x,last.y,p.x,p.y,cols,rows)) tools.edge(k,add,material);
       }}
       onPointerLeave={()=>setHover("")}
       onPointerDown={e=>{
@@ -96,13 +107,20 @@ export function EdgeLayer({walls,cols,rows,cell,active,onEraseCell}:{onEraseCell
             onEraseCell(Math.floor(p.x),Math.floor(p.y));
           return;
         }
-        const mode:"add"|"remove"=walls.has(k)?"remove":"add";
+        const mode:"add"|"remove"=hasEdgeWall(walls,k)?"remove":"add";
         dragRef.current={mode};
         lastPtRef.current=p;
         tools.beginStroke?.();
-        tools.edge(k,mode==="add");
+        tools.edge(k,mode==="add",material);
         setHover(k);
       }}
-      onClick={e=>e.stopPropagation()}>{hover && (!onEraseCell || walls.has(hover)) && bar(hover,true,previewRemove)}</div>}
+      onClick={e=>e.stopPropagation()}>{hover && (!onEraseCell || hasEdgeWall(walls,hover)) && bar(hover,true,previewRemove)}</div>}
+    {active && !onEraseCell && area && createPortal(
+      <div className="es-line-tools es-free-wall-tools">
+        <div>{(Object.keys(WALL_MATERIALS) as Material[]).map(m=>
+          <button key={m} aria-pressed={material===m} onClick={()=>setMaterial(m)}>{WALL_MATERIALS[m]}</button>)}</div>
+        <strong>靠近格边中段点击或拖动绘制 · 再点同一条格边移除</strong>
+        <small>实体墙阻挡视线与效果线；透明墙不挡视线；矮墙只提供掩护</small>
+      </div>, area)}
   </>;
 }

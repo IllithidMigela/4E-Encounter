@@ -16,6 +16,7 @@ export function isLineTool(tool: TerrainTool): tool is LineTool {
 
 export type TerrainTool =
   | "wall"
+  | "freeWall"
   | "edgeWall"
   | "transparentWall"
   | "lowWall"
@@ -40,7 +41,8 @@ export const TERRAIN_TOOLS: { key: Exclude<TerrainTool, null>; label: string; ic
   { key: "coverLine", label: "掩护", icon: "shield", desc: "依次点击攻击者和目标，查看四角连线与掩护减值。右键退出。" },
   { key:"transparentWall",label:"透明墙",icon:"window",desc:"阻挡移动和效果线，但不遮挡视线。" },
   { key:"lowWall",label:"矮墙",icon:"fence",desc:"移到格子中央的横带或竖带预览，单击放置，再点同向移除。横穿时提供部分掩护，不截断效果线。移动成本按普通格处理，可另加困难地形。" },
-  { key:"edgeWall",label:"边框墙体",icon:"border_outer",desc:"靠近格边中段 1/3 预览，单击绘制、按住左键拖动连续绘制，再点一次移除。" },
+  { key:"freeWall",label:"自由墙体",icon:"polyline",desc:"边框墙体的自由画法：点击起点和终点绘制折线，可画斜墙或半格墙。默认吸附半格，Shift 锁定方向，Alt 精确绘制，右键结束。" },
+  { key:"edgeWall",label:"边框墙体",icon:"border_outer",desc:"靠近格边中段 1/3 预览，单击绘制、按住左键拖动连续绘制，再点一次移除。可切换实体墙/透明墙/矮墙材质。" },
   { key: "difficult", label: "困难地形", icon: "grass", desc: "进入每格额外消耗 1 点移动力。" },
   { key: "water", label: "水域", icon: "water", desc: "水域/浅水：通常按困难地形算，进入需额外移动力；深水可能不可通行。" },
   { key: "chasm", label: "坠落地形", icon: "landslide", desc: "坠落地形/深渊：坠落格不可通行，越过或被迫移动需规避，跌入另有坠落伤害。" },

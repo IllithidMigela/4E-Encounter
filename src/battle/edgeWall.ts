@@ -1,4 +1,10 @@
+import {contactWall,insideFootprint,sameWallKeys,segment,wallKey} from "./freeWall";
 type Walls = ReadonlySet<string>;
+
+/** 该整格边是否已有墙（旧 H/V 键或等价的整格墙段键，任意材质）。 */
+export function hasEdgeWall(walls: Walls, key: string) {
+  return sameWallKeys(key).some(k => walls.has(k));
+}
 
 /**
  * 指针所在的格边（V=竖边 x 坐标在格线，H=横边 y 坐标在格线）；不在有效命中区返回空串。
@@ -19,11 +25,13 @@ export function edgeAt(x: number, y: number, cols: number, rows: number) {
 /** 擦除只命中已有墙段，使用与绘制一致的格边命中区。 */
 export function eraseEdgeAt(walls: Walls, x: number, y: number, cols: number, rows: number) {
   const key = edgeAt(x, y, cols, rows);
-  return walls.has(key) ? key : "";
+  return key && hasEdgeWall(walls, key) ? key : "";
 }
 
 /** 格边键是否落在当前地图范围内。 */
 export function validEdge(k: string, w: number, h: number) {
+  const free=segment(k);
+  if(free)return [free.a,free.b].every(p=>p.x<=w && p.y<=h);
   if (!/^[HV]\d+,\d+$/.test(k)) return false;
   const [x, y] = k.slice(1).split(",").map(Number);
   return k[0] === "V" ? x <= w && y < h : x < w && y <= h;
@@ -31,12 +39,16 @@ export function validEdge(k: string, w: number, h: number) {
 
 /** 顺时针旋转 90°：旧 rows=h。连转 4 次回到原格边。 */
 export function rotateEdge(k: string, h: number) {
+  const f=segment(k);
+  if(f)return wallKey({x:h-f.a.y,y:f.a.x},{x:h-f.b.y,y:f.b.x},f.material);
   const [x, y] = k.slice(1).split(",").map(Number);
   return k[0] === "V" ? "H" + (h - y - 1) + "," + x : "V" + (h - y) + "," + x;
 }
 
 /** 逆时针旋转 90°：旧 cols=w（顺时针的逆运算）。连转 4 次回到原格边。 */
 export function rotateEdgeCCW(k: string, w: number) {
+  const f=segment(k);
+  if(f)return wallKey({x:f.a.y,y:w-f.a.x},{x:f.b.y,y:w-f.b.x},f.material);
   const [x, y] = k.slice(1).split(",").map(Number);
   return k[0] === "V" ? "H" + y + "," + (w - x) : "V" + y + "," + (w - 1 - x);
 }
@@ -76,6 +88,13 @@ export function crossesEdge(walls: Walls, x: number, y: number, u: number, v: nu
 
 /** size×size 棋子的一步移动是否跨过格边墙（逐占格检查）。 */
 export function stepCrossesEdge(walls: Walls, from: { x: number; y: number }, to: { x: number; y: number }, size = 1) {
+  for(const key of walls){
+    const f=segment(key);
+    if(!f || f.material==="L")continue;
+    for(let i=0;i<size;i++)for(let j=0;j<size;j++){
+      if(isFinite(contactWall({x:from.x+i+.5,y:from.y+j+.5},{x:to.x+i+.5,y:to.y+j+.5},f)))return true;
+    }
+  }
   for (let dx = 0; dx < size; dx++) {
     for (let dy = 0; dy < size; dy++) {
       const x = from.x + dx, y = from.y + dy, u = to.x + dx, v = to.y + dy;
@@ -94,6 +113,10 @@ export function stepCrossesEdge(walls: Walls, from: { x: number; y: number }, to
 
 /** 棋子占地内部是否夹着格边墙（跨墙占格）。 */
 export function insideEdge(walls: Walls, x: number, y: number, size = 1) {
+  for(const key of walls){
+    const f=segment(key);
+    if(f && f.material!=="L" && insideFootprint(f,x,y,size))return true;
+  }
   for (let i = 1; i < size; i++)
     for (let j = 0; j < size; j++)
       if (walls.has("H" + (x + j) + "," + (y + i)) || walls.has("V" + (x + i) + "," + (y + j))) return true;

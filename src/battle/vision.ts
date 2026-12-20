@@ -13,7 +13,7 @@ export function visionBetween(a:Subject,b:Subject,walls:ReadonlySet<string>,fog:
   const dark = senses.includes("黑暗视觉");
   const dim = dark || /昏暗视觉|低光视觉/.test(senses);
   const vision = blind ? "盲视"+radius[1] : dark ? "黑暗视觉" : dim ? "昏暗视觉" : "普通视觉";
-  const opaque = new Set([...walls].filter(k=>!walls.has("T"+k)));
+  const opaque = new Set([...walls].filter(k=>!k.startsWith("FT") && !walls.has("T"+k)));
   const through = effectLine(a.pos,b.pos,opaque,a.size,b.size);
   let penalty = 0;
   const reasons = new Set<string>();

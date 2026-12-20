@@ -1,5 +1,5 @@
 import { brushColor, brushOpacity } from "./colorLegend";
-import { TERRAIN_KEYS, type TerrainKey } from "./terrainLegend";
+import { TERRAIN_TOOL_KEYS, type TerrainKey } from "./terrainLegend";
 // 场景面板（布置桌面·场景）：地图尺寸调整 + 画笔工具分组
 // 分组：基础工具（选择/擦除）· 地形工具（墙体/困难/水域/坠落/迷雾等）· 涂色工具（涂色 + 颜色选择）
 import { useEffect, useRef, useState } from "react";
@@ -33,7 +33,7 @@ function clampMap(n: number): number {
 
 const descriptions: Record<TerrainKey, string> = {
   wall: "墙体所占的格子是障碍地形。生物不能进入该格。墙体阻挡视线和效果线。",
-  edgeWall: "生物不能穿过墙体所在的格边。墙体阻挡视线和效果线。",
+  edgeWall: "生物不能穿过墙体所在的格边。实体墙与透明墙阻挡移动和效果线（透明墙不阻挡视线）；矮墙只提供掩护。",
   transparentWall: "生物不能进入透明墙所占的格子。透明墙阻挡效果线，但不阻挡视线。",
   lowWall: "矮墙为其后的目标提供部分掩护，但不阻挡效果线。跨过矮墙无需花费额外移动。",
   difficult: "生物每进入一格困难地形，须额外花费1格移动。",
@@ -175,7 +175,7 @@ export default function ScenePane({ colors, colorNotes, onColorNote, currentTerr
 
       {/* 地形工具：8 类地形 */}
       <div className="es-scene-group">地形工具</div>
-      <div className="es-scene-tools">{TERRAIN_KEYS.map((k) => toolBtn(k))}</div>
+      <div className="es-scene-tools">{TERRAIN_TOOL_KEYS.map((k) => toolBtn(k))}</div>
 
       {/* 涂色工具：涂色按钮 + 颜色选择器（样块/按钮实时显示当前颜色） */}
       <div className="es-scene-group">涂色工具</div>
