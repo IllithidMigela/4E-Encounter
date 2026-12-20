@@ -1,3 +1,4 @@
+import {useState} from "react";
 // 速览页「资源追踪」：威能 / 专长 / 装备与魔法物品。
 // 使用标记写回人物页同一份字段（powerUsed / equipmentUsed / featUsed），
 // 因此在这里点掉的威能，在人物页对应槽位上同样是划斜线的「已使用」状态。
@@ -11,7 +12,7 @@ import EntryCard from "../sheet/EntryCard";
 import { SmartHover } from "../sheet/SmartHover";
 import type { GlanceData } from "./derive";
 import { GlanceCounter, GlanceZone } from "./ui";
-import { pcPowerHasAttack } from "../../battle/pcPower";
+import { itemPowers } from "../../battle/pcPower";
 
 interface Props {
   char: Character;
@@ -19,6 +20,7 @@ interface Props {
   d: GlanceData;
   /** 遭遇模拟器注入：可使用该威能发起攻击（非速览场景缺省）。接收威能词条。 */
   onUsePower?: (p: Entry) => void;
+  battleUsage?: {counts:Record<string,number>;restore:(key:string)=>void};
 }
 
 // 与人物页威能面板同序、同色；随意威能无需追踪消耗
@@ -51,7 +53,7 @@ export function featUsageTag(f: Entry | undefined): "encounter" | "daily" | unde
   return undefined;
 }
 
-export function GlancePowers({ char, setChar, d, onUsePower }: Props) {
+export function GlancePowers({ char, setChar, d, onUsePower, battleUsage }: Props) {
   const groups = SLOT_CATS.map((c) => {
     const list = char.powerSlots[c.key]
       .map((id, i) => ({ id, i }))
@@ -106,37 +108,40 @@ export function GlancePowers({ char, setChar, d, onUsePower }: Props) {
               <div className="gl-chips">
                 {g.list.map(({ id, i }) => {
                   const p = d.powerMap.get(id);
-                  const used = !!char.powerUsed?.[powerUsedKey(g.key, i)];
+                  const slotId=g.list.filter(x=>x.id===id).length>1?id+"#"+powerUsedKey(g.key,i):id;
+                  const battleKey="pcp-"+slotId;
+                  const spent=!!battleUsage?.counts[battleKey];
+                  const used = spent || !!char.powerUsed?.[powerUsedKey(g.key, i)];
                   const name = p ? p.name : id;
                   // 攻击范围：优先顶层 range（官方/私设威能均会铺平），旧条目回退 fields.range
                   const range = p?.range ?? (p?.fields?.range as string | undefined);
-                  // 遭遇模拟器注入：可攻击威能 → 在 chip 上额外挂一个 ⚔ 按钮（点击标记已用的语义保持不变）
-                  const attackable = !!onUsePower && !!p && pcPowerHasAttack(p);
-                  const atkDisabled = attackable && g.track && used;
+                  // 遭遇内按槽位发起威能，手工标记单独保留。
+                  const attackable = !!onUsePower && !!p;
+                  const use=()=>p && onUsePower?.({...p,id:slotId});
                   return (
                     <SmartHover
                       key={i}
-                      className={"gl-chip" + (used ? " used" : "") + (g.track ? "" : " static")}
+                      className={"gl-chip" + (used ? " used" : "") + (g.track || attackable ? "" : " static")}
                       popClass="gl-pop"
                       portal
                       pop={p ? <EntryCard entry={p} /> : undefined}
-                      title={g.track ? (used ? "点击恢复：" + name : "点击标记已使用：" + name) : "随意威能，无需追踪消耗"}
-                      onClick={() => g.track && toggle(g.key, i)}
+                      title={attackable ? "使用 "+name : g.track ? (used ? "点击恢复：" + name : "点击标记已使用：" + name) : "随意威能，无需追踪消耗"}
+                      onClick={() => onUsePower && p ? use() : g.track && toggle(g.key, i)}
                     >
                       <span className="gl-chip-dot" style={{ background: g.color }} />
                       <span className="gl-chip-name">{name}</span>
                       {(p?.actionType || range) && (
                         <span className="gl-chip-sub">{[p?.actionType, range].filter(Boolean).join(" · ")}</span>
                       )}
+                      {attackable && (g.track || spent) && <button type="button" title={spent?"恢复本次遭遇威能":"仅切换已用标记"} onClick={e=>{e.stopPropagation();if(spent)battleUsage?.restore(battleKey);else toggle(g.key,i)}}>{used?"恢复":"标记"}</button>}
                       {attackable && p && (
                         <button
                           type="button"
                           className="gl-chip-atk"
-                          title={atkDisabled ? `${name} 已用尽，短休/长休后恢复` : "选择此威能发起攻击：在地图上点选目标"}
-                          disabled={atkDisabled}
+                          title="使用此威能"
                           onClick={(e) => {
                             e.stopPropagation();
-                            onUsePower!(p);
+                            use();
                           }}
                         >
                           ⚔
@@ -207,7 +212,8 @@ export function GlanceFeats({ char, setChar, d }: Props) {
   );
 }
 
-export function GlanceItems({ char, setChar, d }: Props) {
+export function GlanceItems({ char, setChar, d, onUsePower, battleUsage }: Props) {
+  const [choice,setChoice]=useState("");
   const fixed = char.equipmentSlots
     .map((id, i) => ({ id, i }))
     .filter((x): x is { id: string; i: number } => !!x.id)
@@ -258,22 +264,29 @@ export function GlanceItems({ char, setChar, d }: Props) {
         <div className="gl-item-list">
           {rows.map((r) => {
             const it = d.itemMap.get(r.id);
+            const actions=onUsePower && it ? itemPowers(it,d.powerMap) : [];
             const isUsed = !!char.equipmentUsed?.[r.key];
             const name = it ? it.name : r.id;
             return (
               <SmartHover
                 key={r.key}
-                className={"gl-item-row" + (isUsed ? " used" : "")}
+                className={"gl-item-row" + (isUsed ? " used" : "") + (choice===r.key?" active-options":"")}
                 popClass="gl-pop"
                 portal
                 pop={it ? <EntryCard entry={it} /> : undefined}
-                title={isUsed ? "点击恢复：" + name : "点击标记已使用：" + name}
-                onClick={() => toggle(r.key)}
+                title={actions.length?"选择威能发动，右侧按钮只标记使用":isUsed ? "点击恢复：" + name : "点击标记已使用：" + name}
+                onClick={() => actions.length===1 ? onUsePower?.(actions[0]) : actions.length ? setChoice(choice===r.key?"":r.key) : toggle(r.key)}
               >
                 <span className="gl-chip-dot" style={{ background: ITEM_COLOR }} />
+                {actions.length>1 && choice!==r.key && <small>选择威能 ▾</small>}
+                {(actions.length===1 || choice===r.key) && actions.map(action=><button type="button" key={action.id} title={action.name+" "+action.actionType}
+                  style={{flexShrink:0,border:"1px solid currentColor",background:"transparent",color:"inherit",borderRadius:6,padding:"3px 6px"}}
+                  onClick={e=>{e.stopPropagation();setChoice("");onUsePower?.(action)}}>{action.name.split(" · ").at(-1)}</button>)}
                 <span className="gl-item-slot">{r.slot}</span>
                 <span className="gl-chip-name">{name}</span>
                 {r.enhance > 0 && <span className="gl-item-enh">增强 +{r.enhance}</span>}
+                {actions.filter(a=>battleUsage?.counts["pcp-"+a.id]).map(a=><button key={"restore"+a.id} type="button" title={"恢复"+a.name} onClick={e=>{e.stopPropagation();battleUsage?.restore("pcp-"+a.id)}}>恢复{a.usageZh}</button>)}
+                {!actions.some(a=>battleUsage?.counts["pcp-"+a.id]) && actions.length>0 && <button type="button" title="仅切换物品已用标记" onClick={e=>{e.stopPropagation();toggle(r.key)}}>{isUsed?"恢复":"标记"}</button>}
                 {it?.itemLevel && <span className="gl-chip-sub">L{levelForEnhance(it.itemLevel, r.enhance)}</span>}
               </SmartHover>
             );

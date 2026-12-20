@@ -954,7 +954,8 @@ export default function App() {
           (s.id ?? c.id) === c.id && s.name === c.name && s.level === c.level && (c.sizeOverride || s.size === c.size) &&
           s.ac === c.ac && s.fort === c.fort && s.ref === c.ref && s.will === c.will &&
           s.maxHp === c.maxHp && s.bloodied === c.bloodied && s.surgeValue === c.surgeValue && s.surges === c.surges &&
-          surgesLeft === c.surgesLeft && s.speed === c.speed && s.init === c.init
+          surgesLeft === c.surgesLeft && s.speed === c.speed && s.init === c.init &&
+          s.attacks.every(a=>c.attacks.some(old=>old.key===a.key && old.range===a.range))
         ) return c;
         changed = true;
         return {
@@ -1857,7 +1858,7 @@ export default function App() {
       // P0-9：夹击 + 隐蔽（迷雾/隐形）
       const flankByTarget = flankForTargets(attacker, targetIds);
       const concealByTarget = concealForTargets(attacker,targetIds);
-      setPendingAttack({ footprint, anchor:anchorOverride, attackerId: attacker.cid, attack, targetIds, rangeText, forced, coverByTarget, flankByTarget, concealByTarget });
+      setPendingAttack({ manualDamage:attack.key.startsWith("pcp-") && attack.attack===null && !attack.attackVar?"0":undefined, footprint, anchor:anchorOverride, attackerId: attacker.cid, attack, targetIds, rangeText, forced, coverByTarget, flankByTarget, concealByTarget });
       setAim(null);
       setAimSel([]);
       setAimArea(null);
@@ -1916,6 +1917,16 @@ export default function App() {
         return;
       }
 
+      // 以空格为目标的召唤和幻术先选落点，手动记录坐标，不对地块做攻击判定。
+      if(aim.attack.key.startsWith("pcp-") && aim.attack.attack===null && /未被占据的|未占据的/.test(aim.attack.target+aim.attack.effectText)){
+        const cell={x,y};
+        if(!attacker.pos || pr.type!=="ranged" || tokenDistance(attacker.pos,attacker.size,cell,1)>pr.dist || losBlocked(attacker.pos,cell,blocked,attacker.size)){
+          pushLog("请在射程及效果线内选择落点。","warn");return;
+        }
+        if(occupantAt(x,y) && /召唤/.test(aim.attack.effectText)){pushLog("召唤需要空格。","warn");return;}
+        settleAttack(attacker,{...aim.attack,name:aim.attack.name+"（落点 "+(x+1)+","+(y+1)+"）"},[attacker.cid],"落点",cell);
+        return;
+      }
       // 1) 近战 / 远程：个体目标（可多目标）
       if (pr.type === "melee" || pr.type === "ranged") {
         const target = occupantAt(x, y);
@@ -2063,6 +2074,10 @@ export default function App() {
       if (pr.type === "close") {
         const inOwn =
           x >= attacker.pos.x && x < attacker.pos.x + attacker.size && y >= attacker.pos.y && y < attacker.pos.y + attacker.size;
+        if(inOwn && /你或|你和|你自己/.test(aim.attack.target)){
+          settleAttack(attacker,aim.attack,[attacker.cid],"自身");
+          return;
+        }
         if (inOwn) {
           setAimOrigin({ x, y });
           pushLog(`已将起始格设为自身 (${x + 1},${y + 1})，再点击目标格结算。`, "normal");
@@ -2082,9 +2097,10 @@ export default function App() {
           cells = closeBurstCells(attacker.pos, attacker.size, pr.dist, mapCols, mapRows);
         }
         cells = reachableCells(origin, attacker.size, cells, blocked);
-        const affected = affectedIn(combatants, cells, attacker.cid).filter(
+        const affected = affectedIn(combatants, cells, attacker.cid).filter(c=>!spec.forced || !aim.attack.key.startsWith("pcp-") || !targetSpecHint(spec,attacker,c)).filter(
           (c) => c.pos && !losBlocked(origin, c.pos, blocked, attacker.size, c.size),
         );
+        if(spec.forced && /你和每个盟友/.test(aim.attack.target))affected.unshift(attacker);
         if (affected.length === 0) {
           pushLog(`${pr.areaKind === "blast" ? "冲击" : "爆发"}范围内没有可攻击的目标（需有效果线）。`, "warn");
           return;
@@ -2135,7 +2151,7 @@ export default function App() {
         return;
       }
       const acells = reachableCells(center,1,burstCells(center, pr.areaSize ?? pr.dist, mapCols, mapRows),obstacles);
-      const affected = affectedIn(combatants, acells).filter(
+      const affected = affectedIn(combatants, acells).filter(c=>!spec.forced || !aim.attack.key.startsWith("pcp-") || !targetSpecHint(spec,attacker,c)).filter(
         (c) => c.pos && !losBlocked(center, c.pos, blocked, 1, c.size),
       );
       if (affected.length === 0) {
@@ -4405,7 +4421,7 @@ export default function App() {
   const reviewed=useRef(new WeakSet<object>());
   const declarations = useRef(new PowerDeclarations());
   function recordManual(rows:ManualEntry[],picks:import("./battle/manualResponses").ResponsePick[],response?:import("./battle/manualResponses").ResponsePick) {
-    if (!pendingAttack || !manual) return;
+    if (!pendingAttack || (!manual && pendingAttack.manualDamage===undefined)) return;
     const {attackerId,attack}=response?.power?{attackerId:response.cid,attack:response.power}:pendingAttack;
     const actor=combatants.find(c=>c.cid===attackerId);
     if (!actor || rows.some(r=>!objects[r.cid] && !combatants.some(c=>c.cid===r.cid))) {
@@ -4628,6 +4644,18 @@ export default function App() {
   /** 按 cid 打补丁（棋子栏速览面板写回：切换棋子时也要能把旧棋子的改动落盘，不能走 selectedId） */
   const onPatchCid = useCallback(
     (cid: string, patch: Partial<Combatant>) => {
+      if(patch.powerUses && Object.keys(patch).length===1){
+        const actor=combatants.find(c=>c.cid===cid);
+        const key=Object.keys(patch.powerUses).find(k=>k.startsWith("pcp-") && patch.powerUses?.[k]===0 && actor?.powerUses?.[k]);
+        if(!actor || !key || undoRef.current)return;
+        const title=actor.name+" · 恢复 "+key.replace(/^pcp-(item:)?/,"").split("#")[0];
+        beginUndo(round,turnOrder[turnIndex],title);
+        snapBefore(cid);
+        patchCombatant(cid,c=>({...c,powerUses:{...c.powerUses,[key]:0}}));
+        pushTurnLog(title,"normal","action",turnOrder[turnIndex],{actorId:cid});
+        commitUndo();
+        return;
+      }
       patchCombatant(cid, (c) => {
         const next = { ...c, ...patch };
         if ("rosterHidden" in patch && Object.keys(patch).length === 1) return next;
@@ -4635,7 +4663,7 @@ export default function App() {
         return next;
       });
     },
-    [patchCombatant],
+    [patchCombatant,combatants,beginUndo,round,turnOrder,turnIndex,snapBefore,pushTurnLog,commitUndo],
   );
   /** 按 cid 扣血（批 1-9：数据栏 HP 微调共用；日志归属当前行动者） */
   const applyDamageTo = useCallback(
@@ -4898,6 +4926,17 @@ export default function App() {
       }
       // 效果型（特性/灵气等无攻击动作，attack=null 且非召唤兽加成）：
       // 不进入「地图点目标」瞄准流；灵气带上半径并在地图高亮，其余仅展示描述。
+      if(isEffectLike && attack.key.startsWith("pcp-")){
+        setAim(null);setAimOrigin(null);setAimSel([]);setAimArea(null);
+        setMovePreview(null);setPendingPlace(null);setSceneToolState(null);setSelectedId(attackerId);
+        if(parseRange(attack.range).type==="none" || attack.range==="自身"){
+          setPendingAttack({attackerId,attack,targetIds:[attackerId],manualDamage:"0",rangeText:attack.range,forced:false});
+        }else{
+          setAim({attackerId,attack});
+          pushLog("【"+attack.name+"】请在地图上选择效果目标。","normal");
+        }
+        return;
+      }
       if (isEffectLike) {
         // 纯自身威能也使用手动结算面板，保留来源与时限。
         setAim(null);
@@ -5581,8 +5620,14 @@ export default function App() {
       const restored: Combatant[] = [];
       for (const c of data.combatants as Combatant[]) {
         if (!c || typeof c.cid !== "string" || typeof c.name !== "string") continue;
+        // 旧存档可能保存了触及 1 的默认基本攻击，只刷新自动生成的射程。
+        const basic=c.kind==="pc" && c.rawChar?buildCharacterCombatant(c.rawChar,buildCtx()).attacks:[];
         restored.push({
           ...c,
+          attacks:(c.attacks??[]).map(a=>{
+            const derived=basic.find(b=>b.key===a.key);
+            return derived?{...a,range:derived.range}:a;
+          }),
           size:gridSize(c),
           pos: c.pos && typeof c.pos.x === "number" ? { x: c.pos.x, y: c.pos.y } : null,
           conditions: Array.isArray(c.conditions) ? (c.conditions.filter((k) => typeof k === "string") as Combatant["conditions"]) : [],
@@ -5697,7 +5742,7 @@ export default function App() {
       resetDiagLog();
       return true;
     },
-    [clampMap, loadMapBg, backfillBgAspect, pushLog, updateWorld, setZones],
+    [buildCtx, clampMap, loadMapBg, backfillBgAspect, pushLog, updateWorld, setZones],
   );
 
   const loadEncounter = useCallback(
@@ -6640,7 +6685,7 @@ export default function App() {
 
       {/* 攻击结算条（底部固定、非模态；瞄准点选目标后出现）。借机结算条弹出时隐藏，避免双条重叠 */}
       {pendingAttack && !pendingOA && !resumePower.current && combatants.some(c=>c.cid===pendingAttack.attackerId) && (
-        manual && !pendingAttack.review ?
+        (manual || pendingAttack.manualDamage!==undefined) && !pendingAttack.review ?
         <ManualAttack key={JSON.stringify([pendingAttack.attackerId,pendingAttack.attack.key,pendingAttack.targetIds])}
           picking={!!aim}
           pick={(id,power,callback)=>{

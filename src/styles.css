@@ -10958,3 +10958,9 @@ body.es-no-grid .es-cell {
 .ff-verdict.未命中 {color:#586278;background:#e6eaf2}
 .ff-picking {position:fixed;z-index:125;top:82px;left:50%;transform:translateX(-50%);border:0;border-radius:15px;padding:9px 18px}
 @media(max-width:720px){.ff-body{flex-direction:column}.ff-body>aside{flex-basis:36%}}
+
+.es-token-glance .gl-item-row.active-options { flex-wrap:wrap; max-height:none; height:auto }
+.es-token-glance :is(.gl-chip,.gl-item-row) button[title^="仅切换"] {
+  flex:none; cursor:pointer; background:transparent; color:inherit; font-size:11px;
+  border:1px solid var(--md-sys-color-outline-variant);border-radius:6px;padding:2px 5px;
+}

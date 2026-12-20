@@ -1,3 +1,5 @@
+import {itemPowers} from "./pcPower";
+import type {Entry as CardEntry} from "../4ebuild/data/types";
 import type {Combatant,AttackOption} from "../types";
 import {sameTeam,parseRange,tokenDistance} from "../engine";
 import {detectPowerOA} from "./triggers";
@@ -5,10 +7,14 @@ import type {Entry} from "./ManualAttack";
 export type Power={id:string;fields:{details?:string;actionType?:string}};
 let library:Promise<Map<string,Power>>|undefined;
 export function loadPowers(){
-  return library??=fetch("./data/categories/power.json").then(r=>r.json()).then((list:Power[])=>new Map(list.map(p=>[p.id,p]))).catch(()=>{library=undefined;return new Map<string,Power>()});
+  return library??=Promise.all(["power","equipment"].map(async name=>(await fetch("./data/categories/"+name+".json")).json() as Promise<CardEntry[]>)).then(([list,items])=>{
+    const map=new Map<string,Power>(list.map(p=>[p.id,p]));
+    for(const item of items)map.set("item:"+item.id,item);
+    return map;
+  }).catch(()=>{library=undefined;return new Map<string,Power>()});
 }
 
-export type ResponsePick={power?:AttackOption;cid:string;slot:"immediate"|"opportunity";name:string;trigger:string};
+export type ResponsePick={targetId?:string;power?:AttackOption;cid:string;slot:"immediate"|"opportunity";name:string;trigger:string};
 export type PowerBook=Map<string,{fields:{details?:string;actionType?:string}}>;
 export function markerOf(actor:Combatant,all:Combatant[]){
   if(!actor.conditions.includes("marked"))return;
@@ -29,12 +35,29 @@ export function responseOptions(actor:Combatant,attack:AttackOption,rows:Entry[]
   for(const c of all){
     if(!c.pos || c.cid===current || c.cid===actor.cid || c.hp<=0 || sameTeam(c,actor,byId))continue;
     const powers:{name:string;details:string;power:AttackOption}[]=c.attacks.filter(a=>a.kind==="immediate").map(a=>({name:a.name,details:a.trigger||a.effectText,power:a}));
+    for(const id of c.char?.equipmentNames??[]){
+      const item=book?.get("item:"+id) as CardEntry|undefined;
+      if(!item)continue;
+      for(const action of itemPowers(item)){
+        if(!action.actionType?.includes("即时"))continue;
+        const details=(action.details??"").replace(/<[^>]*>/g,"");
+        const basic=/近战基本攻击/.test(details)?c.attacks.find(a=>a.key==="basic-melee"):undefined;
+        powers.push({name:action.name,details,power:{range:"自身",target:"自身",attack:null,defense:"ac",damageExpr:"",...basic,
+          key:"pcp-"+action.id,name:action.name,freq:action.usageZh,kind:"immediate",effectText:details}});
+      }
+    }
     for(const key of new Set(c.char?.powerNames??[])){
       const f=book?.get(key)?.fields;
       if(f?.actionType?.includes("即时")){
         const details=f.actionType+" "+(f.details??"").replace(/<[^>]*>/g,"");
         const name=key.split(" ")[0];
-        if(!powers.some(p=>p.name===name))powers.push({name,details,power:{name,key,kind:"immediate",target:"自身",range:"",attack:null,defense:"ac",damageExpr:"",effectText:details}});
+        const card=book?.get(key) as CardEntry;
+        const vs=details.match(/攻击[：:]([^：:]*?)vs\.?\s*(AC|强韧|反射|意志)/i);
+        const defense=vs?.[2]==="强韧"?"fort":vs?.[2]==="反射"?"ref":vs?.[2]==="意志"?"will":"ac";
+        const range=card.range==="近战武器"?c.attacks.find(a=>a.key==="basic-melee")?.range:card.range;
+        if(!powers.some(p=>p.name===name))powers.push({name,details,power:{name,key:"pcp-"+key,kind:"immediate",
+          target:details.match(/目标[：:]([^：:。]*?)(?=攻击[：:]|效果[：:]|。|$)/)?.[1]??"自身",
+          range:range??"自身",attack:null,attackVar:!!vs,defense,damageExpr:"",effectText:details,freq:card.usageZh}});
       }
     }
     for(const p of powers){
@@ -53,7 +76,8 @@ export function responseOptions(actor:Combatant,attack:AttackOption,rows:Entry[]
       }))continue;
       if(/命中/.test(trigger) && !/未命中|失手/.test(trigger) && relevant.every(r=>r.result!=="命中" && r.result!=="重击"))continue;
       if(/未命中|失手/.test(trigger) && !relevant.some(r=>r.result==="未命中"))continue;
-      choices.push({power:p.power,cid:c.cid,slot:"immediate",name:p.name,trigger});
+      const targetId=/触发的盟友/.test(p.power.target)?relevant[0]?.cid:/触发的敌人/.test(p.power.target)?actor.cid:undefined;
+      choices.push({targetId,power:p.power,cid:c.cid,slot:"immediate",name:p.name,trigger});
     }
   }
   return choices;

@@ -8,7 +8,7 @@ import OverviewView from "../4ebuild/OverviewView";
 import { useGlance } from "../4ebuild/overview/derive";
 import type { Entry } from "../4ebuild/data/types";
 import { migrateCharacter, type Character, type DefenseKey } from "../4ebuild/sheet/character";
-import { pcPowerToAttack } from "./pcPower";
+import { encounterPower } from "./pcPower";
 import { defModOf } from "../engine";
 import ThemeScope from "../carbuild/ThemeScope";
 import "../4ebuild/sheet.css";
@@ -154,6 +154,10 @@ export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onAp
           <button className="es-open-char" onClick={() => onOpenCharacter(c)} title="打开角色卡">
             <span className="material-symbols-outlined">person</span> 打开角色卡
           </button>
+          <div style={{display:"flex",gap:6,padding:"4px 8px",flexWrap:"wrap"}}>
+            {c.attacks.filter(a=>a.key==="basic-melee" || a.key==="basic-ranged").map(a=>
+              <button key={a.key} className="md-btn" title={a.effectText} onClick={()=>onSelectAttack(c.cid,a)}>{a.name} · {a.range}</button>)}
+          </div>
           <TokenGlance key={c.cid} c={c} onPatchCid={onPatchCid} onSelectAttack={onSelectAttack} />
         </>
       ) : (
@@ -268,10 +272,10 @@ function TokenGlance({ c, onPatchCid, onSelectAttack }: { c: Combatant; onPatchC
   const onSelectRef = useRef(onSelectAttack);
   onSelectRef.current = onSelectAttack;
   const usePower = useCallback((p: Entry) => {
-    const a = pcPowerToAttack(p, glance);
+    const a = encounterPower(p,glance,c.attacks);
     if (!a) return;
     onSelectRef.current(c.cid, a);
-  }, [glance, c.cid]);
+  }, [glance, c.cid,c.attacks]);
 
   // D-065：把战斗效果里的防御修正（effects[].defMods，如 AC-2）显示到速览的「临时加值」上。
   // 只显示、不写回角色卡；只注入非零项，未受影响的防御仍用角色卡上的手动临时加值。
@@ -287,7 +291,7 @@ function TokenGlance({ c, onPatchCid, onSelectAttack }: { c: Combatant; onPatchC
   return (
     <div className="es-4e es-token-glance">
       <ThemeScope>
-        <OverviewView layout="single" char={char} setChar={setChar} onUsePower={usePower} defTempOverride={defTempOverride} />
+        <OverviewView layout="single" char={char} setChar={setChar} onUsePower={usePower} battleUsage={{counts:c.powerUses??{},restore:key=>onPatchCid(c.cid,{powerUses:{...c.powerUses,[key]:0}})}} defTempOverride={defTempOverride} />
       </ThemeScope>
     </div>
   );

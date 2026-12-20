@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Entry } from "../4ebuild/data/types";
 import type { GlanceData } from "../4ebuild/overview/derive";
-import { pcPowerHasAttack, pcPowerToAttack } from "./pcPower";
+import { encounterPower,itemPowers,pcPowerHasAttack, pcPowerToAttack } from "./pcPower";
 
 const glance = {
   halfLevel: 5,
@@ -121,5 +121,31 @@ describe("pcPowerToAttack 真实威能格式", () => {
     }
     expect(scanned).toBeGreaterThan(4000);
     expect(bad.slice(0, 30)).toEqual([]);
+  });
+});
+
+describe("遭遇速览威能",()=>{
+  const library=(name:string)=>new Map((JSON.parse(readFileSync(new URL("../../public/data/categories/"+name+".json",import.meta.url),"utf8")) as Entry[]).map(e=>[e.id,e]));
+  const powers=library("power"),items=library("equipment");
+  const chain={...pcPowerToAttack(powers.get("双武器攻击 Dual Weapon Attack")!,glance)!,key:"basic-melee",range:"近战2"};
+  const use=(id:string)=>encounterPower(powers.get(id)!,glance,[chain]);
+  it("武器射程取刺链触及，不改变固定近战1",()=>{
+    expect(use("双武器攻击 Dual Weapon Attack").range).toBe("近战2");
+    expect(use("强力打击 Power Strike")).toMatchObject({attack:null,range:"近战2"});
+    expect(use("精神之矛 Mind Spike").range).toBe("近战1");
+  });
+  it("自身防御、嵌套攻击、召唤指令分别处理",()=>{
+    expect(use("护盾术 Shield")).toMatchObject({attack:null,range:"自身",kind:"immediate"});
+    expect(use("海市蜃楼 Mirage Arcana")).toMatchObject({range:"区域10爆发2",defense:"will",attack:6});
+    expect(use("召唤熔岩兽 Summon Magma Beast").attack).toBeNull();
+  });
+  it("多项魔法物品分开计次，被动特性不生成威能",()=>{
+    const options=(name:string)=>itemPowers([...items.values()].find(p=>p.name===name)!,powers);
+    const actions=options("力场武器");
+    expect(actions.map(p=>p.usageZh)).toEqual(["随意","每日"]);
+    expect(new Set(actions.map(p=>p.id)).size).toBe(2);
+    expect(options("辉煌手套")).toHaveLength(0);
+    expect(options("探索者之灯")).toHaveLength(3);
+    expect(options("野法师手套").map(p=>p.range)).toEqual(["远程5","远程2"]);
   });
 });

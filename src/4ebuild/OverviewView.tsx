@@ -25,13 +25,14 @@ interface Props {
   setChar: Dispatch<SetStateAction<Character>>;
   /** 遭遇模拟器注入：速览威能 chip 的 ⚔ 攻击入口；缺省（车卡器纯速览）不显示攻击按钮 */
   onUsePower?: (p: Entry) => void;
+  battleUsage?: { counts:Record<string,number>;restore:(key:string)=>void };
   /** 遭遇模拟器注入：战斗效果里的防御修正（只显示到「临时加值」，不写回角色卡） */
   defTempOverride?: Partial<Record<DefenseKey, number>>;
 }
 
 const POWER_CATS: (keyof PowerSlots)[] = ["atWill", "encounter", "daily", "utility", "special"];
 
-export default function OverviewView({ layout, char, setChar, onUsePower, defTempOverride }: Props) {
+export default function OverviewView({ layout, char, setChar, onUsePower, battleUsage, defTempOverride }: Props) {
   const d = useGlance(char);
   const { toast, show } = useToast();
   const [rest, setRest] = useState<null | "short" | "long">(null);
@@ -249,10 +250,10 @@ export default function OverviewView({ layout, char, setChar, onUsePower, defTem
             <span className="material-symbols-outlined">inventory</span>资源追踪
             <span className="gl-sub-hint">点击切换使用状态</span>
           </div>
-          <GlancePowers char={char} setChar={setChar} d={d} onUsePower={onUsePower} />
+          <GlancePowers battleUsage={battleUsage} char={char} setChar={setChar} d={d} onUsePower={onUsePower} />
           <div className="gl-col z-side">
             <GlanceFeats char={char} setChar={setChar} d={d} />
-            <GlanceItems char={char} setChar={setChar} d={d} />
+            <GlanceItems battleUsage={battleUsage} onUsePower={onUsePower} char={char} setChar={setChar} d={d} />
           </div>
           {/* 备注通栏收在面板最底部：跑团时随手记的东西，不挤占上面几块的比例 */}
           <GlanceNote char={char} setChar={setChar} />

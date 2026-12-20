@@ -57,9 +57,9 @@ function detailMap(html: string): Record<string, string> {
   const re = /<th>([^<]+)<\/th>\s*<td>([\s\S]*?)<\/td>/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(html)) !== null) {
-    const k = stripTags(m[1]).replace(/[：:]/g, "").replace(/\s+/g, "").trim();
+    const k = stripTags(m[1]).replace(/&nbsp;|&#160;/gi,"").replace(/[：:]/g, "").replace(/\s+/g, "").trim();
     const v = stripTags(m[2]).trim();
-    if (k && v) map[k] = v;
+    if (k && v && !map[k]) map[k] = v;
   }
   return map;
 }
@@ -224,4 +224,37 @@ export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
     effectSpecs: specs,
     coverage: p.powerKind === "attack" ? "partial" : "manual",
   };
+}
+// 只在遭遇界面生成可执行项，人物页仍保留资源标记操作。
+export function itemPowers(item:Entry,library?:Map<string,Entry>):Entry[]{
+  const html=item.details || item.fields?.details || "";
+  const headings=[...html.matchAll(/<div[^>]*>\s*威能([^<]*)<\/div>/gi)];
+  return headings.flatMap((m,i)=>{
+    const freq=m[1].match(/随意|遭遇|每日/)?.[0];
+    if(!freq)return [];
+    const actionType=m[1].match(/标准动作|次要动作|自由动作|移动动作|即时反应|即时中断|无动作/)?.[0]??"无动作";
+    const details=html.slice(m.index!+m[0].length,headings[i+1]?.index);
+    const text=stripTags(details);
+    const ref=text.match(/\[\[([^\]]+)\]\]/)?.[1];
+    const linked=ref?library?.get(ref):undefined;
+    const label=linked?.name??text.match(/昏暗光照|明亮光照|不发光/)?.[0]??freq;
+    const target=/对触发的敌人|目标虚弱/.test(text)?"近战武器":/离你5格内的每个盟友/.test(text)?"近程爆发5":"自身";
+    return [{...item,id:"item:"+item.id+":"+i,name:item.name+" · "+label,usageZh:freq,actionType,details:linked?.details??details,range:linked?.range??target}];
+  });
+}
+
+export function encounterPower(p:Entry,d:GlanceData,basics:AttackOption[]):AttackOption{
+  const melee=basics.find(a=>a.key==="basic-melee");
+  const ranged=basics.find(a=>a.key==="basic-ranged");
+  const raw=(p.range||p.fields?.range||"").replace(/\s/g,"");
+  const map=detailMap(p.details??"");
+  const text=stripTags((p.details||p.fields?.details||p.sourceText||"").replace(/<\/(?:tr|div)>|<br\s*\/?>/gi," ")).replace(/&nbsp;/gi," ").trim();
+  const range=/^近战(武器)?$/.test(raw)||(/特殊/.test(raw)&&/近战基本攻击命中/.test(text)) ? melee?.range??"近战1"
+    : /^远程(武器)?$/.test(raw)?ranged?.range??"远程10":raw||"自身";
+  const base=pcPowerToAttack(p,d);
+  if(base)return {...base,range,effectText:text||base.effectText};
+  if(melee && /对触发的敌人以此武器做一次近战基本攻击/.test(text))
+    return {...melee,key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),effectText:text,freq:p.usageZh};
+  return {key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),range,target:map["目标"]|| (/你和离你5格内的每个盟友/.test(text)?"你和每个盟友":range==="自身"?"自身":"一个生物"),
+    attack:null,defense:"ac",damageExpr:"",effectText:text||p.name,trigger:map["触发"],freq:p.usageZh};
 }

@@ -4,7 +4,7 @@ import { markerOf,responseOptions,type ResponsePick,type PowerBook } from "./man
 import { ALL_CONDITIONS, CONDITION_LABEL, KIND_LABEL, isObjectCid, type AttackOption, type ConditionKey, type Combatant } from "../types";
 import {DEFENSE_LABEL,type DefenseKey} from "../types";
 import {coverLines} from "./effectLine";
-import { defModOf,interveningEnemies,tokenDistance,parseRange,dealDamage } from "../engine";
+import { heal,defModOf,interveningEnemies,tokenDistance,parseRange,dealDamage } from "../engine";
 
 const durations = {
   sourceEnd:"攻击者下回合结束", targetEnd:"目标下回合结束",
@@ -16,7 +16,7 @@ type Status = {
   duration:keyof typeof durations;
 };
 export type Entry = Status & {
-  total?:string; versus?:string; override?:boolean;
+  healing?:string; total?:string; versus?:string; override?:boolean;
   parts?:{name:string;amount:string;type:string}[];
   mods?:Partial<Record<DefenseKey,number>>;
   segment?:string; followup?: "原动作"|"自由动作"|"借机动作"|"即时动作";
@@ -48,6 +48,7 @@ export function rowDamage(row:Entry){
 export function manualResult(c:Combatant, row:Entry, source:string, current:string, origin=source) {
   const next = {...c, conditions:[...c.conditions], condUntil:{...c.condUntil}};
   if (rowDamage(row)) dealDamage(next,rowDamage(row),{noMod:true});
+  if(Number(row.healing)>0)heal(next,Number(row.healing));
   const label=row.note?.trim();
   if(label){
     const timer=row.timer??"keep";
@@ -74,7 +75,7 @@ export function describeManual(row:Entry) {
   return (row.segment!==undefined?(row.followup??"原动作")+" · "+(row.segment.trim()||"追加攻击")+" · ":"")+
     (row.total?"攻击 "+row.total+" vs. "+row.versus+" · ":"")+row.result+" · 伤害 "+Number(row.damage)+(row.bonus?" + "+(row.bonus.name.trim()||"追加伤害")+" "+Number(row.bonus.amount)+" = "+rowDamage(row):"")+[row,...row.extra??[]].map(s=>
     s.condition ? " · "+CONDITION_LABEL[s.condition]+"（"+durations[s.duration]+"）" : "").join("")+
-    (row.parts?.length?" · 已含 "+row.parts.map(p=>p.name+" "+p.amount+p.type).join("、")+"，其余 "+(rowDamage(row)-row.parts.reduce((n,p)=>n+Number(p.amount),0)):"")+
+    (Number(row.healing)>0?" · 治疗 "+row.healing:"")+(row.parts?.length?" · 已含 "+row.parts.map(p=>p.name+" "+p.amount+p.type).join("、")+"，其余 "+(rowDamage(row)-row.parts.reduce((n,p)=>n+Number(p.amount),0)):"")+
     (row.note?.trim()?" · "+row.note.trim()+Object.entries(row.mods??{}).map(([k,v])=>" "+DEFENSE_LABEL[k as DefenseKey]+(v>0?"+":"")+v).join("")+"（"+durations[row.timer??"keep"]+"）":"");
 }
 
@@ -85,6 +86,14 @@ export function judged(row:Entry,target:Combatant,key:DefenseKey):Entry{
   const result=row.override?row.result:Number(row.total)>=defense?"命中":"未命中";
   return {...row,versus:DEFENSE_LABEL[key]+defense,result,
     ...(result==="未命中" && !row.override?{damage:"0",parts:undefined,note:undefined,mods:undefined,condition:"" as const,extra:undefined}:{})};
+}
+
+export function suggestedNote(attack:AttackOption):Partial<Entry>{
+  const text=attack.effectText;
+  const value=text.match(/AC和反射(?:防御)?上获得\s*\+(\d+)/i)?.[1];
+  return {note:attack.name+" · "+text,
+    timer:/下(?:一)?回合开始/.test(text)?"sourceStart":/下(?:一)?回合结束/.test(text)?"sourceEnd":"keep",
+    mods:value?{ac:Number(value),ref:Number(value)}:undefined};
 }
 
 export default function ManualAttack({attack,actor,targets,onClose,onApply,all=targets,preset,source,current,ctx,pick,picking,parent}:{
@@ -106,7 +115,7 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
   const active=rows.filter(row=>row.result!=="跳过");
   const names=[...new Set([...source.attacks.map(a=>a.name),...all.flatMap(c=>c.effects?.map(e=>e.label)??[]),...(source.char?.powerNames??[]).map(n=>n.split(" ")[0])])];
   const addSegment=(cid:string)=>{
-    setRows(old=>[...old,{cid,result:"",damage:"",condition:"",duration:"sourceEnd",segment:"",followup:"原动作"}]);
+    setRows(old=>[...old,{cid,result:preset===undefined?"":"仅效果",damage:preset??"",condition:"",duration:"sourceEnd",segment:"",followup:"原动作"}]);
     requestAnimationFrame(()=>document.getElementById("attack-total-"+rows.length)?.focus());
   };
   const [book,setBook]=useState<PowerBook>();
@@ -119,7 +128,7 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
     const p=reply.power;
     const effect=p.attack===null && !p.attackVar;
     return <ManualAttack source={responder} actor={tokenName(responder,all)} attack={p}
-      parent={actor+" · "+attack.name} targets={[effect?responder:source]} all={all} current={current} ctx={ctx}
+      parent={actor+" · "+attack.name} targets={[all.find(c=>c.cid===reply.targetId)??(effect?responder:source)]} all={all} current={current} ctx={ctx}
       preset={effect?"0":undefined} pick={pick} picking={picking}
       onClose={()=>setReply(undefined)} onApply={(entries,choices,nested)=>{
         onApply(entries,choices,nested??reply);
@@ -152,7 +161,7 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
       {marker?"标记者 "+tokenName(marker,all)+(marker.hp<=0 || marker.conditions.includes("unconscious")?" · 请核对标记是否已结束":active.some(t=>t.segment===undefined && t.cid===marker.cid)?" · 已包含在目标中":" · 未列为目标，请核对攻击骰 −2"):"被标记 · 请核对标记者"}
     </div>}
     
-    {attack.effectText && <details><summary>查看威能效果</summary>{attack.effectText}</details>}
+    {attack.effectText && <details open={preset!==undefined}><summary>查看威能效果</summary>{attack.effectText}</details>}
     <small>填写最终值 · 掩护仅提示 · 临时生命优先抵扣</small>
     {rows.map((row,i)=>{
       const update=(patch:Partial<Entry>)=>setRows(old=>old.map((r,j)=>j===i?{...row,...(row.result==="未命中"?{override:true}:{}),...patch}:r));
@@ -184,12 +193,14 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
         </span>}
         <select aria-label="判定" className={"ff-verdict "+row.result} value={row.result} onChange={e=>{
           const result=e.target.value;
-          update({result,override:true,damage:result==="未命中"||result==="仅效果"?"0":row.result==="未命中"?"":row.damage});
+          update({result,override:true,healing:undefined,damage:result==="未命中"||result==="仅效果"?"0":row.result==="未命中"?"":row.damage});
         }}>
           <option disabled value="">待判定</option>
           {["命中","未命中","重击","仅效果","跳过"].map(v=><option key={v}>{v}</option>)}
         </select>
         {row.result && row.result!=="跳过" && <>
+          {row.result==="仅效果" && <label>治疗 <input type="number" min="0" max="999999" placeholder="回复量" value={row.healing??""} onChange={e=>update({healing:e.target.value})}/></label>}
+          {row.result==="仅效果" && <label htmlFor={"manual-damage-"+i}>伤害</label>}
           <input id={"manual-damage-"+i} aria-label="最终伤害" type="number" min="0" max="999999" required placeholder="伤害" value={row.damage} onChange={e=>update({damage:e.target.value})}/>
           {row.segment===undefined && row.result==="命中" && /^\d{1,6}$/.test(row.damage) && active.some(r=>r.segment===undefined && r.result==="命中" && !r.damage) &&
             <button type="button" onClick={()=>setRows(old=>shareDamage(old,row.damage))}>填入其余空白命中</button>}
@@ -227,7 +238,7 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
           {!isObjectCid(row.cid) && row.note===undefined && row.result!=="未命中" && attack.effectText?.includes("擒抱") &&
             <button type="button" onClick={()=>update({note:"擒抱",timer:"keep"})}>＋擒抱</button>}
           {row.note===undefined && attack.effectText && row.result==="仅效果" &&
-            <button type="button" onClick={()=>update({note:attack.name+" · "+attack.effectText,timer:/下.*回合开始/.test(attack.effectText)?"sourceStart":"sourceEnd"})}>挂载威能原文</button>}
+            <button type="button" onClick={()=>update(suggestedNote(attack))}>{suggestedNote(attack).mods?"挂载防御加值":"挂载威能原文"}</button>}
           {!isObjectCid(row.cid) && (row.note===undefined ?
             <button type="button" onClick={()=>update({note:""})}>＋自定义</button> :
             <span className="manual-status">
