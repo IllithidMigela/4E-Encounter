@@ -1,6 +1,6 @@
 # 怪物库导入报告（旧数据 与 最新怪物数据 格式统一）
 
-生成时间：2026-09-19T06:04:14.938Z
+生成时间：2026-12-20T15:40:03.835Z
 
 ## 一、格式差异（旧 vs 新）
 
@@ -18,13 +18,13 @@
 
 | 项目 | 数量 |
 | --- | --- |
-| 旧库条目 | 205 |
+| 旧库条目 | 267 |
 | 新数据文件 | 928（唯一标题 908） |
 | 新库内部重名（同 title） | 20 个（保留更完整版本） |
-| 新旧 title 冲突 | 4 个 |
-| 合并后总数 | 1112 |
-| 解析成功（可加入遭遇） | 986 |
-| 解析失败（召唤物/模板等，仅存档） | 126 |
+| 新旧 title 冲突 | 6 个 |
+| 合并后总数 | 1172 |
+| 解析成功（可加入遭遇） | 1033 |
+| 解析失败（召唤物/模板等，仅存档） | 139 |
 
 ## 三、新旧 title 冲突处理明细
 
@@ -33,7 +33,9 @@
 | 鲨蜥兽 Bulette | 两条保留 | 旧库为召唤物属性（非完整属性块），数据不同；旧条目 id 加「（召唤）」后缀保留（旧源 HoF） |
 | 六臂蛇魔 Marilith | 合并（旧→新） | 旧库为完整属性块，与新库为同一只怪物，保留新数据（旧源 MM / 新源 MM） |
 | 位移兽 Displacer Beast | 两条保留 | 旧库为召唤物属性（非完整属性块），数据不同；旧条目 id 加「（召唤）」后缀保留（旧源 Dragon） |
+| 狂怒龙兽 Rage Drake | 合并（旧→新） | 旧库为完整属性块，与新库为同一只怪物，保留新数据（旧源 MM / 新源 MM） |
 | 凶暴熊 Dire Bear | 两条保留 | 旧库为召唤物属性（非完整属性块），数据不同；旧条目 id 加「（召唤）」后缀保留（旧源 HoF） |
+| 凶暴狼 Dire Wolf | 合并（旧→新） | 旧库为完整属性块，与新库为同一只怪物，保留新数据（旧源 MM / 新源 MM） |
 
 ## 四、新库内部重名处理明细（保留更完整版本）
 
@@ -112,6 +114,9 @@
 - 石之鸡蛇 Stone Fowl（Dragon）
 - 食腐鸟 Kes'trekel（Dragon）
 - 踏雪白卵 Whitespawn Snowstepper（Dragon）
+- 天堂比蒙巨兽 Celestial Behemoth（Dragon）
+- 天堂飞马 Celestial Pegasus（Dragon）
+- 天堂战虎 Celestial Battle Tiger（Dragon）
 - 天堂战马 Celestial Warhorse（Dragon）
 - 头骨 Skull（Dragon）
 - 土魔蝠 Earth Mephit（Dragon）
@@ -126,6 +131,7 @@
 - 杨克 Jank（Dragon）
 - 夜魔 Satyr of the Night（Dragon）
 - 阴影化身 Shadow Incarnate（Dragon）
+- 银龙坐骑 Silver Dragon Steed（Dragon）
 - 鹦鹉 Parrot（Dragon）
 - 幽灵 Specter（Dragon）
 - 幽灵守护者 Spectral Protector（Dragon）
@@ -154,6 +160,10 @@
 - 土之巨兽 Earth Monolith（HoEC）
 - 炎魔 Efreetkin（HoEC）
 - 隐形追击者 Invisible Stalker（HoEC）
+- 元素战士（火系） Elemental Warrior (Fire)（HoEC）
+- 元素战士（气系） Elemental Warrior (Air)（HoEC）
+- 元素战士（水系） Elemental Warrior (Water)（HoEC）
+- 元素战士（土系） Elemental Warrior (Earth)（HoEC）
 - 雏蓝龙 Blue Dragon Wyrmling（HoF）
 - 毒蝎 Venomous Scorpion（HoF）
 - 灰熊 Grizzly Bear（HoF）
@@ -163,8 +173,13 @@
 - 沙漠巨鹏 Desert Roc（HoF）
 - 沙漠猎鹰 Desert Hawk（HoF）
 - 鲨蜥兽 Bulette（召唤）（HoF）
+- 受训精野豹 Trained Fey Panther（HoF）
+- 受训闪烁狗 Trained Blink Dog（HoF）
+- 受训位移兽 Trained Displacer Beast（HoF）
+- 受训幼枭熊 Trained Young Owlbear（HoF）
 - 头狼 Pack Wolf（HoF）
 - 蟋蟀人 Fiddling Grig（HoF）
+- 仙宫守卫 Sidhe House Guard（HoF）
 - 小精灵 Sprite（HoF）
 - 小雅灵侍从 Coure Attendant（HoF）
 - 凶暴狮 Dire Lion（HoF）
