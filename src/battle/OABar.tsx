@@ -1,15 +1,18 @@
-// 借机统一结算条（批 2-3）：检测在移动/攻击入口处同步完成，命中即弹本条暂停落子。
-// DM 应用（Enter）后由 App 的 deferred 闭包完成「借机伤害 + 停点 + 落子/原攻击」；
-// 右上角「跳过（DM 裁决）」（不结算借机，继续原动作）/「取消」（放弃原动作）。
-// autoResolve=false（oppResolve 关）时 d20/伤害变输入框，DM 手填后应用。
-import { useCallback, useEffect, useMemo, useState } from "react";
+// 选择和排序完成后才掷骰。手填值绑定原始序号，不随位置改变。
+import { useCallback, useMemo, useState } from "react";
+import type { RollBranch } from "../rollBranches";
+import { planReactions, settleReactions,priorReactions,type ReactionChoice } from "./reactionOrder";
 import type { Combatant } from "../types";
 import type { OAProvoker, OAResult, TriggerCtx } from "./triggers";
-import { settleOABatch } from "./triggers";
 import { fmtMod } from "../engine";
-import { parseDiceExpr, rollD20, rollDiceExpr } from "../dice";
+import { parseDiceExpr } from "../dice";
+
+import type {ProtectionChoice} from "./protection";
+import {sameTeam} from "../engine";
 
 interface Props {
+  onProtect?: (choice:ProtectionChoice)=>string | undefined;
+  history?:{branches:RollBranch[];round:number;resolved:ReadonlySet<string>};
   kind: "move" | "power" | "reaction";
   /** 被借机者（移动者 / 威能使用者）；reaction 时=被反应攻击的对象 */
   mover: Combatant;
@@ -17,6 +20,7 @@ interface Props {
   ctx: TriggerCtx;
   /** settings.auto.trigger.oppResolve */
   autoResolve: boolean;
+  enforceBudget?: boolean;
   rosterOpen?: boolean;
   onApply: (results: OAResult[]) => void;
   /** 跳过（DM 裁决）：不结算借机/反应，继续原动作 */
@@ -25,65 +29,94 @@ interface Props {
   onCancel: () => void;
 }
 
-export default function OABar({ kind, mover, provokers, ctx, autoResolve, rosterOpen = false, onApply, onSkip, onCancel }: Props) {
-  // 自动模式：打开即统一掷骰（每名借机者独立 d20 + 伤害）
+export default function OABar({ onProtect,history,kind, mover, provokers, ctx, autoResolve, enforceBudget, onApply, onSkip, onCancel }: Props) {
+  const [declined, setDeclined] = useState<number[]>([]);
   const [autoResults, setAutoResults] = useState<OAResult[] | null>(null);
-  // 手动模式：d20 / 伤害 输入（key = enemyCid）
+  // 多触发排序：多个借机/反应同时发生，由 DM 决定结算顺序（▲/▼ 调整，应用时按此顺序写入）
+  const [order, setOrder] = useState<number[]>(() => provokers.map((_, i) => i));
+  // 手填值按原始序号保存。
   const [manualD20, setManualD20] = useState<Record<string, string>>({});
   const [manualDmg, setManualDmg] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    if (!autoResolve) return;
-    const r = settleOABatch(provokers, mover, ctx, {
-      d20: () => rollD20().total,
-      damage: (expr) => (expr && parseDiceExpr(expr) ? rollDiceExpr(expr)?.total ?? 0 : 0),
+  const ordered = useMemo(
+    () => order.map((i) => provokers[i]).filter((p): p is OAProvoker => !!p),
+    [order, provokers],
+  );
+  const moveOrder = useCallback((pos: number, dir: -1 | 1) => {
+    setOrder((prev) => {
+      const j = pos + dir;
+      if (j < 0 || j >= prev.length) return prev;
+      const next = [...prev];
+      [next[pos], next[j]] = [next[j], next[pos]];
+      return next;
     });
-    setAutoResults(r.results);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const applied = useMemo(() => autoResults?.filter((r) => r.applied) ?? [], [autoResults]);
+  const [choices,setChoices]=useState<Record<number,ReactionChoice>>({});
+  const origins=useMemo(()=>provokers.map(p=>history ? priorReactions(history.branches,history.round,history.resolved,p,mover.cid,kind):[]),
+    [history,provokers,mover.cid,kind]);
+  const plan = planReactions(provokers, order, declined);
+  const selected = plan?.filter(x => !x.skipped) ?? [];
+  const picked=selected.flatMap(({index})=>choices[index]?[choices[index].origin.id]:[]);
+  const awaiting=new Set(picked).size!==picked.length || selected.some(({index})=>
+    origins[index].length && !origins[index].some(o=>o.id===choices[index]?.origin.id));
+  const duplicate = enforceBudget && new Set(selected.map(x=>x.p.enemyCid)).size !== selected.length;
+  const invalid = !autoResolve && selected.some(({index,p}) => {
+    const face = Number(manualD20[index]);
+    const expr = (manualDmg[index] ?? p.power.damageExpr ?? "").trim();
+    return !Number.isInteger(face) || face < 1 || face > 20 ||
+      (!!expr && !parseDiceExpr(expr));
+  });
+  const applied = autoResults?.filter(r => r.applied) ?? [];
   const anyHit = applied.length > 0;
-  const stopNote = useMemo(() => {
-    if (kind !== "move" || !anyHit) return null; // 威能借机无「命中即停」语义
-    const first = applied[0];
-    return `命中即停：${mover.name} 停在被离开的威胁格 (${first.provoker.fromCell.x + 1}, ${first.provoker.fromCell.y + 1})`;
-  }, [kind, anyHit, applied, mover.name]);
+  function apply() {
+    if (!plan || awaiting || invalid || duplicate || !selected.length) return;
+    if (autoResults) return onApply(autoResults);
+    const results = settleReactions(plan, mover, ctx, autoResolve ? undefined : {manualD20,manualDmg},kind,choices);
+    if (autoResolve) setAutoResults(results);
+    else onApply(results);
+  }
 
-  const apply = useCallback(() => {
-    if (autoResolve && autoResults) {
-      onApply(autoResults);
-      return;
-    }
-    // 手动：按 provoker 顺序逐项取 d20/伤害输入
-    const d20s = provokers.map((p) => {
-      const v = parseInt(manualD20[p.enemyCid] ?? "", 10);
-      return Number.isFinite(v) && v >= 1 && v <= 20 ? v : NaN;
-    });
-    let idx = 0;
-    const r = settleOABatch(provokers, mover, ctx, {
-      d20: () => d20s[idx] ?? 1,
-      damage: (expr) => {
-        const t = ((manualDmg[provokers[idx].enemyCid] ?? expr) || "").trim();
-        idx++;
-        if (!t) return 0;
-        const rr = parseDiceExpr(t) ? rollDiceExpr(t) : null;
-        return rr ? rr.total : parseInt(t.replace(/\D/g, "") || "0", 10);
-      },
-    });
-    onApply(r.results);
-  }, [autoResolve, autoResults, provokers, mover, ctx, manualD20, manualDmg, onApply]);
+  const [protecting,setProtecting]=useState(false);
+  const [error,setError]=useState("");
+  const byId=new Map(ctx.combatants.map(c=>[c.cid,c]));
+  const powers=onProtect && !autoResults ? ctx.combatants.flatMap(owner=>
+    owner.cid!==mover.cid && owner.pos && sameTeam(owner,mover,byId) ?
+      owner.attacks.filter(p=>p.kind==="immediate").map(power=>({owner,power})) : []) : [];
+  if(protecting && powers.length && onProtect) return <div className="es-overlay">
+    <form className="es-dialog" role="dialog" aria-label="保护位移" style={{maxWidth:540,padding:20,display:"grid",gap:12}}
+      onSubmit={event=>{
+        event.preventDefault();
+        const values=new FormData(event.currentTarget);
+        const entry=powers[Number(values.get("power"))];
+        if(!entry)return;
+        const reason=onProtect({owner:entry.owner.cid,power:entry.power.key,
+          x:Number(values.get("x"))-1,y:Number(values.get("y"))-1,reason:String(values.get("reason")??"")});
+        if(reason)setError(reason);
+      }}>
+      <strong>保护位移 · DM 裁决</strong>
+      <span>仅处理保护 {mover.name} 的瞬移。请核对触发时机、距离和效果线。确认后消耗威能及启用的即时动作额度，重新检查原借机。</span>
+      <select name="power" aria-label="保护威能">{powers.map(({owner,power},i)=>
+        <option key={i} value={i}>{owner.name} · {power.name} · {power.trigger}</option>)}</select>
+      <label>落点列 <input type="number" required name="x" min={1} max={ctx.cols} defaultValue={(mover.pos?.x??0)+1}/></label>
+      <label>落点行 <input type="number" required name="y" min={1} max={ctx.rows} defaultValue={(mover.pos?.y??0)+1}/></label>
+      <input required name="reason" placeholder="填写裁决依据" aria-label="裁决依据"/>
+      {error && <span role="alert">{error}</span>}
+      <button type="submit">确认保护位移</button>
+      <button type="button" onClick={()=>{setProtecting(false);setError("")}}>返回借机</button>
+    </form>
+  </div>;
 
-  const anyHitCount = autoResults?.filter((r) => r.hit).length ?? 0;
   const title =
     kind === "move"
-      ? `移动离开威胁格：${mover.name} 被 ${provokers.length} 名敌人借机攻击`
+      ? `移动离开威胁格：${mover.name} 被 ${provokers.length} 名敌人借机攻击${provokers.length > 1 ? "（用 ▲▼ 决定结算顺序）" : ""}`
       : kind === "power"
-        ? `使用远程/区域威能：${mover.name} 被 ${provokers.length} 名邻接敌人借机攻击`
-        : `${mover.name} 被命中，${provokers.length} 名棋子的被命中反应威能可触发`;
+        ? `使用远程/区域威能：${mover.name} 被 ${provokers.length} 名邻接敌人借机攻击${provokers.length > 1 ? "（用 ▲▼ 决定结算顺序）" : ""}`
+        : `${mover.name} 被命中，${provokers.length} 名棋子的被命中反应威能可触发${provokers.length > 1 ? "（用 ▲▼ 决定结算顺序）" : ""}`;
 
   return (
-    <div className="es-settlebar es-oa-bar" style={{ bottom: rosterOpen ? "var(--es-roster-h, 176px)" : 0 }}>
+    // D-053：所有待裁决提示统一为居中弹窗（不再用底部结算条）
+    <div className="es-overlay">
+      <div className="es-settlebar es-oa-dialog" role="dialog" aria-modal="true" aria-label={kind === "reaction" ? "被命中反应" : "借机攻击"}>
       <div className="es-settlebar-main">
         <div className="es-settle-head">
           <div className="es-settle-power">
@@ -91,44 +124,72 @@ export default function OABar({ kind, mover, provokers, ctx, autoResolve, roster
             <span className="es-settle-range">{title}</span>
           </div>
           <div className={"es-settle-status" + (anyHit ? " hit" : "")}>
-            {anyHit ? `⚠ 命中 ${applied.length} 次${kind === "move" ? "（停止移动）" : ""}` : anyHitCount > 0 ? `命中 ${anyHitCount} 次（未致停）` : "全部未命中"}
+            {!autoResults ? duplicate ? "同一棋子只能选择一项" : invalid ? "请核对 d20 和伤害" : `发动 ${selected.length} / ${provokers.length}` : `命中 ${applied.length} 次`}
           </div>
           <div className="es-oa-actions">
-            <button className="es-oa-skip" onClick={onSkip} title="不结算，继续原动作（DM 裁决）">
-              跳过
-            </button>
-            <button className="es-oa-cancel" onClick={onCancel} title={kind === "reaction" ? "跳过反应，继续原攻击" : "放弃原动作"}>
+            {powers.length>0 && <button type="button" onClick={()=>setProtecting(true)}>保护位移</button>}
+            {/* “跳过”保留下方主按钮，这里只留“取消”，避免同义按钮重复 */}
+            <button className="es-oa-cancel" disabled={!!autoResults} onClick={onCancel} title={kind === "reaction" ? "跳过反应，继续原攻击" : "放弃原动作"}>
               取消 <kbd>Esc</kbd>
             </button>
           </div>
         </div>
 
         <div className="es-settle-rows">
-          {provokers.map((p) => {
-            const res = autoResults?.find((r) => r.provoker.enemyCid === p.enemyCid);
-            const d20 = res ? res.d20 : manualD20[p.enemyCid] ?? "";
+          {ordered.map((p, pos) => {
+            const index = order[pos];
+            const skipped = declined.includes(index);
+            const res = autoResults?.find(r => r.provoker === p);
+            const d20 = res ? res.d20 : manualD20[index] ?? "";
             const dmg = res ? res.damage : 0;
             const total = res ? res.total : d20 !== "" ? (typeof d20 === "number" ? d20 : parseInt(String(d20), 10) || 0) + (p.power.attack ?? 0) : NaN;
             const hit = res ? res.hit : false;
             return (
-              <div key={p.enemyCid} className={"es-settle-row" + (res ? (hit ? " hit" : " miss") : "")}>
+              <div key={index} className={"es-settle-row" + (res ? (hit ? " hit" : " miss") : "")}>
+                {!autoResults && !skipped && origins[index].length>0 && <select aria-label={p.power.name+" · 撤回后处理"}
+                  value={choices[index]?choices[index].mode+":"+choices[index].origin.id:""}
+                  onChange={e=>{
+                    const [mode,id]=e.target.value.split(":");
+                    const origin=origins[index].find(o=>o.id===id);
+                    if(!origin || (mode!=="new" && mode!=="correct"))return;
+                    setChoices(prev=>({...prev,[index]:{origin,mode}}));
+                    setManualD20(prev=>({...prev,[index]:mode==="correct"?String(origin.dice[0].total):""}));
+                  }}>
+                  <option disabled value="">选择纠正或新尝试</option>
+                  {origins[index].flatMap(o=>[
+                    <option key={"c"+o.id} disabled={!o.valid} value={"correct:"+o.id}>纠正 · {o.valid?"d20 "+o.dice[0].total:"旧骰损坏"} · {o.id.slice(0,8)}</option>,
+                    <option key={"n"+o.id} value={"new:"+o.id}>新尝试 · {o.id.slice(0,8)}</option>
+                  ])}
+                </select>}
                 <div className="es-settle-row-line">
-                  <span className="es-settle-row-name">{p.enemyCid === mover.cid ? "—" : provokerName(p, ctx)}</span>
+                  <label><input type="checkbox" checked={!skipped} disabled={!!autoResults}
+                    onChange={e=>setDeclined(e.target.checked ? declined.filter(i=>i!==index) : [...declined,index])}/>发动</label>
+                  {provokers.length > 1 && !autoResults && (
+                    <span className="es-oa-order">
+                      <button onClick={() => moveOrder(pos, -1)} disabled={pos === 0} title="提前结算">
+                        ▲
+                      </button>
+                      <button onClick={() => moveOrder(pos, 1)} disabled={pos === ordered.length - 1} title="延后结算">
+                        ▼
+                      </button>
+                    </span>
+                  )}
+                  <span className="es-settle-row-name">{provokerName(p, ctx)} · {p.power.name}</span>
                   <span className="es-settle-row-dice">
                     <b>{res ? d20 : "?"}</b>
                     <span className="es-settle-row-plus">{fmtMod(p.power.attack ?? 0)}</span>
-                    {res && res.markedBonus > 0 && <span className="es-settle-row-plus">{fmtMod(res.markedBonus)}</span>}
+                    {res && (res.markedPenalty ?? 0) > 0 && <span className="es-settle-row-plus">{fmtMod(-(res.markedPenalty ?? 0))}</span>}
                   </span>
                   <span className="es-settle-row-arrow">→</span>
                   <span className="es-settle-row-total">{res ? total : "…"}</span>
                   <span className="es-settle-row-vs">vs {p.power.defense.toUpperCase()} {targetDefense(p, mover)}</span>
                   <span className={"es-settle-row-state " + (res ? (hit ? "hit" : "miss") : "")}>
-                    {res ? (res.crit ? "⚡重击" : res.fumble ? "✗失手" : hit ? "命中" : "未命中") : "待填"}
+                    {res ? (res.crit ? "⚡重击" : res.fumble ? "✗失手" : hit ? "命中" : "未命中") : skipped ? "放弃" : autoResolve ? "待掷" : "待填"}
                   </span>
                   {res && hit && dmg > 0 && <span className="es-settle-row-dmg">{dmg} 伤害</span>}
                   {res && res.applied && <span className="es-oa-applied">✓ 生效</span>}
                 </div>
-                {!autoResolve && (
+                {!autoResolve && !skipped && (
                   <div className="es-settle-row-edit">
                     <label>
                       d20
@@ -136,18 +197,18 @@ export default function OABar({ kind, mover, provokers, ctx, autoResolve, roster
                         type="number"
                         min={1}
                         max={20}
-                        value={manualD20[p.enemyCid] ?? ""}
+                        value={manualD20[index] ?? ""}
                         placeholder="1–20"
-                        onChange={(e) => setManualD20((prev) => ({ ...prev, [p.enemyCid]: e.target.value }))}
+                        onChange={(e) => setManualD20((prev) => ({ ...prev, [index]: e.target.value }))}
                       />
                     </label>
                     <label>
                       伤害
                       <input
                         type="text"
-                        value={manualDmg[p.enemyCid] ?? p.power.damageExpr}
+                        value={manualDmg[index] ?? p.power.damageExpr}
                         placeholder={p.power.damageExpr || "点数"}
-                        onChange={(e) => setManualDmg((prev) => ({ ...prev, [p.enemyCid]: e.target.value }))}
+                        onChange={(e) => setManualDmg((prev) => ({ ...prev, [index]: e.target.value }))}
                       />
                     </label>
                   </div>
@@ -158,30 +219,22 @@ export default function OABar({ kind, mover, provokers, ctx, autoResolve, roster
           {provokers.some((p) => p.dmNote) && (
             <div className="es-oa-dmnote">⚠ {provokers.find((p) => p.dmNote)?.dmNote}</div>
           )}
-          {stopNote && <div className="es-oa-stopnote">{stopNote}</div>}
         </div>
 
         <div className="es-settle-actions">
           <div className="es-settle-actions-left">
-            <button className="es-settle-manual" onClick={() => onSkip()}>跳过（DM 裁决）</button>
+            <button disabled={!!autoResults} className="es-settle-manual" onClick={() => onSkip()}>跳过（DM 裁决）</button>
           </div>
           <div className="es-settle-actions-right">
-            <button className="es-settle-apply" onClick={apply} disabled={!autoResolve && provokers.some((p) => !manualD20[p.enemyCid])}>
-              {kind === "move"
-                ? anyHit
-                  ? "应用借机并停止移动"
-                  : autoResolve && autoResults
-                    ? "应用（未命中）"
-                    : "应用借机"
-                : kind === "reaction"
-                  ? "应用反应"
-                  : "应用借机"}
+            <button className="es-settle-apply" onClick={apply} disabled={awaiting || duplicate || invalid || !selected.length}>
+              {autoResolve && !autoResults ? "确认顺序并掷骰" : kind === "reaction" ? "应用反应" : "应用借机"}
               <kbd>Enter</kbd>
             </button>
           </div>
         </div>
       </div>
     </div>
+  </div>
   );
 }
 

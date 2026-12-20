@@ -2,11 +2,18 @@
 // 拖拽：按住棋子拖到落点 → 生成可编辑路径（每个格子中心有可拖动锚点）→ 点击确认落地
 // 右键棋子：弹出快捷菜单（状态操作等）
 import { useCallback, useMemo, useRef, useState, useLayoutEffect, useEffect } from "react";
+import { tokenNumbers } from "./battle/tokenNumbers";
+import QuickHealth from "./battle/QuickHealth";
+import {EdgeLayer,SizePicker,footprint,sizeLabel} from "./battle/MapTools";
+import { mapBadges,mapLinks } from "./battle/mapStatus";
+import {areaCells} from "./battle/manualAreas";
+import { markerOf } from "./battle/manualResponses";
 import type { AttackOption, BattleActionKind, Combatant, ConditionKey, DamageType, FogLevel, MovePreview, ObjectTarget, OngoingDamage, TerrainTool, Zone, ZoneBuild } from "./types";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, TERRAIN_TOOLS } from "./types";
-import { buildPath, validatePath, parseRange, centerOf, burstCells, blastSquare, reachCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf } from "./engine";
+import { buildPath, validatePath, parseRange, centerOf, burstCells, blastSquare, reachCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
 import { toCanvas } from "html-to-image"; // 地图复制为 PNG：捕获 es-map 网格 div（临时去除 transform 后按真实尺寸渲染）
 import { RuleTip } from "./rules"; // 批 4b-2：状态名 hover 联动万律
+import TokenArtImage, { TokenArtDialog } from "./battle/TokenArt";
 import type { Point } from "./engine";
 
 export const CELL = 46;
@@ -105,9 +112,14 @@ interface Props {
   currentCid: string | null;
   /** 棋子底部 2px 血条开关（批 1-10） */
   showHpBar: boolean;
+  /** 地形工具在地图上的显示不透明度（0~1，只影响显示层） */
+  terrainOpacity: number;
   onConfirmAim: () => void;
   /** 格子点击：单击切换地形；apply=true 时强制涂抹（画笔拖动语义，只上色不切换） */
   onCellClick: (x: number, y: number, apply?: boolean) => void;
+  /** 场景绘制手势：按下开始 / 抬起结束（一次手势=一个撤回单元；D-059） */
+  onSceneStrokeStart?: () => void;
+  onSceneStrokeEnd?: () => void;
   onConfirmMove: () => void;
   onCancelMove: () => void;
   onCancelAim: () => void;
@@ -139,12 +151,18 @@ interface Props {
   onRemoveOngoing: (cid: string, index: number) => void;
   onAddOngoing: (cid: string, od: OngoingDamage) => void;
   onRemoveEffect: (cid: string, index: number) => void;
+  /** 右键菜单「插入备注」：把 DM 手写文本挂到棋子的效果列表 */
+  onAddNote: (cid: string, text: string) => void;
   /** 批 4b-2：状态名 hover 迷你规则卡「查看全文」跳转万律 */
   onOpenRules: (keyword: string) => void;
   /** 地图背景图（导入地图）：data URL + 对齐参数 + 重开对齐面板（背景存在时缩放控件区显示按钮） */
   mapBg: string | null;
-  mapBgAlign: { offsetX: number; offsetY: number; scale: number; baseW?: number; gridOpacity?: number };
+  mapBgAlign: { offsetX: number; offsetY: number; scale: number; baseW?: number; gridOpacity?: number; bgOpacity?: number; rotation?: 0 | 90 | 180 | 270; aspect?: number };
   onOpenMapBg: () => void;
+  /** 顺时针旋转整张地图 90°（网格宽高互换，地形/棋子/背景图一起旋转） */
+  onRotateMap: () => void;
+  /** 逆时针旋转整张地图 90°（网格宽高互换，地形/棋子/背景图一起旋转） */
+  onRotateMapCCW: () => void;
   /** 框选校准：在地图上框选印刷网格的一个方格（es-map 表面坐标）自动校准；calib 为 true 时进入框选模式 */
   calib: boolean;
   onCalibRect: (rect: { x: number; y: number; width: number; height: number }) => void;
@@ -164,7 +182,7 @@ interface TokenMenu {
   cid: string;
   x: number;
   y: number;
-  sub: "status" | "action" | "effect" | "data" | null; // 当前展开的子菜单（批 4b-1：状态/行动/效果/数据）
+  sub: "status" | "action" | "effect" | "note" | "data" | null; // 当前展开的子菜单（状态/行动/效果/备注/数据）
 }
 
 /** 列坐标字母：0→A、1→B、25→Z、26→AA…（A1 格标注） */
@@ -178,13 +196,33 @@ function indexToLabel(i: number): string {
   return s;
 }
 
-export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, calib, onCalibRect, onCancelCalib, combatants, selectedId, movePreview, pendingName, obstacles, difficult, fog, water, chasm, traps, cellColors, objects, sceneTool, onCancelSceneTool, onCancelPendingPlace, aim, aimOrigin, aimSel, aimArea, auraView, zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild, forcedMove, currentCid, showHpBar, onConfirmAim, onCellClick, onConfirmMove, onCancelMove, onCancelAim, onRemoveAimSel, onForcedMoveDir, onMoveTokenTo, onToggleCondition, bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon, bindMaster, onSetMaster, onClearMaster, onAction, onSelectCombatant, onRemoveOngoing, onAddOngoing, onRemoveEffect, onOpenRules }: Props) {
+export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, calib, onCalibRect, onCancelCalib, combatants, selectedId, movePreview, pendingName, obstacles, difficult, fog, water, chasm, traps, cellColors, objects, sceneTool, onCancelSceneTool, onCancelPendingPlace, aim, aimOrigin, aimSel, aimArea, auraView, zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild, forcedMove, currentCid, showHpBar, terrainOpacity, onConfirmAim, onCellClick, onSceneStrokeStart, onSceneStrokeEnd, onConfirmMove, onCancelMove, onCancelAim, onRemoveAimSel, onForcedMoveDir, onMoveTokenTo, onToggleCondition, bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon, bindMaster, onSetMaster, onClearMaster, onAction, onSelectCombatant, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onOpenRules, onRotateMap, onRotateMapCCW }: Props) {
   const mapRef = useRef<HTMLDivElement>(null); // 地图网格（transform: scale 缩放视觉；坐标换算按 CELL*zoom 反解）
   const wrapRef = useRef<HTMLDivElement>(null); // 地图滚动容器：Excel 式原生滚动（滚轮纵向 + Shift 横向），Ctrl+滚轮缩放
   const [zoom, setZoom] = useState(1); // 缩放 0.5~2：网格用 transform: scale 缩放，外层滚动容器按 CELL*zoom 撑开以支持原生滚动
+  // 中键平移：地图比视口大时滚动视口；比视口小时用 margin 平移地图本身，自由摆放四周空白
+  const [wrapSize, setWrapSize] = useState({ w: 0, h: 0 });
+  const [pan, setPan] = useState({ x: 0, y: 0 });
+  const [panning, setPanning] = useState(false);
   // 框选校准（导入地图背景对齐）：框选矩形的表面坐标 + 拖拽起点
   const [calibRect, setCalibRect] = useState<{ x: number; y: number; width: number; height: number } | null>(null);
   const calibStart = useRef<{ x: number; y: number } | null>(null);
+  // 使用覆盖层的内侧原点，避开地图边框，按实际渲染比例还原坐标。
+  function calibrationPoint(e: React.PointerEvent<HTMLDivElement>) {
+    const el = e.currentTarget;
+    const r = el.getBoundingClientRect();
+    return {
+      x: (e.clientX - r.left) * el.clientWidth / r.width,
+      y: (e.clientY - r.top) * el.clientHeight / r.height,
+    };
+  }
+  function calibrationBox(start: { x: number; y: number }, e: React.PointerEvent<HTMLDivElement>) {
+    const { x, y } = calibrationPoint(e);
+    return {
+      x: Math.min(start.x, x), y: Math.min(start.y, y),
+      width: Math.abs(x - start.x), height: Math.abs(y - start.y),
+    };
+  }
   // 框选校准模式：Esc 取消
   useEffect(() => {
     if (!calib) return;
@@ -198,6 +236,8 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   // （click 在 pointerup 之后同步触发，setTimeout(0) 在其后清除标记，防单格被双切换）
   useEffect(() => {
     const stop = () => {
+      const wasStroke = strokeActiveRef.current;
+      strokeActiveRef.current = false;
       paintingRef.current = false;
       lastPaintCellRef.current = null;
       if (dragPaintedRef.current) {
@@ -209,6 +249,8 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         paintGuardRef.current = false;
       }
       dragPaintedRef.current = false;
+      // D-059：延迟到本轮 click 之后再结束手势（单击的落笔在 pointerup 之后的 click 里执行）
+      if (wasStroke) setTimeout(() => onSceneStrokeEndRef.current?.(), 0);
     };
     window.addEventListener("pointerup", stop);
     window.addEventListener("pointercancel", stop);
@@ -228,16 +270,78 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
     wrap.addEventListener("wheel", onWheelGuard, { passive: false });
     return () => wrap.removeEventListener("wheel", onWheelGuard);
   }, []);
+  // 记录滚动容器可视尺寸：判断地图是否小于视口（决定中键拖动走滚动还是平移）
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const sync = () => setWrapSize({ w: wrap.clientWidth, h: wrap.clientHeight });
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(wrap);
+    return () => ro.disconnect();
+  }, []);
   // Excel 式冻结行列标注的固定栏位（html px，不随 zoom 变化）
   const GUTTER_W = 22; // 左侧行标栏宽度（容纳 AA/AB…）
   const GUTTER_H = 16; // 顶部列标栏高度
   const C = CELL * zoom; // 当前缩放下单元格的物理渲染尺寸（CSS 像素）
+  // 中键平移的边界：地图小于视口时，允许把地图在视口内自由挪动，但至少保留 96px 可见
+  const contentW = GUTTER_W + cols * C;
+  const contentH = GUTTER_H + rows * C;
+  const fitX = wrapSize.w > 0 && contentW <= wrapSize.w - 1;
+  const fitY = wrapSize.h > 0 && contentH <= wrapSize.h - 1;
+  const basePanX = fitX ? (wrapSize.w - contentW) / 2 : 0;
+  const basePanY = fitY ? (wrapSize.h - contentH) / 2 : 0;
+  const panMinX = fitX ? -(basePanX + contentW - 96) : 0;
+  const panMaxX = fitX ? wrapSize.w - 96 - basePanX : 0;
+  const panMinY = fitY ? -(basePanY + contentH - 96) : 0;
+  const panMaxY = fitY ? wrapSize.h - 96 - basePanY : 0;
+  const panX = fitX ? Math.min(panMaxX, Math.max(panMinX, pan.x)) : 0;
+  const panY = fitY ? Math.min(panMaxY, Math.max(panMinY, pan.y)) : 0;
+
+  /** 鼠标中键拖动：地图超出视口 → 滚动视口；小于视口 → 平移地图本身（自由摆放四周空白） */
+  const handlePanStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 1) return;
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    e.preventDefault();
+    // 中键只用于平移：拦住子元素（棋子拖拽 / 场景绘制 / 校准框选）的 pointerdown
+    e.stopPropagation();
+    setPanning(true);
+    const start = { x: e.clientX, y: e.clientY, sx: wrap.scrollLeft, sy: wrap.scrollTop, px: pan.x, py: pan.y };
+    const canScrollX = wrap.scrollWidth > wrap.clientWidth + 1;
+    const canScrollY = wrap.scrollHeight > wrap.clientHeight + 1;
+    const move = (ev: PointerEvent) => {
+      const dx = ev.clientX - start.x;
+      const dy = ev.clientY - start.y;
+      if (canScrollX) wrap.scrollLeft = start.sx - dx;
+      if (canScrollY) wrap.scrollTop = start.sy - dy;
+      if (!canScrollX || !canScrollY) {
+        setPan({
+          x: canScrollX ? start.px : Math.min(panMaxX, Math.max(panMinX, start.px + dx)),
+          y: canScrollY ? start.py : Math.min(panMaxY, Math.max(panMinY, start.py + dy)),
+        });
+      }
+    };
+    const end = () => {
+      setPanning(false);
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", end);
+      window.removeEventListener("pointercancel", end);
+      document.body.style.cursor = "";
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+    document.body.style.cursor = "grabbing";
+  };
   const [dragCell, setDragCell] = useState<{ cid: string; cell: Point } | null>(null);
   const [moveMode, setMoveMode] = useState<string | null>(null); // 长按达成、进入移动模式的棋子
   const [editor, setEditor] = useState<EditorPath | null>(null);
   // 批 2-3：快步 toggle（path.length===1 时确认条显示；快步移动不引发借机攻击）
   const [shiftMove, setShiftMove] = useState(false);
   const [tokenMenu, setTokenMenu] = useState<TokenMenu | null>(null);
+  /** 贴图弹窗目标：按角色身份全局保存，所有遭遇共用 */
+  const [artCid, setArtCid] = useState<string | null>(null);
   const [hoverCell, setHoverCell] = useState<Point | null>(null); // 瞄准时的悬停格
   const [mapCopied, setMapCopied] = useState(false); // 复制地图为 PNG 后的短暂成功反馈
   const [mapCopying, setMapCopying] = useState(false); // 复制地图为 PNG 进行中（遮罩盖住捕获瞬间的布局变化）
@@ -257,15 +361,24 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   const lastPaintCellRef = useRef<string | null>(null);
   const dragPaintedRef = useRef(false);
   const paintGuardRef = useRef(false);
+  // D-059：场景绘制手势（按下→抬起）边界，用于把整笔涂抹合并成一个撤回单元
+  const strokeActiveRef = useRef(false);
+  const onSceneStrokeEndRef = useRef(onSceneStrokeEnd);
+  onSceneStrokeEndRef.current = onSceneStrokeEnd;
 
   // 供路径重路由使用：被移动者自身的格子不计入阻挡
   const startOf = (cid: string): Point | null => combatants.find((c) => c.cid === cid)?.pos ?? null;
   const moverOf = (cid: string): Combatant | undefined => combatants.find((c) => c.cid === cid);
-  /** 允许进入的判定：障碍 + 他棋占地（被移动者自身除外） */
+  /** 允许进入的判定（P1-2/P0-10）：障碍 + 异队棋子占地 + 深渊（飞行除外）；
+   * 同队盟友空间可穿过（不能停在其上，落点由 stopBlockedFor/legal 校验）。 */
   const blockedFor = (moverCid: string): Set<string> => {
     const s = new Set(obstacles);
+    const mover = moverOf(moverCid);
+    if (mover && mover.movementModes?.fly !== true) for (const k of chasm) s.add(k);
+    const byCid = new Map(combatants.map((c) => [c.cid, c]));
     for (const c of combatants) {
       if (!c.pos || c.cid === moverCid) continue;
+      if (mover && sameTeam(c, mover, byCid)) continue;
       for (let ox = c.pos.x; ox < c.pos.x + c.size; ox++) {
         for (let oy = c.pos.y; oy < c.pos.y + c.size; oy++) s.add(ox + "," + oy);
       }
@@ -274,26 +387,15 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   };
   /** 斜穿拐角判据只用障碍（墙），生物不填满格子 */
   const wallSet = useMemo(() => new Set(obstacles), [obstacles]);
-  /** 困难地形 → 每格移动力消耗 */
-  const costOf = useMemo(() => cellCostOf(difficult), [difficult]);
-  /** 同名同阵营同体型棋子分组内的序号（规格 2.2.2：右上角标 1、2…，仅组内 ≥2 时标注） */
-  const seqOf = useMemo(() => {
-    const m = new Map<string, number>();
-    const group = new Map<string, { count: number; cids: string[] }>();
-    for (const c of combatants) {
-      if (!c.pos) continue;
-      const key = c.kind + "|" + c.name + "|" + c.size;
-      const g = group.get(key) ?? { count: 0, cids: [] };
-      g.count++;
-      g.cids.push(c.cid);
-      group.set(key, g);
-    }
-    for (const g of group.values()) {
-      if (g.count < 2) continue;
-      g.cids.forEach((cid, i) => m.set(cid, i + 1));
-    }
-    return m;
-  }, [combatants]);
+  /** 每格移动消耗（P0-10/P1-1）：困难地形/水域耗 2；飞行/游泳按移动模式减免 */
+  const costFor = (cid: string): ((x: number, y: number) => number) => {
+    const m = moverOf(cid);
+    return m ? terrainCostFor(m, difficult, water) : cellCostOf(difficult, water);
+  };
+  /** 同名同阵营同体型棋子分组内的序号（规格 2.2.2：右下角标 1、2…，仅组内 ≥2 时标注） */
+  const seqOf = useMemo(() => tokenNumbers(combatants), [combatants]);
+  const displayName=(c:Combatant)=>c.name+(seqOf.has(c.cid)?" #"+seqOf.get(c.cid):"");
+  const links=useMemo(()=>mapLinks(combatants,hoverCard?.cid),[combatants,hoverCard?.cid]);
   /** 该棋子的实际可用移动力（含状态修正） */
   const moveLimitOf = (cid: string): number => {
     const c = moverOf(cid);
@@ -400,6 +502,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   // zone：悬停中心 → 爆发格集预览（与瞄准预览同风格，校验在 App 侧点击时做）
   const zoneHoverCells = useMemo(() => {
     if (!zoneBuild || zoneBuild.kind !== "zone" || !hoverCell) return null;
+    if(zoneBuild.manualArea)return areaCells(zoneBuild.manualArea,hoverCell,cols,rows);
     const pr = parseRange(zoneBuild.attack.range);
     if (pr.type !== "area") return null;
     return burstCells(hoverCell, pr.areaSize ?? pr.dist, cols, rows);
@@ -453,7 +556,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
   const sizeCondOk = useCallback((cond: string, grid: number): boolean => {
     const m = cond.match(/(超巨型|巨型|大型|中型|小型|微型)(?:或(更大|更小))?/);
     if (!m) return true;
-    const cellBase = m[1] === "超巨型" ? 9 : m[1] === "巨型" ? 4 : m[1] === "大型" ? 2 : 1;
+    const cellBase = footprint(m[1]);
     const dir = m[2] ?? "";
     if (!dir) return grid === cellBase;
     return dir === "更大" ? grid >= cellBase : grid <= cellBase;
@@ -523,7 +626,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       center: { x: mover.pos.x * CELL + (mover.size * CELL) / 2, y: mover.pos.y * CELL + (mover.size * CELL) / 2 },
       arrows: dirs.map((d) => ({
         ...d,
-        reach: forcedMoveReach(mover.pos!, mover.size, d, forcedMove.maxDist, cols, rows, isBlocked),
+        reach: forcedMoveReach(mover.pos!, mover.size, d, forcedMove.maxDist, cols, rows, isBlocked, obstacles),
       })),
     };
   }, [forcedMove, combatants, obstacles, cols, rows]);
@@ -538,10 +641,10 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
     if (!mover || !mover.pos || !dragCell?.cell) return null;
     const ml = effectiveMoveLimit(mover);
     if (ml <= 0) return { cid: mover.cid, path: [], dist: 0, limited: true };
-    const bp = buildPath(mover.pos, dragCell.cell, ml, cols, rows, blockedFor(mover.cid), wallSet, costOf, mover.size);
+    const bp = buildPath(mover.pos, dragCell.cell, ml, cols, rows, blockedFor(mover.cid), wallSet, costFor(mover.cid), mover.size);
     return { cid: mover.cid, path: bp.path, dist: bp.dist, limited: bp.limited };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dragMover, dragCell, obstacles, difficult, combatants, cols, rows]);
+  }, [dragMover, dragCell, obstacles, difficult, water, chasm, combatants, cols, rows]);
 
   // 当前展示的路径：优先已确认待落的编辑路径，其次拖拽实时预览，再次两步式点击路径
   const dragConflict = !!dragCell || !!editor;
@@ -556,16 +659,41 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
     const moverSize = mover.size;
     const moverLimit = moveLimitOf(activePreview.cid);
     if (moverLimit <= 0) {
-      const why = mover.conditions.includes("restrained") ? "束缚" : "定身";
+      const why = mover.conditions.includes("restrained")
+        ? "束缚"
+        : mover.conditions.includes("immobilized")
+          ? "定身"
+          : mover.conditions.includes("stunned")
+            ? "震慑"
+            : mover.conditions.includes("helpless") || mover.conditions.includes("unconscious")
+              ? "失去行动能力"
+              : "当前状态";
       return { ok: false, index: -1, reason: `${why}：该棋子无法移动。` };
     }
     if (activePreview.limited) return { ok: false, index: -1, reason: "路径无法连通：落点被障碍/占位封闭，或移动力不足。" };
-    const cost = pathMoveCost(activePreview.path, costOf, moverSize);
+    const cost = pathMoveCost(activePreview.path, costFor(activePreview.cid), moverSize);
     if (cost > moverLimit) {
-      return { ok: false, index: -1, reason: `路径经过困难地形，总消耗 ${cost} 点，超过移动力 ${moverLimit} 点，移动不成立。` };
+      return { ok: false, index: -1, reason: `路径经过困难地形/水域，总消耗 ${cost} 点，超过移动力 ${moverLimit} 点，移动不成立。` };
     }
-    return validatePath(activePreview.path, blockedFor(activePreview.cid), cols, rows, moverSize, wallSet);
-  }, [activePreview, costOf, wallSet, cols, rows, combatants]);
+    // 路径逐格校验用 blockedFor：盟友格可穿过；落点是否能停由下面的占位检查单独判定
+    const origin=combatants.find(c=>c.cid===activePreview.cid)?.pos;
+    const stop = validatePath(origin?[origin,...activePreview.path]:activePreview.path, blockedFor(activePreview.cid), cols, rows, moverSize, wallSet);
+    if(origin && !stop.ok)stop.index=Math.max(0,stop.index-1);
+    if (!stop.ok) return stop;
+    // P1-2：落点不能停在其它棋子（含盟友）身上
+    const end = activePreview.path[activePreview.path.length - 1];
+    const occupant = combatants.find(
+      (c) =>
+        c.pos &&
+        c.cid !== activePreview.cid &&
+        end.x < c.pos.x + c.size &&
+        end.x + moverSize > c.pos.x &&
+        end.y < c.pos.y + c.size &&
+        end.y + moverSize > c.pos.y,
+    );
+    if (occupant) return { ok: false, index: activePreview.path.length - 1, reason: `落点被 ${occupant.name} 占据（可穿过盟友，但不能停在盟友格上）。` };
+    return { ok: true, index: -1 };
+  }, [activePreview, costFor, wallSet, cols, rows, combatants]);
 
   // 鼠标坐标 → 格（批 2-0b：transform: scale 缩放后 getBoundingClientRect 返回缩放后尺寸，
   // 坐标换算须按 CELL*zoom 反解，避免 CSS transform 后 offsetX 失真）
@@ -638,7 +766,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         const mover = moverOf(cid);
         const limit = mover ? effectiveMoveLimit(mover) : 6;
         const size = mover?.size ?? 1;
-        const bp = limit > 0 ? buildPath(start, cell, limit, cols, rows, blockedFor(cid), wallSet, costOf, size) : { path: [], cost: 0, dist: 0, limited: true };
+        const bp = limit > 0 ? buildPath(start, cell, limit, cols, rows, blockedFor(cid), wallSet, costFor(cid), size) : { path: [], cost: 0, dist: 0, limited: true };
         setEditor({ cid, path: bp.path, dist: bp.dist, limited: bp.limited });
         setShiftMove(false); // 新路径重置快步 toggle
       }
@@ -688,7 +816,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       let spent = 0;
       const pushSegment = (a: Point, b: Point) => {
         if (a.x === b.x && a.y === b.y) return;
-        const bp = buildPath(a, b, Math.max(1, limit - spent), cols, rows, blocked, wallSet, costOf, mover.size);
+        const bp = buildPath(a, b, Math.max(1, limit - spent), cols, rows, blocked, wallSet, costFor(cur.cid), mover.size);
         if (bp.limited && bp.path.length === 0) lim = true;
         segs.push(...bp.path);
         spent += bp.cost;
@@ -793,6 +921,13 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         top: placeBelow ? (lastCell!.y + 1) * CELL : lastCell!.y * CELL,
       }}
     >
+      {/* B4：移动消耗组成（路径消耗 / 移动力；困难地形与水域已计入每格 2 点） */}
+      <span
+        style={{ fontSize: 11, opacity: 0.9, whiteSpace: "nowrap", background: "rgba(0,0,0,.55)", color: "#fff", borderRadius: 6, padding: "1px 6px" }}
+        title="路径移动力消耗 / 当前可用移动力（困难地形与水域每格 2 点）"
+      >
+        {pathMoveCost(activePreview!.path, costFor(activePreview!.cid), moverOf(activePreview!.cid)?.size ?? 1)} / {moveLimitOf(activePreview!.cid)} 点
+      </span>
       {/* 批 2-3：1 格移动显示「快步」toggle（不引发借机攻击） */}
       {showActions && ((editor && editor.path.length === 1) || (!dragConflict && activePreview!.path.length === 1)) && (
         <button
@@ -838,6 +973,8 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
             if (!sceneTool) return;
             e.preventDefault(); // 阻止拖动过程中的文本选择 / 图片拖拽等默认行为
             paintingRef.current = true;
+            strokeActiveRef.current = true;
+            onSceneStrokeStart?.();
             lastPaintCellRef.current = `${x},${y}`;
             dragPaintedRef.current = false;
           }}
@@ -1017,7 +1154,11 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       }
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); // 等两帧，让无缩放布局生效
       // cacheBust:false —— 背景图是 blob: URL（IndexedDB 缓存），加 query 会破坏 blob 取回
-      const mapCanvas = await toCanvas(scaleEl, { backgroundColor: "#ffffff", pixelRatio: pr, cacheBust: false, skipFonts: true });
+      // 仅在导出副本去掉视口居中和拖动产生的外间距，避免整张图偏移后被画布裁切。
+      const mapCanvas = await toCanvas(scaleEl, {
+        backgroundColor: "#ffffff", pixelRatio: pr, cacheBust: false, skipFonts: true,
+        style: { margin: "0" },
+      });
       const blob = await new Promise<Blob>((res, rej) => mapCanvas.toBlob((b) => (b ? res(b) : rej(new Error("PNG 编码失败"))), "image/png"));
       try {
         if (!navigator.clipboard?.write) throw new Error("浏览器不支持剪贴板写入");
@@ -1055,9 +1196,21 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
 
   return (
     <>
-      <div ref={wrapRef} className="es-map-wrap">
-      {/* 缩放容器：按 CELL*zoom 撑开真实尺寸供原生滚动；内含冻结行列标注 + 网格（网格 transform: scale 缩放） */}
-      <div className="es-map-scale" style={{ width: GUTTER_W + cols * C, height: GUTTER_H + rows * C }}>
+      <div
+        ref={wrapRef}
+        className={"es-map-wrap" + (panning ? " panning" : "")}
+        onPointerDownCapture={handlePanStart}
+        onMouseDown={(e) => {
+          // 阻止浏览器中键自动滚动；拖动由 handlePanStart 接管
+          if (e.button === 1) e.preventDefault();
+        }}
+        onAuxClick={(e) => {
+          if (e.button === 1) e.preventDefault();
+        }}
+      >
+      {/* 缩放容器：按 CELL*zoom 撑开真实尺寸供原生滚动；内含冻结行列标注 + 网格（网格 transform: scale 缩放）。
+          地图小于视口时用 margin 平移（中键拖动），大于视口时由滚动容器平移 */}
+      <div className="es-map-scale" style={{ width: contentW, height: contentH, marginLeft: basePanX + panX, marginTop: basePanY + panY }}>
         {/* 左上角（含义格）：冻结固定 */}
         <div className="es-map-corner" />
         {/* 顶部列标 A/B/C…：sticky 顶部 + 横向随列滚动，始终可见 */}
@@ -1089,6 +1242,8 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
           height: rows * CELL,
           transform: `scale(${zoom})`,
           transformOrigin: "top left",
+          // 地形覆盖层（墙/边框墙/困难/水域/坠落/迷雾）显示不透明度，由场景面板滑块控制
+          ["--es-terrain-opacity" as string]: terrainOpacity,
         }}
         onWheel={handleMapWheel}
         onPointerMove={(e) => {
@@ -1133,20 +1288,37 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         }}
       >
         {/* 地图背景图（导入地图）：置于方格下方（z-index:-1），保持纵横比不拉伸；对齐参数控制位置与缩放 */}
-        {mapBg && (
-          <img
-            className="es-map-bg"
-            src={mapBg}
-            alt=""
-            draggable={false}
-            style={{
-              left: mapBgAlign.offsetX,
-              top: mapBgAlign.offsetY,
-              // 宽度 = 基准宽度(baseW) * scale：与网格 cols 解耦，调整列数不拉伸背景图；旧档无 baseW 回退为当前网格宽
-              width: (mapBgAlign.baseW ?? cols * CELL) * mapBgAlign.scale,
-            }}
-          />
-        )}
+        {mapBg && (() => {
+          // 宽度 = 基准宽度(baseW) * scale：与网格 cols 解耦，调整列数不拉伸背景图；旧档无 baseW 回退为当前网格宽
+          const bgW = (mapBgAlign.baseW ?? cols * CELL) * mapBgAlign.scale;
+          const bgH = mapBgAlign.aspect ? bgW * mapBgAlign.aspect : undefined;
+          const rot = mapBgAlign.rotation ?? 0;
+          // offsetX/offsetY 表示旋转后可视外框的左上角；按旋转角反推未旋转图片的摆放位置（围绕左上角旋转）
+          let bgLeft = mapBgAlign.offsetX;
+          let bgTop = mapBgAlign.offsetY;
+          if (bgH && rot === 90) bgLeft += bgH;
+          else if (bgH && rot === 180) {
+            bgLeft += bgW;
+            bgTop += bgH;
+          } else if (bgH && rot === 270) bgTop += bgW;
+          return (
+            <img
+              className="es-map-bg"
+              src={mapBg}
+              alt=""
+              draggable={false}
+              style={{
+                left: bgLeft,
+                top: bgTop,
+                width: bgW,
+                height: bgH,
+                transform: rot ? `rotate(${rot}deg)` : undefined,
+                transformOrigin: "top left",
+                opacity: mapBgAlign.bgOpacity ?? 1,
+              }}
+            />
+          );
+        })()}
         {/* 虚线对齐网格（导入地图后）：盖在所有图层最上方（z-index:4 > token 3），pointer-events:none 不挡交互；
            框选校准期间隐藏，避免与框选矩形干扰；校准结束（退出校准模式）后再显示 */}
         {mapBg && !calib && (
@@ -1170,33 +1342,20 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
           <div
             className="es-map-calib"
             onPointerDown={(e) => {
+              if (e.button !== 0) return;
               e.preventDefault();
               e.stopPropagation();
-              const el = mapRef.current;
-              if (!el) return;
-              const r = el.getBoundingClientRect();
-              const x = (e.clientX - r.left) / zoom;
-              const y = (e.clientY - r.top) / zoom;
+              const { x, y } = calibrationPoint(e);
               calibStart.current = { x, y };
               setCalibRect({ x, y, width: 0, height: 0 });
               e.currentTarget.setPointerCapture(e.pointerId);
             }}
             onPointerMove={(e) => {
-              const s = calibStart.current;
-              const el = mapRef.current;
-              if (!s || !el) return;
-              const r = el.getBoundingClientRect();
-              const x = (e.clientX - r.left) / zoom;
-              const y = (e.clientY - r.top) / zoom;
-              setCalibRect({
-                x: Math.min(s.x, x),
-                y: Math.min(s.y, y),
-                width: Math.abs(x - s.x),
-                height: Math.abs(y - s.y),
-              });
+              if (calibStart.current) setCalibRect(calibrationBox(calibStart.current, e));
             }}
-            onPointerUp={() => {
-              const rect = calibRect;
+            onPointerUp={(e) => {
+              if (!calibStart.current) return;
+              const rect = calibrationBox(calibStart.current, e);
               calibStart.current = null;
               setCalibRect(null);
               if (rect && rect.width > 4 && rect.height > 4) onCalibRect(rect);
@@ -1223,6 +1382,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         {cells}
         {colorCells}
         {obstacleCells}
+        <EdgeLayer walls={obstacles} cols={cols} rows={rows} cell={CELL} active={sceneTool==="edgeWall"}/>
         {objectBadges}
         {difficultCells}
         {fogCells}
@@ -1237,7 +1397,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
             return (
               <div
                 key={z.id + k}
-                className={z.kind === "wall" ? "es-zone-wall" : "es-zone"}
+                className={z.kind === "wall" ? "es-zone-wall" : z.manualArea?.mode==="aura"?"es-zone manual-aura":"es-zone"}
                 style={{ left: zx * CELL, top: zy * CELL, width: CELL, height: CELL }}
               />
             );
@@ -1324,8 +1484,8 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               style={{
                 left: c.pos.x * CELL,
                 top: c.pos.y * CELL,
-                width: c.size * CELL,
-                height: c.size * CELL,
+                width: (sizeLabel(c)==="超小型" ? 0.5 : c.size) * CELL,
+                height: (sizeLabel(c)==="超小型" ? 0.5 : c.size) * CELL,
                 ...(c.color ? ({ "--tok-color": c.color } as React.CSSProperties) : {}),
                 ...(moveMode === c.cid || dragCell?.cid === c.cid || editor?.cid === c.cid ? { zIndex: 8 } : {}),
               }}
@@ -1352,6 +1512,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
+                setHoverCard(null);
                 setTokenMenu({ cid: c.cid, x: e.clientX, y: e.clientY, sub: null });
               }}
               onMouseEnter={(e) => {
@@ -1363,6 +1524,8 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               }}
               onMouseLeave={() => setHoverCard((h) => (h?.cid === c.cid ? null : h))}
             >
+              <TokenArtImage combatant={c} />
+              {(links.sources.has(c.cid)||links.targets.has(c.cid)) && <span className={"map-link-ring "+(links.sources.has(c.cid)?"source":"target")}/>}
               <span className="es-token-name">{c.name}</span>
               {isSummoned(c) && (
                 <span className="es-token-summon-mark" title={c.summonerCid ? `召唤兽，绑定召出者：${summonerNameOf(c, combatants) ?? ""}` : "召唤兽（未绑定召出者）"}>
@@ -1375,21 +1538,11 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
                   <i style={{ width: `${Math.max(0, Math.min(100, (c.hp / c.maxHp) * 100))}%` }} />
                 </span>
               )}
-              {c.conditions.length > 0 && (
-                <span className="es-token-cond-row">
-                  {c.conditions
-                    .filter((k) => k !== "bloodied")
-                    .map((k) => (
-                      <span
-                        key={k}
-                        className={"es-token-cond" + (COND_HARM.has(k as ConditionKey) ? " es-token-cond--harm" : " es-token-cond--buff")}
-                        title={CONDITION_LABEL[k as ConditionKey] ?? k}
-                      >
-                        {condShort(k)}
-                      </span>
-                    ))}
-                </span>
-              )}
+              <span className="es-token-cond-row" style={c.pos.y===0?{top:0}:undefined}>
+                {mapBadges(c).map(({text,tone},i)=><span key={i} className={"es-token-cond es-token-cond--"+tone}>
+                  {tone==="harm"?condShort(text):text}
+                </span>)}
+              </span>
             </div>
           ) : null,
         )}
@@ -1445,8 +1598,8 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
             style={{
               left: moveEnd.x * CELL,
               top: moveEnd.y * CELL,
-              width: moving.size * CELL,
-              height: moving.size * CELL,
+              width: (sizeLabel(moving)==="超小型" ? 0.5 : moving.size) * CELL,
+              height: (sizeLabel(moving)==="超小型" ? 0.5 : moving.size) * CELL,
             }}
           >
             <span className="es-token-name">{moving.name}</span>
@@ -1522,7 +1675,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
             <span className="es-zone-bar-label">
               {zoneBuild.kind === "wall"
                 ? `塑形墙体【${zoneBuild.attack.name}】· 连续点击直连（≥2 格）`
-                : `放置区域【${zoneBuild.attack.name}】· 点击选择中心`}
+                : (zoneBuild.movingId?"移动":"放置")+"区域【"+zoneBuild.attack.name+"】· "+(zoneBuild.manualArea?.mode==="close"?"点击选择起始空间左上格":"点击选择中心")}
               {zoneBuild.seq.length > 0 && (
                 <b>
                   {" · "}
@@ -1637,6 +1790,12 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         <button className="es-map-zoom-btn es-map-copy-btn" onClick={copyMapToClipboard} title={mapCopied ? "已复制地图为 PNG" : "复制地图为 PNG 图片到剪贴板"}>
           <span className={"material-symbols-outlined" + (mapCopied ? " check" : "")}>{mapCopied ? "check" : "image"}</span>
         </button>
+        <button className="es-map-zoom-btn" onClick={onRotateMapCCW} title="逆时针旋转地图 90°（网格、地形、棋子与背景图一起旋转）">
+          <span className="material-symbols-outlined">rotate_90_degrees_ccw</span>
+        </button>
+        <button className="es-map-zoom-btn" onClick={onRotateMap} title="顺时针旋转地图 90°（网格、地形、棋子与背景图一起旋转）">
+          <span className="material-symbols-outlined">rotate_90_degrees_cw</span>
+        </button>
         <button className="es-map-zoom-btn" onClick={() => setZoom((z) => Math.max(0.5, Math.round((z - 0.1) * 10) / 10))}>
           −
         </button>
@@ -1646,16 +1805,16 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         </button>
         <button className="es-map-zoom-btn es-map-zoom-reset" onClick={() => {
           setZoom(1);
+          setPan({ x: 0, y: 0 });
           if (wrapRef.current) { wrapRef.current.scrollLeft = 0; wrapRef.current.scrollTop = 0; }
         }} title="重置缩放与滚动">
           ⟳
         </button>
-        {/* 背景图对齐重开按钮（导入地图后显示；对齐面板可能被关闭，随时可重新打开） */}
-        {mapBg && (
-          <button className="es-map-zoom-btn es-map-bg-align-btn" onClick={onOpenMapBg} title="背景对齐">
-            <span className="material-symbols-outlined">tune</span>
-          </button>
-        )}
+        <button className="es-map-zoom-btn es-map-bg-align-btn" onClick={onOpenMapBg}
+          title={mapBg ? "打开或关闭背景对齐" : "添加背景图层"}
+          aria-label={mapBg ? "打开或关闭背景对齐" : "添加背景图层"}>
+          <span className="material-symbols-outlined">{mapBg ? "tune" : "add_photo_alternate"}</span>
+        </button>
       </div>
       {/* 右键快捷菜单：置于滚动/缩放容器之外，position:fixed 锚定视口，避免受 transform 影响 */}
       {tokenMenu && (
@@ -1674,11 +1833,21 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
           onRemoveOngoing={onRemoveOngoing}
           onAddOngoing={onAddOngoing}
           onRemoveEffect={onRemoveEffect}
+          onAddNote={onAddNote}
+          onOpenArt={(cid) => {
+            setTokenMenu(null);
+            setArtCid(cid);
+          }}
           onOpenRules={onOpenRules}
           onSetSub={(sub) => setTokenMenu((m) => (m ? { ...m, sub } : m))}
           onClose={() => setTokenMenu(null)}
         />
       )}
+      {artCid &&
+        (() => {
+          const target = combatants.find((c) => c.cid === artCid);
+          return target ? <TokenArtDialog combatant={target} onClose={() => setArtCid(null)} /> : null;
+        })()}
       {/* hover 浮动卡（批 1-10）：悬停棋子即显示 名称/HP(临时)/三防/状态+持续伤害（fixed 定位，避滚动裁剪） */}
       {hoverCard &&
         (() => {
@@ -1687,8 +1856,16 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
           const conds = c.conditions.filter((k) => k !== "bloodied");
           const ongoing = c.ongoingDamage ?? [];
           return (
-            <div className="es-token-hovercard" style={{ left: hoverCard.x, top: hoverCard.y }}>
-              <div className="es-token-hover-name">{c.name}</div>
+            <div className="es-token-hovercard" ref={el=>{
+              if(!el)return;
+              const rect=tokenEls.current.get(c.cid)?.getBoundingClientRect();
+              const width=el.offsetWidth,height=el.offsetHeight;
+              const x=rect?rect.left+rect.width/2:hoverCard.x,y=rect?.top??hoverCard.y;
+              el.style.left=Math.max(6,Math.min(x-width/2,window.innerWidth-width-6))+"px";
+              el.style.top=Math.max(6,Math.min(y-height>22?y-height-22:(rect?.bottom??y)+8,window.innerHeight-height-6))+"px";
+            }}>
+              <div className="es-token-hover-name">{displayName(c)} · {sizeLabel(c)}</div>
+              {c.summoned && <div>召出者 · {combatants.filter(x=>x.cid===c.summonerCid).map(displayName).join("")||"未绑定或已离场"}</div>}
               <div className={"es-token-hover-hp" + (c.hp <= 0 ? " dead" : c.hp <= c.bloodied ? " low" : "")}>
                 HP {c.hp}/{c.maxHp}
                 {c.tempHp > 0 && <span className="es-token-hover-temp"> · 临时 +{c.tempHp}</span>}
@@ -1697,6 +1874,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               <div className="es-token-hover-def">
                 AC {c.ac} · 强韧 {c.fort} · 反射 {c.ref} · 意志 {c.will}
               </div>
+              {!!c.regeneration && <div>再生 {c.regeneration}</div>}
               {(conds.length > 0 || ongoing.length > 0 || (c.effects?.length ?? 0) > 0) && (
                 <div className="es-token-hover-effects">
                   {conds.map((k) => (
@@ -1707,22 +1885,31 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
                       className={"es-token-hover-effect" + (COND_HARM.has(k) ? " harm" : " buff")}
                     >
                       {CONDITION_LABEL[k] ?? k}
+                      {(()=>{
+                        const meta=c.condUntil?.[k];
+                        const src=k==="marked"?markerOf(c,combatants):combatants.find(x=>x.cid===meta?.appliedBy);
+                        return (src?" · "+displayName(src):"")+(meta?.saveOn?" · 回合"+(meta.saveOn==="start"?"开始":"结束")+"豁免":meta?.dur?" · "+meta.dur:"");
+                      })()}
                     </RuleTip>
                   ))}
                   {ongoing.map((od, i) => (
                     <span key={"od" + i} className="es-token-hover-effect harm">
-                      持续{od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : ""}伤害 {od.value}（豁免终止）
+                      持续{od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : ""}伤害 {od.value} · 回合{od.saveOn==="start"?"开始":"结束"}豁免
                     </span>
                   ))}
                   {/* 批 4b-4：已挂载效果（全防御/奔跑/标记/再生…）与右栏/数据栏同步展示 */}
                   {(c.effects ?? []).map((e, i) => (
-                    <span key={"eff" + i} className="es-token-hover-effect buff" title={e.source ? `来源：${e.source}` : undefined}>
+                    <span key={"eff" + i} className={"es-token-hover-effect "+(e.label==="擒抱"?"harm":e.kind==="note"?"note":"buff")}>
                       {e.label}
                       {e.duration ? `（${e.duration}）` : ""}
+                      {e.source && <small>来源 · {e.source}</small>}
                     </span>
                   ))}
                 </div>
               )}
+              {Array.from(links.targets,([id,labels])=><div key={id} className="map-linked-target">
+                → {displayName(combatants.find(x=>x.cid===id)!)} · {labels.map(k=>CONDITION_LABEL[k as ConditionKey]??k).join("、")}
+              </div>)}
             </div>
           );
         })()}
@@ -1758,6 +1945,8 @@ function PortalMenu({
   onRemoveOngoing,
   onAddOngoing,
   onRemoveEffect,
+  onAddNote,
+  onOpenArt,
   onOpenRules,
   onSetSub,
   onClose,
@@ -1776,8 +1965,10 @@ function PortalMenu({
   onRemoveOngoing: (cid: string, index: number) => void;
   onAddOngoing: (cid: string, od: OngoingDamage) => void;
   onRemoveEffect: (cid: string, index: number) => void;
+  onAddNote: (cid: string, text: string) => void;
+  onOpenArt: (cid: string) => void;
   onOpenRules: (keyword: string) => void;
-  onSetSub: (sub: "status" | "action" | "effect" | "data" | null) => void;
+  onSetSub: (sub: "status" | "action" | "effect" | "note" | "data" | null) => void;
   onClose: () => void;
 }) {
   const c = combatants.find((x) => x.cid === menu.cid);
@@ -1785,11 +1976,12 @@ function PortalMenu({
   const [odType, setOdType] = useState("fire");
   const [odVal, setOdVal] = useState(5);
   const [odSaveOn, setOdSaveOn] = useState<"end" | "start">("end");
+  const [noteText, setNoteText] = useState("");
   if (!c) return null;
   // 批 6f：该棋子是否作为「依赖外部主人」的守护者（其任一威能效果引用「主人」）→ 显示设定主人/清除主人入口
   const needsMaster = (c.attacks ?? []).some((a) => `${a.effectText ?? ""}${a.hit ?? ""}${a.trigger ?? ""}`.includes("主人"));
   const W = 248;
-  const subH: Record<string, number> = { status: 330, action: 320, effect: 420, data: 210 };
+  const subH: Record<string, number> = { status: 330, action: 320, effect: 420, note: 260, data: 210 };
   const H = menu.sub ? subH[menu.sub] ?? 160 : 260;
   const x = Math.max(0, Math.min(menu.x, window.innerWidth - W - 8));
   const y = Math.max(0, Math.min(menu.y, window.innerHeight - H - 8));
@@ -1804,10 +1996,14 @@ function PortalMenu({
   return (
     <>
       <div className="es-token-menu-overlay" onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
-      <div className="es-token-menu" style={{ left: x, top: y }}>
+      <div className="es-token-menu" style={{ left: x, top: y }} ref={el=>{
+        if(el)el.style.top=Math.max(4,Math.min(y,window.innerHeight-el.offsetHeight-8))+"px";
+      }}>
         <div className="es-token-menu-head">{c.name}</div>
         {menu.sub === null && (
           <>
+            <QuickHealth key={c.cid} actor={c} close={onClose}/>
+            <SizePicker c={c} close={onClose}/>
             <button className="es-token-menu-item" onClick={() => onSetSub("status")}>
               状态
             </button>
@@ -1819,12 +2015,22 @@ function PortalMenu({
             </button>
             <button
               className="es-token-menu-item"
+              title="输入自由文本，作为一条效果显示在悬浮卡、右栏与数据栏"
+              onClick={() => onSetSub("note")}
+            >
+              插入备注…
+            </button>
+            <button
+              className="es-token-menu-item"
               onClick={() => {
                 onClose();
                 onSelectCombatant(menu.cid);
               }}
             >
               数据
+            </button>
+            <button className="es-token-menu-item" onClick={() => onOpenArt(menu.cid)}>
+              贴图
             </button>
             {/* 批 4-4a-4：坐骑战斗评估——大型+生物可为坐骑，但骑手共享空间/动作等规则未自动化，标注 DM 裁决 */}
             {(c.size ?? 1) >= 2 && (
@@ -2032,6 +2238,45 @@ function PortalMenu({
             )}
           </div>
         )}
+        {menu.sub === "note" && (
+          <div className="es-token-status">
+            <div className="es-token-status-head">
+              插入备注
+              <button className="es-token-status-back" onClick={() => onSetSub(null)}>←</button>
+            </div>
+            <div className="es-token-noteadd">
+              <textarea
+                autoFocus
+                rows={4}
+                value={noteText}
+                placeholder="输入备注文本，会像效果一样显示在悬浮卡、右栏和数据栏…"
+                onChange={(e) => setNoteText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) {
+                    e.preventDefault();
+                    const text = noteText.trim();
+                    if (!text) return;
+                    onAddNote(menu.cid, text);
+                    onClose();
+                  }
+                }}
+              />
+              <button
+                className="es-token-menu-item"
+                disabled={!noteText.trim()}
+                onClick={() => {
+                  const text = noteText.trim();
+                  if (!text) return;
+                  onAddNote(menu.cid, text);
+                  onClose();
+                }}
+              >
+                添加备注
+              </button>
+              <div className="es-token-menu-note">备注会加入棋子的效果列表，可在「效果」里删除。</div>
+            </div>
+          </div>
+        )}
         {menu.sub === "data" && (
           <div className="es-token-status">
             <div className="es-token-status-head">
@@ -2039,6 +2284,7 @@ function PortalMenu({
               <button className="es-token-status-back" onClick={() => onSetSub(null)}>←</button>
             </div>
             <div className="es-token-data">
+              <div className="es-token-data-row"><span>先攻</span><b>{c.initResult ?? (c.init >= 0 ? `+${c.init}` : c.init)}</b></div>
               <div className="es-token-data-row"><span>AC</span><b>{c.ac}</b><span>强韧</span><b>{c.fort}</b><span>反射</span><b>{c.ref}</b><span>意志</span><b>{c.will}</b></div>
               <div className="es-token-data-row"><span>HP</span><b>{c.hp}/{c.maxHp}</b><span>临时</span><b>{c.tempHp ?? 0}</b></div>
               <div className="es-token-data-row"><span>速度</span><b>{c.speed}</b><span>占地</span><b>{c.size ?? 1}</b></div>

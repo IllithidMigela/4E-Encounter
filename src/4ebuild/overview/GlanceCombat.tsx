@@ -62,10 +62,21 @@ export function GlanceAbilities({ d, act }: { d: GlanceData; act: RollAct }) {
   );
 }
 
-/** 防御：AC / 强韧 / 反射 / 意志，每项各自带一个临时加值（掩蔽只加 AC 与反射，回气才是全加）。 */
-export function GlanceDefenses({ char, setChar, d }: Omit<Props, "act">) {
-  const temps = char.glance.defTemp;
-  const anyTemp = d.defenses.some((def) => temps[def.key] !== 0);
+/** 防御：AC / 强韧 / 反射 / 意志，每项各自带一个临时加值（掩蔽只加 AC 与反射，回气才是全加）。
+ *  战斗中由遭遇模拟器注入 defTempOverride（来自效果的防御修正）：该防御显示战斗值且只读，
+ *  未注入的项仍使用角色卡上的手动临时加值。 */
+export function GlanceDefenses({
+  char,
+  setChar,
+  d,
+  defTempOverride,
+}: Omit<Props, "act"> & { defTempOverride?: Partial<Record<DefenseKey, number>> }) {
+  // 只把非零的战斗修正视为「接管」该项，避免把角色卡上的手动临时加值一并抹掉
+  const battleVal = (key: DefenseKey): number | undefined => {
+    const v = defTempOverride?.[key];
+    return v !== undefined && v !== 0 ? v : undefined;
+  };
+  const anyManual = d.defenses.some((def) => battleVal(def.key) === undefined && (char.glance.defTemp[def.key] ?? 0) !== 0);
   const bump = (key: DefenseKey, delta: number) =>
     setChar((p) => ({
       ...p,
@@ -84,7 +95,7 @@ export function GlanceDefenses({ char, setChar, d }: Omit<Props, "act">) {
           type="button"
           className="gl-mini-btn"
           title="清空四项临时加值"
-          disabled={!anyTemp}
+          disabled={!anyManual}
           onClick={() => setChar((p) => ({ ...p, glance: { ...p.glance, defTemp: { ac: 0, fort: 0, ref: 0, will: 0 } } }))}
         >
           ↺
@@ -93,19 +104,23 @@ export function GlanceDefenses({ char, setChar, d }: Omit<Props, "act">) {
     >
       <div className="gl-def-grid">
         {d.defenses.map((def) => {
-          const t = temps[def.key] ?? 0;
+          const battle = battleVal(def.key);
+          const t = battle ?? (char.glance.defTemp[def.key] ?? 0);
           return (
             <div
               key={def.key}
               className={"gl-def-cell" + (t !== 0 ? " tempd" : "")}
-              title={def.parts.map((p) => p.label + " " + fmtMod(p.value)).join("  ") + (t !== 0 ? "  临时 " + fmtMod(t) : "")}
+              title={
+                def.parts.map((p) => p.label + " " + fmtMod(p.value)).join("  ") +
+                (t !== 0 ? "  " + (battle !== undefined ? "战斗修正" : "临时") + " " + fmtMod(t) : "")
+              }
             >
               <span className="gl-def-name">{def.label}</span>
               <span className="gl-def-val">{def.value + t}</span>
               <span className="gl-def-temp">
-                <button type="button" className="gl-step" aria-label={def.label + " 临时加值 −1"} onClick={() => bump(def.key, -1)}>−</button>
-                <span className={"gl-def-temp-val" + (t !== 0 ? " on" : "")}>{fmtMod(t)}</span>
-                <button type="button" className="gl-step" aria-label={def.label + " 临时加值 +1"} onClick={() => bump(def.key, 1)}>＋</button>
+                <button type="button" className="gl-step" aria-label={def.label + " 临时加值 −1"} disabled={battle !== undefined} onClick={() => bump(def.key, -1)}>−</button>
+                <span className={"gl-def-temp-val" + (t !== 0 ? " on" : "")} title={battle !== undefined ? "战斗中由效果调整，不能手动修改" : undefined}>{fmtMod(t)}</span>
+                <button type="button" className="gl-step" aria-label={def.label + " 临时加值 +1"} disabled={battle !== undefined} onClick={() => bump(def.key, 1)}>＋</button>
               </span>
             </div>
           );

@@ -1,0 +1,197 @@
+// 面板独立窗口：与主窗口加载同一份 dist，只渲染被拖出的那一块面板。
+//
+// 数据全部来自主窗口推送的快照（PanelSnapshot），组件只负责显示；
+// 用户的每个操作都通过命令（PanelCommand）回传主窗口，由主窗口原有的处理函数执行。
+// 因此这里没有战斗逻辑、没有存档写入，关掉窗口就等于把面板收回主窗口。
+import { useCallback, useEffect, useMemo, useState } from "react";
+import type { Combatant } from "../types";
+import type { PanelKey } from "../uiPrefs";
+import InitiativeBar from "./InitiativeBar";
+import SetupPanel from "./SetupPanel";
+import TurnPanel from "./TurnPanel";
+import TokenSidePanel from "./TokenSidePanel";
+import RosterPanel from "./RosterPanel";
+import { getPanelBridge, type PanelCommand, type PanelKind, type PanelSnapshot } from "./panelBridge";
+
+interface Props {
+  kind: PanelKind;
+}
+
+/** 怪物 / 角色详情面板：动作全部按「本面板展示的棋子」定位，不受主窗口当前选中影响 */
+export default function PanelWindow({ kind }: Props) {
+  const [snap, setSnap] = useState<PanelSnapshot | null>(null);
+
+  useEffect(() => {
+    const bridge = getPanelBridge();
+    if (!bridge) return;
+    const off = bridge.onSnapshot(setSnap);
+    // 窗口刚开/刚刷新时，主窗口那一份快照可能已经推过了，这里主动要一次
+    bridge.requestSnapshot();
+    return off;
+  }, []);
+
+  const send = useCallback((command: PanelCommand) => {
+    getPanelBridge()?.sendCommand(command);
+  }, []);
+
+  const onFieldCount = useMemo(() => new Map(Object.entries(snap?.onFieldCount ?? {})), [snap?.onFieldCount]);
+
+  if (!snap || snap.stage !== "run") {
+    return (
+      <div className="es-panelwin es-panelwin--wait">
+        <span className="material-symbols-outlined">hourglass_top</span>
+        <p>等待主窗口的遭遇数据…</p>
+        <button className="md-btn" onClick={() => getPanelBridge()?.dockSelf()}>
+          收回主窗口
+        </button>
+      </div>
+    );
+  }
+
+  /** 详情面板（怪物 / 角色）：所有动作都发 cid，主窗口按 cid 落在同一只棋子上 */
+  const detailPane = (c: Combatant | null, emptyText: string) => (
+    <TokenSidePanel
+      c={c}
+      sceneTool={c ? null : snap.sceneTool}
+      emptyText={emptyText}
+      onPatch={(patch) => c && send({ type: "patchCid", cid: c.cid, patch })}
+      onPatchCid={(cid, patch) => send({ type: "patchCid", cid, patch })}
+      onApplyDamage={(n) => c && send({ type: "damageTo", cid: c.cid, n })}
+      onApplyHeal={(n) => c && send({ type: "healTo", cid: c.cid, n })}
+      onUseSurge={() => c && send({ type: "useSurge", cid: c.cid })}
+      onRemove={() => c && send({ type: "remove", cid: c.cid })}
+      onSetAttacks={(attacks) => c && send({ type: "setAttacks", cid: c.cid, attacks })}
+      onSelectAttack={(cid, attack) => send({ type: "selectAttack", cid, attack })}
+      onOpenCharacter={(cc) => send({ type: "openCharacter", c: cc })}
+      onOpenRules={(keyword) => send({ type: "openRules", keyword })}
+    />
+  );
+
+  const detailTabs = (keys: ("monsterDetail" | "characterDetail")[]) =>
+    keys.map((k) => ({
+      key: k as PanelKey,
+      label: k === "monsterDetail" ? "怪物详情" : "角色详情",
+      pane:
+        k === "monsterDetail"
+          ? detailPane(snap.monsterToken, "点击地图上的怪物查看详情与操作")
+          : detailPane(snap.characterToken, "点击地图上的角色查看详情与操作"),
+    }));
+
+  /** 布置面板：左栏 / 棋子栏两个窗口共用，只是标签集合与当前标签不同 */
+  const setupPanel = (surface: "left" | "right") => {
+    const isLeft = surface === "left";
+    return (
+      <SetupPanel
+        tabs={isLeft ? snap.leftSetupTabs : snap.rightSetupTabs}
+        extraTabs={detailTabs(isLeft ? snap.detailKeysBySide.left : snap.detailKeysBySide.right)}
+        activeTab={isLeft ? snap.leftSetupTab : snap.sideTab}
+        onActiveTab={(key) => send({ type: "selectTab", surface, key })}
+        sceneTool={snap.sceneTool}
+        onSetSceneTool={(tool) => send({ type: "setSceneTool", tool })}
+        mapCols={snap.mapCols}
+        mapRows={snap.mapRows}
+        onSetMapSize={(cols, rows) => send({ type: "setMapSize", cols, rows })}
+        mapColor={snap.mapColor}
+        onSetMapColor={(color) => send({ type: "setMapColor", color })}
+        colorHistory={snap.colorHistory}
+        terrainOpacity={snap.terrainOpacity}
+        onSetTerrainOpacity={(v) => send({ type: "setTerrainOpacity", v })}
+        monsters={snap.monsters}
+        teams={snap.teams}
+        onAdd={(stats, team) => send({ type: "addCombatant", stats, team })}
+        onFieldCount={onFieldCount}
+        parties={snap.parties}
+        charPool={snap.charPool}
+        // 车卡文件不能跨进程传 File：这里先读出文本，主窗口再还原成文件交给原导入流程
+        onImportD4e={(files) => {
+          void Promise.all(files.map(async (f) => ({ name: f.name, text: await f.text() }))).then((payload) =>
+            send({ type: "importD4e", files: payload }),
+          );
+        }}
+        onCreateParty={() => send({ type: "createParty" })}
+        onRenameParty={(id, name) => send({ type: "renameParty", id, name })}
+        onDeleteParty={(id) => send({ type: "deleteParty", id })}
+        onAddPartyMember={(partyId, member) => send({ type: "addPartyMember", partyId, member })}
+        onRemovePartyMember={(partyId, memberId) => send({ type: "removePartyMember", partyId, memberId })}
+        onMemberColor={(partyId, memberId, color) => send({ type: "memberColor", partyId, memberId, color })}
+        onPlacePartyMember={(partyId, stats, color) => send({ type: "placePartyMember", partyId, stats, color })}
+        notify={(text, tone) => send({ type: "notify", text, tone })}
+      />
+    );
+  };
+
+  if (kind === "initiative") {
+    return (
+      <div className="es-panelwin es-panelwin--initiative">
+        <div className="es-panelwin-body">
+          <InitiativeBar
+            turnOrder={snap.turnOrder}
+            turnIndex={snap.turnIndex}
+            round={snap.round}
+            combatants={snap.combatants}
+            canRoll={snap.combatants.filter((c) => c.pos).length >= 2}
+            onRollInitiative={() => send({ type: "rollInitiative" })}
+            onManualInitiative={() => send({ type: "manualInitiative" })}
+            onSurprise={() => send({ type: "surprise" })}
+            onSelectCombatant={(cid) => send({ type: "select", cid })}
+            onEndTurn={() => send({ type: "endTurn" })}
+            autoActionBudget={snap.autoActionBudget}
+            onDeathSave={() => send({ type: "deathSave" })}
+            onSpendActionPoint={() => send({ type: "spendActionPoint" })}
+          />
+        </div>
+        <div className="es-float-hint">{snap.hint}</div>
+      </div>
+    );
+  }
+
+  if (kind === "left" || kind === "turn") {
+    return (
+      <div className="es-panelwin es-panelwin--left">
+        <div className="es-left-body">
+          {kind === "turn" ? (
+            <TurnPanel
+              round={snap.round}
+              turnOrder={snap.turnOrder}
+              turnIndex={snap.turnIndex}
+              combatants={snap.combatants}
+              log={snap.log}
+              onUndoUnit={(unitId) => send({ type: "undoUnit", unitId })}
+              onUndoTurn={(cid, round) => send({ type: "undoTurn", cid, round })}
+            />
+          ) : (
+            setupPanel("left")
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (kind === "right") {
+    return (
+      <div className="es-panelwin es-panelwin--right">
+        <div className="es-panelwin-body">{setupPanel("right")}</div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="es-panelwin es-panelwin--roster">
+      <RosterPanel
+        combatants={snap.combatants}
+        turnOrder={snap.turnOrder}
+        turnIndex={snap.turnIndex}
+        onSelect={(cid) => send({ type: "select", cid })}
+        onApplyDamageTo={(cid, n) => send({ type: "damageTo", cid, n })}
+        onApplyHealTo={(cid, n) => send({ type: "healTo", cid, n })}
+        onToggleCondition={(cid, k) => send({ type: "toggleCondition", cid, k })}
+        onPatchCid={(cid, patch) => send({ type: "patchCid", cid, patch })}
+        onSetInitiative={(cid, total) => send({ type: "setInitiative", cid, total })}
+        expanded
+        hideExpand
+        onToggleExpanded={() => undefined}
+        onRemove={(cid) => send({ type: "remove", cid })}
+      />
+    </div>
+  );
+}

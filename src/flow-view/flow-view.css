@@ -1,0 +1,631 @@
+/* 遭遇流视图（P4）：嵌入现有战斗页中间栏，复用 MD3 语义色，不改动现有布局 */
+
+.ffv-shell {
+  flex: none;
+  background: #fff;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.ffv-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 5px 12px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  font: inherit;
+  color: var(--md-sys-color-on-surface);
+  text-align: left;
+}
+.ffv-bar:hover {
+  background: var(--md-sys-color-surface-container);
+}
+.ffv-bar-title {
+  font-weight: 600;
+  font-size: 13px;
+}
+.ffv-bar-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.ffv-bar-pending {
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+.ffv-bar-spacer {
+  flex: 1;
+}
+.ffv-bar-sub {
+  font-size: 12px;
+  color: var(--md-sys-color-outline);
+}
+
+.ffv-body {
+  display: flex;
+  min-height: 0;
+  max-height: 46vh;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface);
+}
+
+/* ---- 左侧待决栏 ---- */
+.ffv-rail {
+  flex: none;
+  width: 216px;
+  padding: 10px;
+  overflow: auto;
+  background: #fff;
+  border-right: 1px solid var(--md-sys-color-outline-variant);
+}
+.ffv-rail-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+  margin-bottom: 8px;
+}
+.ffv-rail-count {
+  margin-left: auto;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+  font-size: 11px;
+}
+.ffv-rail-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ffv-pending {
+  display: flex;
+  gap: 8px;
+  padding: 8px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-shape-s);
+  background: #fff;
+}
+.ffv-pending.now {
+  border-color: var(--md-sys-color-error);
+  background: var(--md-sys-color-error-container);
+}
+.ffv-pending.queued {
+  opacity: 0.55;
+}
+.ffv-pending-index {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ffv-pending-label {
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.ffv-pending-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.ffv-rail-note {
+  margin-top: 10px;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--md-sys-color-outline);
+}
+
+/* ---- 主区域 ---- */
+.ffv-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: auto;
+}
+.ffv-section-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.ffv-section-sub {
+  margin-left: 8px;
+  font-size: 11px;
+  color: var(--md-sys-color-outline);
+}
+
+/* ---- 地图行 ---- */
+.ffv-maprow {
+  flex: none;
+  padding: 8px 12px;
+  border-bottom: 1px dashed var(--md-sys-color-outline-variant);
+}
+.ffv-maprow-head {
+  margin-bottom: 6px;
+}
+.ffv-maprow-scroll {
+  overflow: auto;
+  max-height: 190px;
+}
+.ffv-mapgrid {
+  display: grid;
+  gap: 1px;
+  width: max-content;
+  padding: 1px;
+  background: var(--md-sys-color-outline-variant);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+.ffv-cellmap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #fff;
+}
+.ffv-t-wall {
+  background: #6b7280;
+}
+.ffv-t-chasm {
+  background: #374151;
+}
+.ffv-t-water {
+  background: #9ec9f0;
+}
+.ffv-t-trap {
+  background: #f2c14e;
+}
+.ffv-t-zone {
+  background: #14b8a6;
+}
+.ffv-t-aura {
+  background: #c7a9e8;
+}
+.ffv-t-difficult {
+  background: #e6d9a8;
+}
+.ffv-t-fog {
+  background: #cbd5e1;
+}
+.ffv-token {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  color: #fff;
+  font-size: 9px;
+  font-weight: 700;
+  line-height: 1;
+}
+.ffv-token.pc {
+  background: var(--pc);
+}
+.ffv-token.monster {
+  background: var(--monster);
+}
+.ffv-token.cur {
+  box-shadow: 0 0 0 1px #fff, 0 0 0 3px var(--es-color-aim);
+}
+.ffv-token.dead {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
+/* ---- 流程行 / 棋子行 ---- */
+.ffv-flow {
+  flex: none;
+  padding: 8px 0 0;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+.ffv-flow-head {
+  padding: 0 12px 6px;
+}
+.ffv-scroll {
+  overflow: auto;
+  max-width: 100%;
+}
+.ffv-vinner {
+  display: flex;
+  flex-direction: column;
+  min-width: 100%;
+}
+.ffv-vhead {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  display: flex;
+  min-height: 30px;
+  background: var(--md-sys-color-surface-container);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+.ffv-vcorner {
+  position: sticky;
+  left: 0;
+  z-index: 4;
+  flex: none;
+  width: 300px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-outline);
+  background: var(--md-sys-color-surface-container);
+  border-right: 1px solid var(--md-sys-color-outline-variant);
+}
+.ffv-vactor {
+  flex: none;
+  width: 168px;
+  display: flex;
+  align-items: center;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+  border-right: 1px solid #eef0f4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ffv-vround {
+  position: sticky;
+  left: 0;
+  display: flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 10px;
+  background: var(--md-sys-color-surface-container);
+  border-top: 2px solid var(--md-sys-color-primary);
+  border-bottom: 1px solid #eef0f4;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--md-sys-color-primary);
+  letter-spacing: 0.5px;
+}
+.ffv-vrow {
+  display: flex;
+  align-items: stretch;
+  min-height: 34px;
+  border-bottom: 1px solid #eef0f4;
+}
+.ffv-vrow:last-child {
+  border-bottom: none;
+}
+.ffv-vflowcell {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  flex: none;
+  width: 300px;
+  display: flex;
+  align-items: center;
+  padding: 3px 4px;
+  background: #fff;
+  border-right: 1px solid var(--md-sys-color-outline-variant);
+}
+.ffv-vcell {
+  flex: none;
+  width: 168px;
+  padding: 3px 4px;
+  display: flex;
+  align-items: center;
+}
+.ffv-slot-empty {
+  color: #d5d8de;
+  font-size: 12px;
+  margin: 0 auto;
+}
+.ffv-node {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 3px 6px;
+  border: 1px solid #d4d9e0;
+  border-radius: var(--md-shape-s);
+  background: #fff;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+  color: var(--md-sys-color-on-surface);
+}
+.ffv-node:hover {
+  border-color: var(--md-sys-color-primary);
+}
+.ffv-node.flow {
+  background: #f7f9fd;
+}
+.ffv-node.target {
+  background: #fbf7ee;
+  border-style: dashed;
+}
+.ffv-node.trigger {
+  border-color: #d9903f;
+  background: #fff8ef;
+}
+.ffv-node.selected {
+  border-color: var(--md-sys-color-primary);
+  box-shadow: 0 0 0 2px var(--md-sys-color-primary-container);
+}
+.ffv-node-kind {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  background: #e8edf7;
+  color: #41548c;
+}
+.ffv-node-kind.trigger,
+.ffv-node-kind.reaction {
+  background: #ffe8cc;
+  color: #8a4d00;
+}
+.ffv-node-kind.turn-start,
+.ffv-node-kind.turn-end,
+.ffv-node-kind.system {
+  background: #e6e9ef;
+  color: #5b6472;
+}
+.ffv-node-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ffv-node-flag {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 6px;
+  background: #ffe3b8;
+  color: #a15c00;
+  font-size: 10px;
+}
+.ffv-empty {
+  padding: 22px 16px;
+  color: var(--md-sys-color-outline);
+  font-size: 12px;
+}
+
+/* ---- 节点展开 ---- */
+.ffv-inspector {
+  flex: none;
+  padding: 10px 12px 12px;
+  background: #fff;
+}
+.ffv-inspector-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.ffv-inspector-title {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ffv-kind {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+  font-size: 11px;
+}
+.ffv-inspector-label {
+  font-size: 13px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ffv-close {
+  border: none;
+  background: transparent;
+  cursor: pointer;
+  color: var(--md-sys-color-on-surface-variant);
+  padding: 0;
+  line-height: 1;
+}
+.ffv-inspector-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  margin: 6px 0;
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.ffv-trigger {
+  color: #8a4d00;
+  font-weight: 600;
+}
+.ffv-inspector-detail {
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  border-radius: var(--md-shape-s);
+  background: var(--md-sys-color-surface-container);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ffv-steps {
+  list-style: none;
+  margin: 0 0 8px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.ffv-step {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: 12px;
+}
+.ffv-step-no {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 10px;
+}
+.ffv-step.manual .ffv-step-label {
+  color: #8a4d00;
+}
+.ffv-step-tag {
+  padding: 0 6px;
+  border-radius: 6px;
+  background: #ffe3b8;
+  color: #8a4d00;
+  font-size: 10px;
+}
+.ffv-step-detail {
+  color: var(--md-sys-color-outline);
+  font-size: 11px;
+}
+.ffv-inspector-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.ffv-rewind {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 10px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-shape-s);
+  background: #fff;
+  cursor: pointer;
+  font: inherit;
+  font-size: 12px;
+  color: var(--md-sys-color-on-surface);
+}
+.ffv-rewind:hover:not(:disabled) {
+  border-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-primary);
+}
+.ffv-rewind:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* ---- 整页视图（左侧导航最底部进入，层级同遭遇/怪物/角色卡） ---- */
+.ffv-page {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--md-sys-color-surface);
+}
+.ffv-page-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 20px;
+  background: #fff;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+}
+.ffv-page-titlewrap {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  min-width: 0;
+}
+.ffv-page-title {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 700;
+}
+.ffv-page-sub {
+  font-size: 12px;
+  color: var(--md-sys-color-on-surface-variant);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ffv-page-actions {
+  margin-left: auto;
+  display: flex;
+  gap: 8px;
+}
+.ffv-page-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.ffv-page-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.ffv-page-main .ffv-maprow-scroll {
+  max-height: 320px;
+}
+.ffv-page-main .ffv-flow {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-bottom: none;
+}
+.ffv-page-main .ffv-flow .ffv-scroll {
+  flex: 1;
+  min-height: 0;
+}
+.ffv-page-side {
+  flex: none;
+  width: 320px;
+  overflow: auto;
+  background: #fff;
+  border-left: 1px solid var(--md-sys-color-outline-variant);
+}
+.ffv-page-hint {
+  padding: 18px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--md-sys-color-outline);
+}
+.ffv-page-hint-title {
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface-variant);
+}
+.ffv-page-hint p {
+  margin: 0 0 6px;
+}

@@ -3,7 +3,7 @@
 // 因此在这里点掉的威能，在人物页对应槽位上同样是划斜线的「已使用」状态。
 import type { Dispatch, SetStateAction } from "react";
 import type { Entry } from "../data/types";
-import { EQUIPMENT_SLOTS, type Character, type PowerSlots } from "../sheet/character";
+import { EQUIPMENT_SLOTS, equipUsedKey, type Character, type PowerSlots } from "../sheet/character";
 import { magicItemDailyUses } from "../sheet/powerpoints";
 import { itemLevels, enhancementBonusForLevel } from "../lib/levelprices";
 import { POWER_COLORS, ITEM_COLOR, FEAT_COLOR } from "../lib/colors";
@@ -31,8 +31,8 @@ const SLOT_CATS: { key: keyof PowerSlots; label: string; color: string; track: b
 ];
 
 export const powerUsedKey = (cat: keyof PowerSlots, index: number) => cat + "-" + index;
-export const equipUsedKey = (kind: "fixed" | "other" | "consumable" | "wondrous", index: number) =>
-  (kind === "fixed" ? "e" : kind === "other" ? "o" : kind === "consumable" ? "c" : "w") + "-" + index;
+// 装备使用标记键与人物页共用一份映射（见 sheet/character.ts），这里再导出，保持原有引用路径可用
+export { equipUsedKey };
 
 // 根据当前增强加值，从物品的多等级列表（如 "2 7 12 17 22 27"，对应 ＋1/＋2/＋3…）中反推出对应的单个物品等级
 function levelForEnhance(itemLevel: string, enhance: number): number {
@@ -108,6 +108,8 @@ export function GlancePowers({ char, setChar, d, onUsePower }: Props) {
                   const p = d.powerMap.get(id);
                   const used = !!char.powerUsed?.[powerUsedKey(g.key, i)];
                   const name = p ? p.name : id;
+                  // 攻击范围：优先顶层 range（官方/私设威能均会铺平），旧条目回退 fields.range
+                  const range = p?.range ?? (p?.fields?.range as string | undefined);
                   // 遭遇模拟器注入：可攻击威能 → 在 chip 上额外挂一个 ⚔ 按钮（点击标记已用的语义保持不变）
                   const attackable = !!onUsePower && !!p && pcPowerHasAttack(p);
                   const atkDisabled = attackable && g.track && used;
@@ -123,7 +125,9 @@ export function GlancePowers({ char, setChar, d, onUsePower }: Props) {
                     >
                       <span className="gl-chip-dot" style={{ background: g.color }} />
                       <span className="gl-chip-name">{name}</span>
-                      {p?.actionType && <span className="gl-chip-sub">{p.actionType}</span>}
+                      {(p?.actionType || range) && (
+                        <span className="gl-chip-sub">{[p?.actionType, range].filter(Boolean).join(" · ")}</span>
+                      )}
                       {attackable && p && (
                         <button
                           type="button"
@@ -214,7 +218,9 @@ export function GlanceItems({ char, setChar, d }: Props) {
     .map((x) => ({ key: equipUsedKey("other", x.i), id: x.id, slot: "其他", enhance: 0, kind: "other" as const }));
   const consumable = char.consumableSlots.map((id, i) => ({ id, i })).filter((x): x is { id: string; i: number } => !!x.id)
     .map((x) => ({ key: equipUsedKey("consumable", x.i), id: x.id, slot: "消耗品", enhance: 0, kind: "consumable" as const }));
-  const rows = [...fixed, ...wondrous, ...other, ...consumable];
+  const companion = (char.companionSlots ?? []).map((id, i) => ({ id, i })).filter((x): x is { id: string; i: number } => !!x.id)
+    .map((x) => ({ key: equipUsedKey("companion", x.i), id: x.id, slot: "魔宠与坐骑", enhance: 0, kind: "companion" as const }));
+  const rows = [...fixed, ...wondrous, ...other, ...consumable, ...companion];
   const used = rows.filter((r) => char.equipmentUsed?.[r.key]).length;
 
   const dailyMax = magicItemDailyUses(char.level, char.milestones ?? 0);

@@ -112,30 +112,33 @@ export default function GlanceVitals({ char, setChar, d }: Props) {
         <span className="gl-hp-mark" />
       </div>
 
+      {/* 自定义伤害/治疗：顺序为「数值 → 受伤 → 治疗 → 快捷胶囊」。
+          单栏全宽时四组并排一行；双栏/窄屏放不下时，整块快捷胶囊移到治疗下面另起一行。
+          快捷胶囊与「受伤 / 治疗」同高（40dp），看起来属于同一组控件。 */}
       <div className="gl-hp-pad">
-        <div className="md3-seg hurt" role="group" aria-label="快捷扣血">
-          {QUICK.map((n) => (
-            <button key={n} type="button" className="md3-seg-btn" onClick={() => hurt(n)}>−{n}</button>
-          ))}
-        </div>
-        <div className="md3-seg heal" role="group" aria-label="快捷回血">
-          {QUICK.map((n) => (
-            <button key={n} type="button" className="md3-seg-btn" onClick={() => heal(n)}>＋{n}</button>
-          ))}
-        </div>
-        <div className="gl-hp-manual">
-          <OutlinedTextField
-            className="gl-num-field"
-            type="number"
-            min="0"
-            inputMode="numeric"
-            placeholder="数值"
-            aria-label="自定义生命值增减"
-            value={amount}
-            onInput={(e) => setAmount((e.target as HTMLInputElement).value ?? "")}
-          />
-          <FilledTonalButton className="gl-md-btn danger" disabled={custom <= 0} onClick={() => { hurt(custom); setAmount(""); }}>受伤</FilledTonalButton>
-          <FilledTonalButton className="gl-md-btn" disabled={custom <= 0} onClick={() => { heal(custom); setAmount(""); }}>治疗</FilledTonalButton>
+        <OutlinedTextField
+          className="gl-amount-field"
+          type="number"
+          min="0"
+          inputMode="numeric"
+          noSpinner
+          label="数值"
+          value={amount}
+          onInput={(e) => setAmount((e.target as HTMLInputElement).value ?? "")}
+        />
+        <FilledTonalButton className="gl-apply-btn danger" disabled={custom <= 0} onClick={() => { hurt(custom); setAmount(""); }}>受伤</FilledTonalButton>
+        <FilledTonalButton className="gl-apply-btn" disabled={custom <= 0} onClick={() => { heal(custom); setAmount(""); }}>治疗</FilledTonalButton>
+        <div className="gl-hp-quick">
+          <div className="md3-seg hurt" role="group" aria-label="快捷扣血">
+            {QUICK.map((n) => (
+              <button key={n} type="button" className="md3-seg-btn" onClick={() => hurt(n)}>−{n}</button>
+            ))}
+          </div>
+          <div className="md3-seg heal" role="group" aria-label="快捷回血">
+            {QUICK.map((n) => (
+              <button key={n} type="button" className="md3-seg-btn" onClick={() => heal(n)}>＋{n}</button>
+            ))}
+          </div>
         </div>
       </div>
 
@@ -159,37 +162,45 @@ export default function GlanceVitals({ char, setChar, d }: Props) {
         </div>
       </div>
 
-      <div className="gl-line surge-line">
-        <span className="gl-line-label" data-role="surge-label">回复力</span>
+      <div className="gl-line">
+        <span className="gl-line-label">回复力</span>
         <span className="gl-surge-num"><b>{surgesCur}</b> / {d.surges}</span>
-        <FilledButton className="gl-md-btn gl-btn-sm" disabled={surgesCur <= 0} onClick={() => spendSurge(false)} title={surgeTemp !== 0 ? "回复值 " + d.surgeValue + " ＋临时 " + fmtMod(surgeTemp) : "回复值 " + d.surgeValue}>
-          回复 ＋{healPerSurge}
-        </FilledButton>
         <GlancePips total={d.surges} filled={surgesCur} label="回复力" onPick={(n) => setChar((p) => ({ ...p, hpNow: { ...(p.hpNow ?? {}), surges: Math.max(0, Math.min(d.surges, n)) } }))} />
-        <span className="gl-line-label" data-role="surge-temp-label">临时回复值</span>
-        <div className="gl-stepper" title="每次花掉回复力时额外回复的生命值（治疗药水、督军激励等短时效果）；休整后清零">
-          <IconButton className="gl-icon-btn" aria-label="临时回复值 −1" onClick={() => setChar((p) => ({ ...p, glance: { ...p.glance, surgeTemp: Math.max(-50, p.glance.surgeTemp - 1) } }))}>
-            <span className="material-symbols-outlined">remove</span>
-          </IconButton>
-          <input
-            className="gl-plain-num"
-            type="number"
-            aria-label="临时回复值"
-            value={surgeTemp}
-            onChange={(e) => setChar((p) => ({ ...p, glance: { ...p.glance, surgeTemp: Math.max(-50, Math.min(50, Math.floor(Number(e.target.value) || 0))) } }))}
-          />
-          <IconButton className="gl-icon-btn" aria-label="临时回复值 +1" onClick={() => setChar((p) => ({ ...p, glance: { ...p.glance, surgeTemp: Math.min(50, p.glance.surgeTemp + 1) } }))}>
-            <span className="material-symbols-outlined">add</span>
-          </IconButton>
-        </div>
+        {/* 「使用回复力」和「临时回复值」整组另起一行：回复力数值 / 圆点一多，按钮会把
+            「临时回复值」的标签挤到上一行行尾、步进器掉到下一行，看着像在调别的数。
+            两个子块一起换行，第二行是「按钮 + 临时回复值（标签 与 步进器不可拆开）」。 */}
+        <span className="gl-surge-actions">
+          <FilledButton className="gl-md-btn" disabled={surgesCur <= 0} onClick={() => spendSurge(false)} title={surgeTemp !== 0 ? "回复值 " + d.surgeValue + " ＋临时 " + fmtMod(surgeTemp) : "回复值 " + d.surgeValue}>
+            使用回复力 ＋{healPerSurge}
+          </FilledButton>
+          {/* 临时回复值自成一组：标签必须跟步进器走，任何时候都不许拆到两行 */}
+          <span className="gl-line-group">
+            <span className="gl-line-label">临时回复值</span>
+            <div className="gl-stepper" title="每次花掉回复力时额外回复的生命值（治疗药水、督军激励等短时效果）；休整后清零">
+              <IconButton className="gl-icon-btn" aria-label="临时回复值 −1" onClick={() => setChar((p) => ({ ...p, glance: { ...p.glance, surgeTemp: Math.max(-50, p.glance.surgeTemp - 1) } }))}>
+                <span className="material-symbols-outlined">remove</span>
+              </IconButton>
+              <input
+                className="gl-plain-num"
+                type="number"
+                aria-label="临时回复值"
+                value={surgeTemp}
+                onChange={(e) => setChar((p) => ({ ...p, glance: { ...p.glance, surgeTemp: Math.max(-50, Math.min(50, Math.floor(Number(e.target.value) || 0))) } }))}
+              />
+              <IconButton className="gl-icon-btn" aria-label="临时回复值 +1" onClick={() => setChar((p) => ({ ...p, glance: { ...p.glance, surgeTemp: Math.min(50, p.glance.surgeTemp + 1) } }))}>
+                <span className="material-symbols-outlined">add</span>
+              </IconButton>
+            </div>
+          </span>
+        </span>
       </div>
 
       {dying && (
         <div className="gl-line death">
-          <span className="gl-line-label">死亡豁免失败</span>
-          <GlancePips total={3} filled={char.glance.deathFails} tone="death" label="死亡豁免失败" onPick={(n) => setChar((p) => ({ ...p, glance: { ...p.glance, deathFails: Math.min(3, n) } }))} />
+          <span className="gl-line-label">累积死亡豁免失败</span>
+          <GlancePips total={3} filled={char.glance.deathFails} tone="death" label="累积死亡豁免失败" onPick={(n) => setChar((p) => ({ ...p, glance: { ...p.glance, deathFails: Math.min(3, n) } }))} />
           <span className="gl-line-hint danger">
-            {char.glance.deathFails >= 3 ? "已失败三次：角色死亡" : "生命值降至 −" + d.bloodied + " 时直接死亡"}
+            {char.glance.deathFails >= 3 ? "您已阵亡" : "警告：若生命值降低至 −" + d.bloodied + "，您将阵亡"}
           </span>
         </div>
       )}

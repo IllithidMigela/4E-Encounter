@@ -1,6 +1,7 @@
 // 遭遇地图缩略图：只读缩小版地图（管理遭遇阶段的总览预览），点击进入进行阶段
 import type { CSSProperties, ReactNode } from "react";
 import type { Combatant, FogLevel } from "../types";
+import TokenArtImage from "./TokenArt";
 
 /** 缩略图基础格尺寸（px），整体在固定容器内等比缩放居中 */
 const CELL = 20;
@@ -83,7 +84,9 @@ export default function MapThumbnail({ cols, rows, combatants, obstacles, diffic
                 height: c.size * CELL,
                 ...(c.color ? ({ "--tok-color": c.color } as CSSProperties) : {}),
               }}
-            />
+            >
+              <TokenArtImage combatant={c} />
+            </div>
           ) : null,
         )}
       </div>

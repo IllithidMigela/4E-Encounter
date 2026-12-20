@@ -14,6 +14,9 @@ interface Props {
   onSetMapColor: (c: string) => void;
   /** 历史涂色（最近 16 个，最新在前） */
   colorHistory: string[];
+  /** 地形工具在地图上的显示不透明度（0~1） */
+  terrainOpacity: number;
+  onSetTerrainOpacity: (v: number) => void;
 }
 
 /** 棋盘尺寸钳制在 4–30（非法输入回退 20） */
@@ -23,9 +26,9 @@ function clampMap(n: number): number {
 }
 
 /** 地形工具（基础工具与涂色工具之外的 8 类地形） */
-const TERRAIN_KEYS: Exclude<TerrainTool, null>[] = ["wall", "difficult", "water", "chasm", "lightFog", "heavyFog", "dark", "dim"];
+const TERRAIN_KEYS: Exclude<TerrainTool, null>[] = ["wall", "edgeWall", "difficult", "water", "chasm", "lightFog", "heavyFog", "dark", "dim"];
 
-export default function ScenePane({ sceneTool, onSetSceneTool, mapCols, mapRows, onSetMapSize, mapColor, onSetMapColor, colorHistory }: Props) {
+export default function ScenePane({ sceneTool, onSetSceneTool, mapCols, mapRows, onSetMapSize, mapColor, onSetMapColor, colorHistory, terrainOpacity, onSetTerrainOpacity }: Props) {
   // 取色器草稿色：拖动滑块时 onChange 高频触发，只更新本地状态（避免每次触发全局重渲染 + localStorage 写入导致卡顿）；
   // 松开/关闭取色器（blur）时才一次性提交到全局并记入历史
   const [draftColor, setDraftColor] = useState(mapColor);
@@ -56,6 +59,21 @@ export default function ScenePane({ sceneTool, onSetSceneTool, mapCols, mapRows,
         <span>×</span>
         <input type="number" min={4} max={30} value={mapRows} onChange={(e) => onSetMapSize(mapCols, clampMap(Number(e.target.value)))} />
       </div>
+
+      {/* 地形工具显示不透明度：只影响地图上的地形覆盖层显示，不改动地形数据与规则 */}
+      <label className="es-scene-opacity" title="调整墙体、边框墙体、困难地形、水域、坠落地形、迷雾等地形在地图上的显示不透明度（不改变地形数据与规则）">
+        <span>地形不透明度</span>
+        <input
+          type="range"
+          aria-label="地形不透明度"
+          min={0}
+          max={1}
+          step={0.05}
+          value={terrainOpacity}
+          onChange={(e) => onSetTerrainOpacity(Number(e.target.value))}
+        />
+        <b>{Math.round(terrainOpacity * 100)}%</b>
+      </label>
 
       {/* 基础工具：选择（退出绘制）/ 擦除 */}
       <div className="es-scene-group">基础工具</div>

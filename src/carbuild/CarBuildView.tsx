@@ -1,28 +1,48 @@
 // 车卡视图：内嵌最新版车卡器（4E-NEXT 同步副本 src/4ebuild）的完整交互建卡/改卡界面。
-// - 多卡管理（新建/切换/重命名/删除/立即保存）+ .d4e.json 导入导出：复用 4ebuild/lib/storage（localStorage kcc.cards.v1）
+// - 多卡管理与角色卡界面共用 App 的角色池；新建/编辑/重命名/删除/导入均直接写回角色池
 // - 编辑/渲染模式、单/双栏布局切换（偏好存 kcc-layout，与独立车卡器一致）
-// - 「加入角色池」：当前卡交给 App 侧走 buildCharacterCombatant 管道（同名替换/异名追加）
-// - 「改卡」种子：从角色池带入 rawChar，同名卡更新为池内最新版并激活，否则新建卡
+// - 「改卡」种子：从角色池带入 rawChar，并激活对应卡
 //
 // 样式隔离：车卡器 UI 全部在 .es-4e 容器内（scripts/scope-sheet-css.mjs 生成的作用域 sheet.css）；
 // portal 弹窗（.picker-overlay/.crop-overlay 渲染到 document.body）的样式由 scope 脚本保持全局。
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import CharacterSheet from "../4ebuild/sheet/CharacterSheet";
 import { defaultCharacter, migrateCharacter, type Character } from "../4ebuild/sheet/character";
-import { loadCards, saveCards, loadActiveId, saveActiveId, uid, type SavedCard } from "../4ebuild/lib/storage";
+import { loadActiveId, saveActiveId, uid, type SavedCard } from "../4ebuild/lib/storage";
 import { TextButton } from "../4ebuild/components/md";
 import SheetDialog from "../4ebuild/components/SheetDialog";
+import type { CombatantStats } from "../types";
 import ThemeScope from "./ThemeScope";
+import { inflateRawForExport } from "../battle/portraitStore";
 import "../4ebuild/sheet.css";
 import "../4ebuild/sheet-extra.css";
 import "../4ebuild/sheet-glance.css";
 
 interface Props {
+  /** 唯一角色数据源；角色卡界面与这里的存档列表都读取它 */
+  charPool: CombatantStats[];
+  /** 新建或保存角色卡（按稳定 id 更新） */
+  onSaveCard: (id: string, char: Character) => void;
+  /** 删除角色卡（已放入遭遇的棋子不受影响） */
+  onDeleteCard: (name: string) => void;
   /** 改卡种子：角色池角色的原始数据（rawChar），消费后由 App 侧清空 */
   seed: Record<string, unknown> | null;
   onSeedConsumed: () => void;
-  /** 加入角色池（App 侧：buildCharacterCombatant → 同名替换/异名追加 + 日志） */
-  onAddToPool: (char: Character) => void;
+}
+
+function poolToCards(pool: CombatantStats[]): SavedCard[] {
+  return pool.map((stats) => {
+    const fallback = defaultCharacter();
+    const char = stats.rawChar
+      ? migrateCharacter(stats.rawChar as Partial<Character>)
+      : { ...fallback, name: stats.name, level: stats.level ?? fallback.level };
+    return {
+      id: stats.id ?? stats.name,
+      name: stats.name,
+      char,
+      updatedAt: stats.updatedAt ?? 0,
+    };
+  });
 }
 
 export default function CarBuildView(props: Props) {
@@ -30,96 +50,98 @@ export default function CarBuildView(props: Props) {
     localStorage.getItem("kcc-layout") !== "single" ? "double" : "single",
   );
   const [mode, setMode] = useState<"edit" | "render">("edit");
-  const [cards, setCards] = useState<SavedCard[]>(() => {
-    const loaded = loadCards().map((card) => ({ ...card, char: migrateCharacter(card.char) }));
-    if (loaded.length > 0) return loaded;
-    const first: SavedCard = { id: uid(), name: "角色 1", char: defaultCharacter(), updatedAt: Date.now() };
-    saveCards([first]);
-    return [first];
+  const cards = useMemo(() => poolToCards(props.charPool), [props.charPool]);
+  const [activeId, setActiveId] = useState<string>(() => {
+    const saved = loadActiveId();
+    return cards.find((card) => card.id === saved)?.id ?? cards[0]?.id ?? "";
   });
-  const [activeId, setActiveId] = useState<string>(() => loadActiveId() ?? "");
   const [char, setChar] = useState<Character>(() => {
-    // activeId 初始化可能为空（首次使用）→ 取第一张卡
-    const id = loadActiveId();
-    const loaded = loadCards();
-    const target = (id ? loaded.find((c) => c.id === id) : undefined) ?? loaded[0];
-    return target ? migrateCharacter(target.char) : defaultCharacter();
+    const saved = loadActiveId();
+    const target = cards.find((card) => card.id === saved) ?? cards[0];
+    return target?.char ?? defaultCharacter();
   });
   const [cardOpen, setCardOpen] = useState(false);
   const importRef = useRef<HTMLInputElement>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
 
-  // activeId 为空时对齐到第一张卡
-  useEffect(() => {
-    if (!activeId && cards.length > 0) {
-      setActiveId(cards[0].id);
-      saveActiveId(cards[0].id);
-    }
-  }, [activeId, cards]);
-
-  // 主题变量作用域化（ThemeProvider 变量搬移 + portal 弹窗镜像）由 ThemeScope 统一处理
-
-  // ---------- 改卡种子消费 ----------
-  useEffect(() => {
-    if (!props.seed) return;
-    const migrated = migrateCharacter(props.seed as Partial<Character>);
-    const name = migrated.name || "未命名";
-    const idx = cards.findIndex((c) => c.name === name);
-    const next =
-      idx >= 0
-        ? cards.map((c, i) => (i === idx ? { ...c, char: migrated, updatedAt: Date.now() } : c))
-        : [...cards, { id: uid(), name, char: migrated, updatedAt: Date.now() }];
-    const card = next[idx >= 0 ? idx : next.length - 1];
-    setCards(next);
-    saveCards(next);
-    setActiveId(card.id);
-    saveActiveId(card.id);
-    setChar(migrated);
-    setMode("edit");
-    props.onSeedConsumed();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.seed]);
-
-  // 自动保存：char 变更防抖写回当前卡（与独立车卡器一致）
-  useEffect(() => {
-    const t = setTimeout(() => {
-      setCards((p) => {
-        const next = p.map((c) => (c.id === activeId ? { ...c, char, updatedAt: Date.now() } : c));
-        saveCards(next);
-        return next;
-      });
-    }, 400);
-    return () => clearTimeout(t);
-  }, [char, activeId]);
-
-  // 卸载落盘：防抖计时器外丢失最后 400ms 内的改动（视图切换即组件卸载）
   const cardsRef = useRef(cards);
   cardsRef.current = cards;
   const charRef = useRef(char);
   charRef.current = char;
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
+
+  // 首次使用且角色池为空时，直接创建一张共享角色卡。
+  const autoCreatedRef = useRef(false);
+  useEffect(() => {
+    if (cards.length > 0 || autoCreatedRef.current) return;
+    autoCreatedRef.current = true;
+    newCard();
+    // 仅在空池首次挂载时创建
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cards.length]);
+
+  // 当前卡被移除后，切换到剩余的第一张卡。
+  useEffect(() => {
+    if (cards.length === 0 || cards.some((card) => card.id === activeId)) return;
+    const first = cards[0];
+    setActiveId(first.id);
+    saveActiveId(first.id);
+    setChar(first.char);
+  }, [cards, activeId]);
+
+  useEffect(() => {
+    if (activeId) saveActiveId(activeId);
+  }, [activeId]);
+
+  // ---------- 改卡种子消费 ----------
+  useEffect(() => {
+    if (!props.seed) return;
+    const migrated = migrateCharacter(props.seed as Partial<Character>);
+    const name = migrated.name || "未命名";
+    const existing = cards.find((card) => card.name === name);
+    const id = existing?.id ?? uid();
+    if (activeId && activeId !== id) props.onSaveCard(activeId, char);
+    if (!existing) props.onSaveCard(id, migrated);
+    setActiveId(id);
+    saveActiveId(id);
+    setChar(migrated);
+    setMode("edit");
+    props.onSeedConsumed();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [props.seed]);
+
+  // 自动保存：编辑后直接写回角色池，角色卡界面与车卡存档即时保持一致。
+  useEffect(() => {
+    if (!activeId || !cardsRef.current.some((card) => card.id === activeId)) return;
+    const timer = setTimeout(() => props.onSaveCard(activeId, char), 400);
+    return () => clearTimeout(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [char, activeId]);
+
+  // 卸载时冲刷最后 400ms 内的改动。
   useEffect(() => {
     return () => {
-      const next = cardsRef.current.map((c) =>
-        c.id === activeIdRef.current ? { ...c, char: charRef.current, updatedAt: Date.now() } : c,
-      );
-      saveCards(next);
+      if (activeIdRef.current && cardsRef.current.some((card) => card.id === activeIdRef.current)) {
+        props.onSaveCard(activeIdRef.current, charRef.current);
+      }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   function toggleLayout() {
-    setLayout((p) => {
-      const next = p === "single" ? "double" : "single";
+    setLayout((current) => {
+      const next = current === "single" ? "double" : "single";
       localStorage.setItem("kcc-layout", next);
       return next;
     });
   }
 
   function switchCard(id: string) {
-    const target = cards.find((c) => c.id === id);
+    const target = cards.find((card) => card.id === id);
     if (!target) return;
+    if (activeId && activeId !== id) props.onSaveCard(activeId, char);
     setChar(target.char);
     setActiveId(id);
     saveActiveId(id);
@@ -127,10 +149,14 @@ export default function CarBuildView(props: Props) {
   }
 
   function newCard() {
-    const card: SavedCard = { id: uid(), name: "角色 " + (cards.length + 1), char: defaultCharacter(), updatedAt: Date.now() };
-    const next = [...cards, card];
-    setCards(next);
-    saveCards(next);
+    const base = defaultCharacter();
+    const card: SavedCard = {
+      id: uid(),
+      name: "角色 " + (cardsRef.current.length + 1),
+      char: { ...base, name: "角色 " + (cardsRef.current.length + 1) },
+      updatedAt: Date.now(),
+    };
+    props.onSaveCard(card.id, card.char);
     setChar(card.char);
     setActiveId(card.id);
     saveActiveId(card.id);
@@ -139,93 +165,93 @@ export default function CarBuildView(props: Props) {
 
   function deleteCard(id: string) {
     if (cards.length <= 1) return;
-    const rest = cards.filter((c) => c.id !== id);
-    setCards(rest);
-    saveCards(rest);
+    const target = cards.find((card) => card.id === id);
+    if (!target) return;
+    const rest = cards.filter((card) => card.id !== id);
     if (activeId === id) {
       const next = rest[0];
       setChar(next.char);
       setActiveId(next.id);
       saveActiveId(next.id);
     }
+    props.onDeleteCard(target.name);
     if (renamingId === id) setRenamingId(null);
   }
 
   function saveCardNow(id: string) {
-    setCards((p) => {
-      const next = p.map((c) => (c.id === id ? { ...c, char: id === activeId ? char : c.char, updatedAt: Date.now() } : c));
-      saveCards(next);
-      return next;
-    });
+    const target = cards.find((card) => card.id === id);
+    if (!target) return;
+    props.onSaveCard(id, id === activeId ? char : target.char);
   }
 
   function confirmRename() {
     const name = renameText.trim();
-    if (renamingId && name) {
-      setCards((p) => {
-        const next = p.map((c) => (c.id === renamingId ? { ...c, name } : c));
-        saveCards(next);
-        return next;
-      });
+    const target = cards.find((card) => card.id === renamingId);
+    if (target && name) {
+      const renamed = { ...target.char, name };
+      props.onSaveCard(target.id, renamed);
+      if (target.id === activeId) setChar(renamed);
     }
     setRenamingId(null);
   }
 
-  // 导出存档：单文件 JSON（与独立车卡器格式互通）
-  function exportSave() {
+  // 导出存档：单文件 JSON（与独立车卡器格式互通）。
+  // 立绘字节平时在 IndexedDB，导出前回填 data URL，保证单文件仍自带立绘。
+  async function exportSave() {
+    const exportChar = (await inflateRawForExport(char as unknown as Record<string, unknown>)) as unknown as Character;
     const data = {
       app: "dnd4e-kcc",
       format: 1,
       exportedAt: new Date().toISOString(),
       pages: {
-        character: char,
-        reserve: { spellbook: char.spellbook ?? [], backpack: char.backpack ?? [] },
+        character: exportChar,
+        reserve: { spellbook: exportChar.spellbook ?? [], backpack: exportChar.backpack ?? [] },
         overview: {},
-        background: char.creation ?? {},
+        background: exportChar.creation ?? {},
       },
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = (char.name || "角色").replace(/[\\/:*?"<>|]/g, "_") + ".d4e.json";
+    a.download = (exportChar.name || "角色").replace(/[\\/:*?"<>|]/g, "_") + ".d4e.json";
     a.click();
     URL.revokeObjectURL(url);
   }
 
-  // 导入存档：解析并覆盖当前卡（校验格式）
+  // 导入存档：解析并覆盖当前共享角色卡（校验格式）
   function importSave(file: File) {
     const reader = new FileReader();
     reader.onload = () => {
       try {
         const data = JSON.parse(String(reader.result));
         const c = data && data.pages && data.pages.character ? migrateCharacter(data.pages.character) : null;
-        if (!c || data.app !== "dnd4e-kcc") throw new Error("bad");
+        // 兼容旧版 dnd4e-kcc 与 4E-NEXT（0.3+，app="4enext"）两种导出标识
+        if (!c || (data.app !== "dnd4e-kcc" && data.app !== "4enext")) throw new Error("bad");
+        const id = activeId || uid();
+        props.onSaveCard(id, c);
         setChar(c);
-        setCards((p) => {
-          const next = p.map((x) => (x.id === activeId ? { ...x, char: c, name: c.name || x.name, updatedAt: Date.now() } : x));
-          saveCards(next);
-          return next;
-        });
+        setActiveId(id);
+        saveActiveId(id);
       } catch {
-        window.alert("导入失败：文件格式不正确（请使用车卡器导出的 .d4e.json）。");
+        window.alert("导入失败：文件格式不正确（请使用车卡器导出的角色卡 JSON）。");
       }
     };
     reader.readAsText(file);
   }
 
-  const activeCard = cards.find((c) => c.id === activeId);
+  const activeCard = cards.find((card) => card.id === activeId);
 
   return (
     <div className="es-view carbuild">
       <header className="es-view-head">
         <h2>车卡器</h2>
-        <span className="es-carbuild-ver" title="内嵌车卡器版本（4E-NEXT 同步源）">v{__CARBUILD_VERSION__}B</span>
+        <span className="es-carbuild-ver" title="内嵌车卡器版本（4E-NEXT 同步源）">v{__CARBUILD_VERSION__}</span>
         <span className="es-view-sub">
           建卡 / 改卡（当前：{activeCard ? activeCard.name : "无卡"} · Lv{char.level}）
         </span>
         <div className="es-carbuild-tools">
-          <button className="md-btn" onClick={() => setCardOpen(true)} title="管理多张人物卡（新建/切换/重命名/删除）">
+          <button className="md-btn" onClick={() => setCardOpen(true)} title="管理多张人物卡（与角色池共用同一份数据）">
             <span className="material-symbols-outlined">folder</span> 存档
           </button>
           <button className="md-btn" onClick={() => setMode((m) => (m === "edit" ? "render" : "edit"))} title={mode === "edit" ? "切换到渲染模式（只读预览）" : "切换到编辑模式"}>
@@ -242,7 +268,7 @@ export default function CarBuildView(props: Props) {
           <button className="md-btn" onClick={exportSave} title="导出当前卡为 .d4e.json（与独立车卡器互通）">
             <span className="material-symbols-outlined">download</span> 导出
           </button>
-          <button className="md-btn primary" onClick={() => props.onAddToPool(char)} title="把当前卡加入遭遇模拟器角色池（同名角色自动更新）">
+          <button className="md-btn primary" onClick={() => saveCardNow(activeId)} title="保存当前卡；角色池与车卡存档会自动保持同步">
             <span className="material-symbols-outlined">group_add</span> 加入角色池
           </button>
         </div>
@@ -282,10 +308,10 @@ export default function CarBuildView(props: Props) {
               }
             >
               <div className="preset-list">
-                {cards.map((c) => (
-                  <div key={c.id} className={c.id === activeId ? "card-row active" : "card-row"}>
+                {cards.map((card) => (
+                  <div key={card.id} className={card.id === activeId ? "card-row active" : "card-row"}>
                     <div className="card-row-main">
-                      {renamingId === c.id ? (
+                      {renamingId === card.id ? (
                         <input
                           className="card-rename-input"
                           value={renameText}
@@ -301,16 +327,16 @@ export default function CarBuildView(props: Props) {
                           onBlur={() => setRenamingId(null)}
                         />
                       ) : (
-                        <button type="button" className="card-row-name" onClick={() => switchCard(c.id)} title="切换到这张卡">
-                          <span className="preset-name">{c.name}{c.id === activeId ? "（当前）" : ""}</span>
-                          <span className="preset-label">Lv{c.char.level} · {new Date(c.updatedAt).toLocaleString("zh-CN")}</span>
+                        <button type="button" className="card-row-name" onClick={() => switchCard(card.id)} title="切换到这张卡">
+                          <span className="preset-name">{card.name}{card.id === activeId ? "（当前）" : ""}</span>
+                          <span className="preset-label">Lv{card.char.level} · {new Date(card.updatedAt).toLocaleString("zh-CN")}</span>
                         </button>
                       )}
                     </div>
                     <div className="card-row-btns">
-                      <button type="button" className="crop-btn" onClick={() => saveCardNow(c.id)}>保存</button>
-                      <button type="button" className="crop-btn" onClick={() => { setRenamingId(c.id); setRenameText(c.name); }}>重命名</button>
-                      {cards.length > 1 && <button type="button" className="crop-btn crop-danger" onClick={() => deleteCard(c.id)}>删除</button>}
+                      <button type="button" className="crop-btn" onClick={() => saveCardNow(card.id)}>保存</button>
+                      <button type="button" className="crop-btn" onClick={() => { setRenamingId(card.id); setRenameText(card.name); }}>重命名</button>
+                      {cards.length > 1 && <button type="button" className="crop-btn crop-danger" onClick={() => deleteCard(card.id)}>删除</button>}
                     </div>
                   </div>
                 ))}

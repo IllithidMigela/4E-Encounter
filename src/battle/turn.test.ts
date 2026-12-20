@@ -1,9 +1,11 @@
+import {resolveCombatantHitDamagesWithFlow as resolveFlowHits} from "./resolve";
+import { dealDamage, heal, shortRest, longRest } from "../engine";
 // 阶段 0 重构的纯函数单测：锁定「改前/改后行为一致」，防后续抽取回归。
 // 夹具构造仅含触发所必需字段，避免维护一份巨型 Combatant 快照。
 import { describe, it, expect } from "vitest";
 import type { AttackOption, Combatant } from "../types";
 import { advanceActor, expiredConditionTargets, settleTurnStart, rollEndSaves, forcedStep } from "./turn";
-import { applyCombatantHitDamage, hitDamageLogText, attackRollLogText, objectHitLogText, objectImmuneLogText, resolveCombatantHitDamages, splitAttackSpecs, collectHitReactions, hasMountableEffect } from "./resolve";
+import { applyCombatantHitDamage, hitDamageLogText, attackRollLogText, objectHitLogText, objectImmuneLogText, resolveCombatantHitDamages, splitAttackSpecs, collectHitReactions, hasMountableEffect, rollDeathSave } from "./resolve";
 import { applyOaDamage, type OAProvoker, type OAResult } from "./triggers";
 
 function mk(cid: string, over: Partial<Combatant> = {}): Combatant {
@@ -128,6 +130,57 @@ describe("settleTurnStart", () => {
     expect(s.ongoingTotal).toBe(0);
     expect(s.ongoingParts).toHaveLength(0);
   });
+
+  it("生命值为 0 或更低时再生不生效（万律）", () => {
+    const c = mk("x", { hp: 0, regeneration: 5 });
+    const s = settleTurnStart(c);
+    expect(s.regenHealed).toBe(0);
+    expect(s.curState.hp).toBe(0);
+
+    const dying = mk("x", { hp: -3, regeneration: 5 });
+    const s2 = settleTurnStart(dying);
+    expect(s2.regenHealed).toBe(0);
+    expect(s2.curState.hp).toBe(-3);
+  });
+
+  it("先伤害后再生：伤害把生命压到 ≤0 时再生不再救回", () => {
+    // PC 才记录负血；怪物会被钳到 0
+    const c = mk("x", { kind: "pc", hp: 4, regeneration: 5, ongoingDamage: [{ type: "fire", value: 6, saveOn: "end" }] });
+    const s = settleTurnStart(c, undefined, "damage-first");
+    expect(s.ongoingOnly.hp).toBe(-2);
+    expect(s.regenHealed).toBe(0);
+    expect(s.curState.hp).toBe(-2);
+  });
+
+  it("先伤害后再生：伤害未致死时随后正常回血", () => {
+    const c = mk("x", { hp: 10, regeneration: 5, ongoingDamage: [{ type: "fire", value: 4, saveOn: "end" }] });
+    const s = settleTurnStart(c, undefined, "damage-first");
+    expect(s.regenHealed).toBe(5);
+    expect(s.curState.hp).toBe(11);
+  });
+});
+
+describe("rollDeathSave", () => {
+  it("天然 20 + 有回复力：花费回复力、脱离濒死仍保留失败", () => {
+    const c = mk("x", { kind: "pc", hp: -5, deathSaveFails: 2, surgesLeft: 1, surgeValue: 10 });
+    const r = rollDeathSave(c, () => 20);
+    expect(r.outcome).toBe("revive");
+    expect(r.surgeUsed).toBe(true);
+    expect(r.next.hp).toBe(10);
+    expect(r.next.surgesLeft).toBe(0);
+    expect(r.next.deathSaveFails).toBe(2);
+    expect(r.fails).toBe(2);
+  });
+
+  it("天然 20 + 无回复力：视为豁免成功，保留已累计的失败数", () => {
+    const c = mk("x", { kind: "pc", hp: -5, deathSaveFails: 2, surgesLeft: 0, surgeValue: 10 });
+    const r = rollDeathSave(c, () => 20);
+    expect(r.outcome).toBe("success");
+    expect(r.surgeUsed).toBe(false);
+    expect(r.fails).toBe(2);
+    expect(r.next.hp).toBe(-5);
+    expect(r.next.deathSaveFails).toBe(2);
+  });
 });
 
 describe("rollEndSaves", () => {
@@ -148,6 +201,27 @@ describe("rollEndSaves", () => {
     expect(r.rolls).toHaveLength(2);
     expect(r.next.ongoingDamage).toHaveLength(1);
     expect(r.next.ongoingDamage![0].type).toBe("fire");
+  });
+
+  it("回合结束只掷 saveOn=end 的持续伤害；saveOn=start 留给回合开始", () => {
+    const c = mk("x", {
+      ongoingDamage: [
+        { type: "fire", value: 4, saveOn: "end" },
+        { type: "poison", value: 3, saveOn: "start" },
+      ],
+    });
+    const r = rollEndSaves(c, () => 12);
+    expect(r.rolls).toHaveLength(1);
+    expect(r.rolls[0].label).toContain("火焰");
+    expect(r.next.ongoingDamage?.some((od) => od.saveOn === "start")).toBe(true);
+    expect(r.next.ongoingDamage?.some((od) => od.saveOn === "end")).toBe(false);
+  });
+
+  it("只有 saveOn=start 时回合结束视为无可豁免", () => {
+    const c = mk("x", { ongoingDamage: [{ type: "poison", value: 3, saveOn: "start" }] });
+    const r = rollEndSaves(c, () => 12);
+    expect(r.hasOngoing).toBe(false);
+    expect(r.next).toBe(c);
   });
 });
 
@@ -173,6 +247,22 @@ describe("forcedStep", () => {
   it("出界不可达", () => {
     const r = forcedStep(mk("m", { pos: { x: 19, y: 2 } }), { dx: 1, dy: 0 }, 1, 20, 20, new Set(), []);
     expect(r.reach).toBe(0);
+  });
+
+  it("首步跨越边框墙体（格边墙）不可达，沿墙方向不受影响", () => {
+    // 格边键与格键共用 obstacles：V3,2 是 (2,2) 与 (3,2) 之间的竖边
+    const r = forcedStep(mk("m", { pos: { x: 2, y: 2 } }), { dx: 1, dy: 0 }, 5, 20, 20, new Set(["V3,2"]), []);
+    expect(r.reach).toBe(0);
+    const along = forcedStep(mk("m", { pos: { x: 2, y: 2 } }), { dx: 0, dy: 1 }, 5, 20, 20, new Set(["V3,2"]), []);
+    expect(along.reach).toBe(5);
+  });
+
+  it("大型棋子推离时逐占格判断跨墙，中途被墙截断", () => {
+    // size=2 占据 (2,2)(3,2)(2,3)(3,3)；向右推离第一步就跨 V4,2/V4,3
+    const big = mk("b", { pos: { x: 2, y: 2 }, size: 2 });
+    expect(forcedStep(big, { dx: 1, dy: 0 }, 3, 20, 20, new Set(["V4,2", "V4,3"]), []).reach).toBe(0);
+    // 仅 V4,2 有墙：对角（右下）因只封一侧仍可穿过拐角
+    expect(forcedStep(big, { dx: 1, dy: 1 }, 3, 20, 20, new Set(["V4,2"]), []).reach).toBeGreaterThan(0);
   });
 });
 
@@ -302,6 +392,33 @@ describe("resolveCombatantHitDamages", () => {
   ].map((x) => mk(x.cid, { hp: x.hp, bloodied: x.bloodied }));
   const find = (cid: string) => combatants.find((c) => c.cid === cid);
 
+  it.each([[5,0,5],[0,5,10],[0,0,8]])("失手半伤先处理抗力 %i 易伤 %i 再减半", (res,vul,expected)=>{
+    const target=mk("victim",{hp:35,tempHp:2,resistances:{all:res},vulnerabilities:{all:vul}});
+    const row=mkTarget("victim",{half:true,halfAfterMods:true,damageTotal:16});
+    const direct=resolveCombatantHitDamages([row],()=>target,noShield)[0];
+    const flow=resolveFlowHits([row],()=>target,noShield,mk("source")).outcomes[0];
+    for(const out of [direct,flow]){
+      expect(out.result.actual).toBe(expected);
+      expect(out.c.hp).toBe(35-expected+2);
+      expect(out.c.tempHp).toBe(0);
+    }
+    const legacy=mkTarget("victim",{half:true,damageTotal:8});
+    expect(resolveFlowHits([legacy],()=>target,noShield,mk("source"),{noMod:true}).outcomes[0].result.actual).toBe(8);
+    expect(resolveFlowHits([row],()=>target,noShield,mk("source"),{noMod:true}).outcomes[0].result.actual).toBe(8);
+  });
+
+  it("多段一命中一半伤，抗力逐段适用，临时生命只吸收一次",()=>{
+    const target=mk("victim",{hp:35,tempHp:3,resistances:{all:5}});
+    const segments=[true,false].map((hit,i)=>({...mkTarget("victim"),n:i+1,hit,fullDamage:16,damage:hit?16:8,damageParts:[]}));
+    const row=mkTarget("victim",{hit:true,damageTotal:32,segments});
+    const direct=resolveCombatantHitDamages([row],()=>target,noShield)[0];
+    const flow=resolveFlowHits([row],()=>target,noShield,mk("source"));
+    expect(flow.trace).toHaveLength(2);
+    for(const outcome of [direct,flow.outcomes[0]]){
+      expect(outcome.result).toMatchObject({resisted:10,actual:16,absorbed:3});
+      expect(outcome.c.hp).toBe(22);
+    }
+  });
   it("只收命中且伤害>0 的目标", () => {
     const out = resolveCombatantHitDamages(
       [
@@ -357,17 +474,26 @@ describe("collectHitReactions", () => {
     cid, name, hit: true, crit: false, fumble: false, roll: 10, attackBonus: 5,
     modTotal: 0, total: 15, damageTotal: 10, defense: 14, defenseLabel: "AC",
   });
+  const mkOutcome = (t: import("../types").TargetResolution, c: Combatant, dealt: number, died: boolean) => ({
+    t,
+    c,
+    dealt,
+    absorbed: 0,
+    died,
+    result: { raw: dealt, immune: false, resisted: 0, vulnBonus: 0, weakenedHalf: false, insubHalf: false, actual: dealt, absorbed: 0 },
+    half: false,
+  });
   it("仅收集存活命中者的反应，跳过死亡目标", () => {
     const hurt = [
-      { t: mkT("a", "A"), c: mk("a", { hp: 30 }), dealt: 5, absorbed: 0, died: false },
-      { t: mkT("b", "B"), c: mk("b", { hp: -5 }), dealt: 20, absorbed: 0, died: true }, // 死亡
+      mkOutcome(mkT("a", "A"), mk("a", { hp: 30 }), 5, false),
+      mkOutcome(mkT("b", "B"), mk("b", { hp: -5 }), 20, true), // 死亡
     ];
     const reactions = collectHitReactions(hurt, (target) => [`r-${target.cid}`]);
     expect(reactions).toEqual(["r-a"]);
   });
   it("空/全伤亡安全", () => {
     expect(collectHitReactions([], () => ["x"])).toEqual([]);
-    const hurt = [{ t: mkT("b", "B"), c: mk("b", { hp: 0 }), dealt: 20, absorbed: 0, died: false }];
+    const hurt = [mkOutcome(mkT("b", "B"), mk("b", { hp: 0 }), 20, false)];
     expect(collectHitReactions(hurt, () => ["x"])).toEqual([]);
   });
 });
@@ -421,4 +547,37 @@ describe("applyOaDamage", () => {
     expect(out.died).toBe(true);
     expect(out.next.hp).toBeLessThanOrEqual(0);
   });
+});
+describe("万律书 · 濒死与死亡",()=>{
+  it.each([1,2,9,10,19])("原有一次失败，掷出 %i",value=>{
+    const c=mk("pc",{hp:0,deathSaveFails:1});
+    const r=rollDeathSave(c,()=>value);
+    expect(r.fails).toBe(value<=9?2:1);
+    expect(r.dead).toBe(false);
+    expect(c.deathSaveFails).toBe(1);
+  });
+  it("天然 1 仅累加一次，第三次失败才死亡",()=>{
+    const c=mk("pc",{hp:0,deathSaveFails:2});
+    expect(rollDeathSave(c,()=>1)).toMatchObject({dead:true,fails:3});
+    for(const n of [0,1.5,21,NaN])expect(()=>rollDeathSave(c,()=>n)).toThrow();
+  });
+});
+
+it("濒死与死亡：再次受伤不计失败，治疗后再次濒死延续累计，短休和长休重置",()=>{
+  const c=mk("pc",{kind:"pc",hp:-1,maxHp:40,bloodied:20,deathSaveFails:2});
+  dealDamage(c,2);
+  expect(c).toMatchObject({hp:-3,deathSaveFails:2});
+  heal(c,5);
+  expect(c).toMatchObject({hp:5,deathSaveFails:2});
+  expect(shortRest(c).deathSaveFails).toBe(0);
+  expect(longRest(c).deathSaveFails).toBe(0);
+  dealDamage(c,5);
+  expect(rollDeathSave(c,()=>9)).toMatchObject({dead:true,fails:3});
+});
+
+it("短休保留剩余回复力，长休补满；输入不变",()=>{
+  const c=mk("pc",{surges:8,surgesLeft:3,hp:5,deathSaveFails:2});
+  expect(shortRest(c)).toMatchObject({surgesLeft:3,hp:5,deathSaveFails:0});
+  expect(longRest(c)).toMatchObject({surgesLeft:8,hp:c.maxHp,deathSaveFails:0});
+  expect(c).toMatchObject({surgesLeft:3,hp:5,deathSaveFails:2});
 });

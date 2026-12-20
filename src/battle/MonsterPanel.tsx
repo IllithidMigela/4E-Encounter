@@ -4,12 +4,23 @@ import type { CombatantStats } from "../types";
 import type { MonsterTeam } from "../uiPrefs";
 import { fmtMod } from "../engine";
 
+/** 怪物身份键：优先条目 id（同名不同书是不同单位），无 id 时退回名称 */
+function monsterKey(m: { id?: string; name: string }): string {
+  return m.id ?? m.name;
+}
+
+/** 怪物所属书目（DDI 条目多书；现有条目 source） */
+function monsterBooks(m: CombatantStats): string[] {
+  if (Array.isArray(m.books) && m.books.length) return m.books;
+  return m.source ? [m.source] : [];
+}
+
 interface Props {
   monsters: CombatantStats[];
   teams: MonsterTeam[];
   /** team：所属怪物编队 id（批 8 队伍判定）；怪物库直放时不传 → 默认怪物队 "monster" */
   onAdd: (stats: CombatantStats, team?: string) => void;
-  /** 场上已放置棋子计数（键＝`阵营|名称`，怪物为 `monster|巴菲门特`），键不存在即未上场 */
+  /** 场上已放置棋子计数（怪物键＝`monster|怪物id`，同名不同书分别计数；队伍成员为 `队伍id|名称`），键不存在即未上场 */
   onFieldCount: Map<string, number>;
 }
 
@@ -26,6 +37,7 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
   const [origin, setOrigin] = useState("");
   const [species, setSpecies] = useState("");
   const [sizeSel, setSizeSel] = useState("");
+  const [book, setBook] = useState("");
   const [filterOpen, setFilterOpen] = useState(false);
 
   // 各维度的可选值（来自当前怪物库）
@@ -33,11 +45,15 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
   const categoryOpts = useMemo(() => [...new Set(monsters.map((m) => m.category).filter((c): c is string => !!c))].sort(), [monsters]);
   const originOpts = useMemo(() => [...new Set(monsters.map((m) => m.origin).filter((o): o is string => !!o))].sort(), [monsters]);
   const speciesOpts = useMemo(() => [...new Set(monsters.map((m) => m.species).filter((s): s is string => !!s))].sort(), [monsters]);
-  // 体型：优先用解析出的体型类别 sizeClass；缺失时按占格数 size 兜底 → 9 超巨型 / 4 巨型 / 2 大型 / 其余为中型
   const sizeLabel = (m?: CombatantStats): string =>
-    m?.sizeClass ?? (m?.size === 9 ? "超巨型" : m?.size === 4 ? "巨型" : m?.size === 2 ? "大型" : "中型");
+    m?.sizeClass ?? ((m?.size??1) >= 4 ? "超巨型" : m?.size === 3 ? "巨型" : m?.size === 2 ? "大型" : "中型");
   // 体型类别按万律体格从小到大排序（避免微型/小型/中型被 1 格合并漏掉）
   const SIZE_CLASS_ORDER = ["超小型", "微型", "小型", "中型", "大型", "大型或巨型", "超大型", "巨型", "超巨型"];
+  const bookOpts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const x of monsters) for (const b of monsterBooks(x)) m.set(b, (m.get(b) ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [monsters]);
   const sizeOpts = useMemo(
     () => Array.from(new Set(monsters.map((m) => sizeLabel(m)).filter((s) => s)))
       .filter((s) => s !== "大型或巨型") // 不单列混合体格，由「大型/巨型」选中时兜住
@@ -81,6 +97,7 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
     setOrigin("");
     setSpecies("");
     setSizeSel("");
+    setBook("");
   };
 
   // 已激活的标签筛选数（不含搜索词）
@@ -95,8 +112,9 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
     if (origin) n++;
     if (species) n++;
     if (sizeSel) n++;
+    if (book) n++;
     return n;
-  }, [lvlMin, lvlMax, xpMin, xpMax, roleSel, category, origin, species, sizeSel]);
+  }, [lvlMin, lvlMax, xpMin, xpMax, roleSel, category, origin, species, sizeSel, book]);
 
   const list = useMemo(() => {
     const kw = q.trim().toLowerCase();
@@ -111,11 +129,13 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
     if (origin) arr = arr.filter((m) => m.origin === origin);
     if (species) arr = arr.filter((m) => m.species === species);
     if (sizeSel) arr = arr.filter((m) => matchesSize(m, sizeSel));
+    if (book) arr = arr.filter((m) => monsterBooks(m).includes(book));
     if (kw) {
       // 名称搜索：名称 + 类型/职能 + 等级 + 威能名/效果 + 原始文本
       arr = arr.filter(
         (m) =>
           m.name.toLowerCase().includes(kw) ||
+          monsterBooks(m).some((b) => b.toLowerCase().includes(kw)) ||
           (m.tier ?? "").toLowerCase().includes(kw) ||
           (m.role ?? "").toLowerCase().includes(kw) ||
           String(m.level ?? "").includes(kw) ||
@@ -133,14 +153,19 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
     return [...arr]
       .sort((a, b) => (a.name || "").localeCompare(b.name || "", "zh-Hans-CN"))
       .slice(0, 300);
-  }, [monsters, q, lvlMin, lvlMax, xpMin, xpMax, roleSel, category, origin, species, sizeSel]);
+  }, [monsters, q, lvlMin, lvlMax, xpMin, xpMax, roleSel, category, origin, species, sizeSel, book]);
 
-  // 每支编队内按名称统计出现次数
+  // 每支编队内按身份键统计出现次数（同名不同书分别成组）
   const teamGroups = useMemo(
     () =>
       teams.map((t) => {
-        const m = new Map<string, number>();
-        for (const s of t.stats) m.set(s.name, (m.get(s.name) ?? 0) + 1);
+        const m = new Map<string, { stats: CombatantStats; count: number }>();
+        for (const s of t.stats) {
+          const k = monsterKey(s);
+          const g = m.get(k);
+          if (g) g.count++;
+          else m.set(k, { stats: s, count: 1 });
+        }
         return { team: t, groups: [...m.entries()] };
       }),
     [teams],
@@ -221,6 +246,13 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
                 </select>
               </div>
               <div className="es-f-field">
+                <span className="es-f-label">书目</span>
+                <select className="es-search es-filter-select" value={book} onChange={(e) => setBook(e.target.value)} title="按所属书目筛选（多书目怪物命中任一本）">
+                  <option value="">全部</option>
+                  {bookOpts.map(([b, n]) => <option key={b} value={b}>{b}（{n}）</option>)}
+                </select>
+              </div>
+              <div className="es-f-field">
                 <span className="es-f-label">体型</span>
                 <select className="es-search es-filter-select" value={sizeSel} onChange={(e) => setSizeSel(e.target.value)} title="按生物体型（占格）筛选">
                   <option value="">全部</option>
@@ -255,6 +287,11 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
                 <div className="es-library-item-name es-library-item-name--meta">
                   <span className="es-library-item-title">
                     <span className="es-library-item-text">{m.name}</span>
+                    {m.source && (
+                      <span className="es-library-item-book" title={"所属书目：" + monsterBooks(m).join("、")}>
+                        {m.source}{m.books && m.books.length > 1 ? ` +${m.books.length - 1}` : ""}
+                      </span>
+                    )}
                   </span>
                   {m.level !== undefined ? (
                     <span className="es-library-item-level">{m.level}级</span>
@@ -289,27 +326,26 @@ export default function MonsterPanel({ monsters, teams, onAdd, onFieldCount }: P
                 <span className="es-team-panel-count">{team.stats.length} 只</span>
               </div>
               <div className="es-team-2col">
-                {groups.map(([name, total]) => {
-                  const stats = team.stats.find((s) => s.name === name);
-                  if (!stats) return null;
-                  // “剩余/已有”统一以地图实有数为准：剩余 = 编队总数 − 场上同名实有只数
-                  const onField = onFieldCount.get("monster|" + name) ?? 0;
+                {groups.map(([key, { stats, count: total }]) => {
+                  // “剩余/已有”统一以地图实有数为准：剩余 = 编队总数 − 场上同一条目实有只数
+                  const onField = onFieldCount.get("monster|" + key) ?? 0;
                   const remain = total - onField;
                   const canAdd = remain > 0;
                   return (
                     <div
-                      key={name}
+                      key={key}
                       className={"es-team-entry" + (canAdd ? "" : " empty") + (onField > 0 ? " placed" : "")}
                       title={
                         canAdd
                           ? `场上有 ${onField}/${total} 只，还可放 ${remain} 只：点「＋」放一只到地图`
-                          : `<${name}> 编队配额已用尽（场上 ${onField} 只）：需先从地图移除才能再放`
+                          : `<${stats.name}> 编队配额已用尽（场上 ${onField} 只）：需先从地图移除才能再放`
                       }
                     >
                       <div className="es-team-entry-info">
                         <div className="es-team-entry-name">
-                          {name}
+                          {stats.name}
                           {stats.level !== undefined && <span className="es-library-item-level">{stats.level}级</span>}
+                          {stats.source && <span className="es-team-entry-book" title={"所属书目：" + monsterBooks(stats).join("、")}>{stats.source}</span>}
                           {onField > 0 && <span className="es-char-member-badge">已有{onField > 1 ? `×${onField}` : ""}</span>}
                         </div>
                         <div className="es-team-entry-sub">

@@ -26,6 +26,10 @@ interface Props {
   onPlacePartyMember: (partyId: string, stats: CombatantStats, color?: string) => void;
   /** 「改卡」：把角色的原始车卡数据带入车卡视图编辑 */
   onEditChar: (rawChar: Record<string, unknown>) => void;
+  /** 「删除」：按角色名从角色池移除该卡（已放入遭遇的棋子不受影响） */
+  onDeleteChar: (name: string) => void;
+  /** 卡片右下角「玩家名」输入：按角色名写回玩家本人名字 */
+  onSetPlayerName: (name: string, playerName: string) => void;
   /** 速览写回：把速览面板编辑后的完整角色数据落回角色池（同名条目，防抖调用） */
   onUpdateCharRaw: (raw: Record<string, unknown>) => void;
   notify: (text: string, tone?: LogEntry["tone"]) => void;
@@ -131,20 +135,40 @@ export default function CharactersView(props: Props) {
                   onClick={() => setSelName(s.name)}
                   title="点击在右侧速览面板中查看 / 追踪该角色"
                 >
+                  <button
+                    className="es-char-mini-del"
+                    title="从角色池删除此卡（已放入遭遇的棋子不会被移除）"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (window.confirm(`确定从角色池删除「${s.name}」？已放入遭遇的棋子不会被移除。`)) props.onDeleteChar(s.name);
+                    }}
+                  >
+                    ×
+                  </button>
                   <span className="es-char-mini-name">{s.name}</span>
                   {s.char && <span className="es-char-mini-sub">{s.char.race ? s.char.race + " · " : ""}{s.char.className ?? ""}{s.level ? ` · ${s.level}级` : ""}</span>}
-                  {s.rawChar && (
-                    <button
-                      className="es-char-mini-edit"
-                      title="在车卡视图中编辑此角色（改完点「加入角色池」同名更新）"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        props.onEditChar(s.rawChar!);
-                      }}
-                    >
-                      <span className="material-symbols-outlined">edit_note</span> 改卡
-                    </button>
-                  )}
+                  <div className="es-char-mini-foot">
+                    {s.rawChar && (
+                      <button
+                        className="es-char-mini-edit"
+                        title="在车卡视图中编辑此角色（修改会自动同步到角色池与存档）"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          props.onEditChar(s.rawChar!);
+                        }}
+                      >
+                        <span className="material-symbols-outlined">edit_note</span> 改卡
+                      </button>
+                    )}
+                    <input
+                      className="es-char-mini-player"
+                      value={s.playerName ?? ""}
+                      placeholder="玩家名"
+                      title="填写这张卡归属的玩家本人名字"
+                      onClick={(e) => e.stopPropagation()}
+                      onChange={(e) => props.onSetPlayerName(s.name, e.target.value)}
+                    />
+                  </div>
                 </div>
               ))
             )}

@@ -2,13 +2,16 @@
 // 遭遇战模拟器需要：怪物 creature / 职业 class / 种族 race（根目录三个 JSON）
 // 内嵌车卡器（src/4ebuild）需要：manifest / relations / categories 下 7 个词条分类
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "node:fs";
-import { join, dirname } from "node:path";
+import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const root = join(__dirname, "..");
-const srcDir = join(root, "..", "4E-NEXT", "out", "categories");
-const srcIndexDir = join(root, "..", "4E-NEXT", "out", "index");
+// 数据源可以用环境变量 FOUR_E_OUT 覆盖（指向某个版本 worktree 的 out 目录），
+// 默认仍读 ../4E-NEXT/out
+const outRoot = process.env.FOUR_E_OUT ? resolve(process.env.FOUR_E_OUT) : join(root, "..", "4E-NEXT", "out");
+const srcDir = join(outRoot, "categories");
+const srcIndexDir = join(outRoot, "index");
 const destDir = join(root, "public", "data");
 
 // 遭遇模拟器直接读取（public/data 根下）
@@ -17,8 +20,9 @@ const rootFiles = ["creature.json", "class.json", "race.json"];
 const indexFiles = ["manifest.json", "search-index.json", "relations.json"];
 // 车卡器 CharacterSheet 实际加载的全部分类（loadCategory 调用全集）
 const categoryFiles = [
-  "race", "class", "paragon-path", "epic-destiny", "feat", "equipment", "power",
+  "race", "class", "paragon-path", "epic-destiny", "feat", "equipment", "gear", "power",
   "ritual", "creature", "vice", "pact", "magic-school", "domain", "virtue", "theme",
+  "bloodline", "item-set", "reference", "dictionary",
 ];
 
 if (!existsSync(srcDir)) {

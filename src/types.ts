@@ -3,7 +3,7 @@
 export type Team = "pc" | "monster";
 
 /** 左侧导航视图 */
-export type AppView = "battle" | "monsters" | "characters" | "carbuild" | "rules" | "settings" | "export" | "builder";
+export type AppView = "battle" | "flow" | "analyze" | "monsters" | "characters" | "carbuild" | "homebrew" | "rules" | "settings" | "export" | "builder";
 
 /** 遮蔽级：一格一种遮蔽（天然互斥），dark 覆盖 heavy 覆盖 light；dim 为昏暗（弱光） */
 export type FogLevel = "light" | "heavy" | "dark" | "dim";
@@ -11,6 +11,7 @@ export type FogLevel = "light" | "heavy" | "dark" | "dim";
 /** 场景画笔工具 */
 export type TerrainTool =
   | "wall"
+  | "edgeWall"
   | "difficult"
   | "lightFog"
   | "heavyFog"
@@ -25,6 +26,7 @@ export type TerrainTool =
 /** 场景画笔工具（布置桌面·场景面板）的定义：key → 标签 / 图标 / 说明 */
 export const TERRAIN_TOOLS: { key: Exclude<TerrainTool, null>; label: string; icon: string; desc: string }[] = [
   { key: "wall", label: "墙体", icon: "brick_wall", desc: "不可通行的墙/障碍，阻断移动与效果线。" },
+  { key:"edgeWall",label:"边框墙体",icon:"border_outer",desc:"靠近格边中段 1/3 预览，单击绘制、按住左键拖动连续绘制，再点一次移除。" },
   { key: "difficult", label: "困难地形", icon: "grass", desc: "进入每格额外消耗 1 点移动力。" },
   { key: "water", label: "水域", icon: "water", desc: "水域/浅水：通常按困难地形算，进入需额外移动力；深水可能不可通行。" },
   { key: "chasm", label: "坠落地形", icon: "landslide", desc: "坠落地形/深渊：坠落格不可通行，越过或被迫移动需规避，跌入另有坠落伤害。" },
@@ -65,7 +67,7 @@ export const DEFENSE_LABEL: Record<DefenseKey, string> = {
 };
 
 /** 攻击类型（对应 wiki 怪物的动作分区） */
-export type AttackKind = "standard" | "move" | "minor" | "free" | "immediate" | "aura" | "trait";
+export type AttackKind = "standard" | "move" | "minor" | "free" | "immediate" | "aura" | "trait" | "none";
 
 export const KIND_LABEL: Record<AttackKind, string> = {
   standard: "标准",
@@ -75,6 +77,7 @@ export const KIND_LABEL: Record<AttackKind, string> = {
   immediate: "触发",
   aura: "灵气",
   trait: "特性",
+  none: "无动作",
 };
 
 /** 伤害类型（4e 主要能量类型 + 物理） */
@@ -269,7 +272,8 @@ export interface PhaseTriggerHit {
 
 /** 已挂载到棋子上的效果（当前效果列表：数据栏/右栏/hover 卡集中显示） */
 export interface ActiveEffect {
-  kind: "condition" | "ongoing" | "mark" | "tempHp" | "regeneration" | "buff" | "other";
+  manualTimer?: { source:string; owner:string; at:"start"|"end"|"keep"; skip:boolean };
+  kind: "condition" | "ongoing" | "mark" | "tempHp" | "regeneration" | "buff" | "note" | "other";
   label: string;
   /** 来源威能名 */
   source?: string;
@@ -281,8 +285,10 @@ export interface ActiveEffect {
   defMods?: Partial<Record<DefenseKey, number>>;
   /** 攻击骰修正（批 4c-1：效果型攻击骰加减值，如「攻击骰 -2」；读取方 AttackDialog 汇总） */
   atkMods?: number;
-  /** 伤害骰修正（批 5：命中后伤害骰加/减值，如鲜血之地灵气「伤害骰+5」；结算时 DM 手动计） */
+  /** 伤害骰修正（批 5：命中后伤害骰加/减值，如鲜血之地灵气「伤害骰+5」；结算时自动计入） */
   dmgMods?: number;
+  /** 豁免骰修正（持有者做豁免时受到的加减值，如「在此豁免骰上受到 -4 减值」） */
+  saveMods?: number;
   /** 持有者对外提供战斗优势（奔跑）：被攻击时攻击方自动获得 +2 */
   grantCA?: boolean;
   /** 奔跑：持有者移动速度 +2（effectiveMoveLimit 读取） */
@@ -367,6 +373,7 @@ export interface AttackSegment {
   hit: boolean;
   crit: boolean;
   fumble: boolean;
+  fullDamage?:number;
   /** 该段实际伤害（未命中=0；重击=伤害骰取最大） */
   damage: number;
   damageParts: number[];
@@ -430,6 +437,10 @@ export interface CombatantStats {
   name: string;
   /** 数据唯一标识（来自源条目的 id，用作列表 key，避免同名怪物重复 key） */
   id?: string;
+  /** 所属书目（展示用）：DDI 导入条目为全部书目标识；现有条目为 source（杂志附期号，如 Dragon #393） */
+  source?: string;
+  /** 所属全部书目标识（DDI 导入条目：同名不同书是不同单位；展示与按书目筛选） */
+  books?: string[];
   level?: number;
   /** 怪物类型（杂兵/精英/强者/头目；普通标准怪物无此标记） */
   tier?: string;
@@ -449,6 +460,7 @@ export interface CombatantStats {
   size: number;
   /** 体型类别（微型/小型/中型/大型/巨型/超巨型…），与 size 互补用于体型筛选 */
   sizeClass?: string;
+  sizeOverride?:boolean;
   maxHp: number;
   bloodied: number;
   hp: number;
@@ -464,6 +476,9 @@ export interface CombatantStats {
   /** 先攻加值 */
   init: number;
   speed: number;
+  /** 移动模式（可选最小建模，P1-1）：飞行=无视困难地形/水域/深渊；游泳=水域不额外消耗；攀爬=展示用。
+   * 缺省表示普通地面移动。旧存档无此字段。 */
+  movementModes?: { fly?: boolean; swim?: boolean; climb?: boolean };
   attacks: AttackOption[];
   /** 伤害抗力：类型标准键 → 削减值（如 { fire: 10 }） */
   resistances?: Record<string, number>;
@@ -479,6 +494,10 @@ export interface CombatantStats {
   char?: CharacterSummary;
   /** 导入时的原始 .d4e.json 角色快照（用于「打开角色卡」带回车卡器） */
   rawChar?: Record<string, unknown>;
+  /** 车卡归属的玩家本人名字（角色池卡片右下角可编辑，仅界面展示用） */
+  playerName?: string;
+  /** 角色卡最后保存时间；角色池与车卡存档共用 */
+  updatedAt?: number;
   /** 召唤兽标记（批 4-4a-2）：先攻行「和召出者一样」或标题含「召唤生物」；可绑定召出者，解除/死亡自动移除 */
   summoned?: boolean;
 }
@@ -496,6 +515,25 @@ export interface CharacterSummary {
   epic?: string;
 }
 
+/** 裁剪框：以原图像素为单位，记录手动选定的显示范围。 */
+export interface TokenArtCrop {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  mediaWidth: number;
+  mediaHeight: number;
+}
+
+/** 棋子贴图：按角色/怪物身份全局保存，所有遭遇地图共用；自定义图片字节存 IndexedDB，这里只保存缓存键。
+ *  source=portrait 使用角色卡立绘，none 强制纯色，缺省同 portrait。 */
+export interface TokenArt {
+  source: "portrait" | "custom" | "none";
+  imageKey?: string;
+  /** 手动裁剪框；缺省表示整图居中铺满 */
+  crop?: TokenArtCrop;
+}
+
 /** 战斗中一个参战者 */
 export interface Combatant extends CombatantStats {
   cid: string;
@@ -510,23 +548,36 @@ export interface Combatant extends CombatantStats {
   ongoingDamage?: OngoingDamage[];
   /** 行动点（数据模型预留；批 3 接入使用/重置） */
   actionPoints?: number;
-  /** 动作预算（批 3-3a 回合节拍）：标准/移动/次要 本回合是否可用；回合开始时重置。自由动作不计数。
-   * 替代规则：移动可由标准替、次要可由移动/标准替（spendAction 实现）。undefined = 按满预算处理。 */
-  actionBudget?: { standard: boolean; move: boolean; minor: boolean };
+  /** 动作预算（批 3-3a 回合节拍）：本回合是否还可用；回合开始时重置。自由动作不限次数（仅攻击限一次）。
+   * 替代规则：移动可由标准替、次要可由移动/标准替（spendAction 实现）。undefined = 按满预算处理。
+   * opportunity/immediate/freeAttack 为可选字段：旧存档缺省视为可用。 */
+  actionBudget?: {
+    standard: boolean;
+    move: boolean;
+    minor: boolean;
+    /** 借机动作：每次自己回合开始恢复 1 次 */
+    opportunity?: boolean;
+    /** 即时动作（中断/反应共用）：每次自己回合开始恢复 1 次 */
+    immediate?: boolean;
+    /** 本回合「以自由动作使用攻击威能」的额度 */
+    freeAttack?: boolean;
+  };
   /** 回气是否已在本遭遇使用（每遭遇一次；短/长休息重置） */
   secondWindUsed?: boolean;
-  /** 死亡豁免失败计数（濒死时回合开始掷骰/受伤时累计；3 次死亡；脱离濒死或长休归零） */
+  /** 死亡豁免失败计数（濒死时回合结束检定 9 或更低累计；3 次死亡；短休或长休归零） */
   deathSaveFails?: number;
   /** 威能使用计数：key=attack.key → 已使用次数（遭遇=本遭遇、每日=本长休；短休清遭遇/充能、长休清全部） */
   powerUses?: Record<string, number>;
+  manualTurn?: { round:number; done:string[]; opening?:string[] };
   /** 行动点是否已在本回合使用（每回合最多 1 次；回合开始重置） */
   apUsedThisRound?: boolean;
   /** 已挂载效果（当前效果列表：状态/持续伤害/标记/再生…，集中展示） */
   effects?: ActiveEffect[];
   /** 状态到期标记（批 6c）：condition → 到期边界。
    * at=start：下回合开始清除；at=end：下回合结束清除（phase=1 本回合设置的待转，phase=2 下回合结束清除）。
-   * source=undefined 以自身回合边界为准；source=cid 以该灵气持有者的下回合边界为准（「直到该X下回合开始」）。 */
-  condUntil?: Partial<Record<ConditionKey, { at: "start" | "end"; source?: string; phase?: 1 | 2; dur?: string }>>;
+   * source=undefined 以自身回合边界为准；source=cid 以该灵气持有者的下回合边界为准（「直到该X下回合开始」）。
+   * saveOn：豁免终止（end=回合结束掷豁免，start=回合开始掷豁免）；带 saveOn 的条目不由时间边界自动清除。 */
+  condUntil?: Partial<Record<ConditionKey, { at: "start" | "end"; source?: string; markerId?:string; appliedBy?:string; manualRemoval?:boolean; phase?: 1 | 2; dur?: string; saveOn?: "end" | "start" }>>;
   /** 绑定的召出者 cid（召唤兽专属，批 4-4a-2）：先攻随召出者；召出者死亡/解除召唤时自动移除，自身死亡保留死亡棋子 */
   summonerCid?: string;
   /** 绑定的主人 cid（依赖外部单位的能力锚点，批 6f：恐怖守护者等）：
@@ -537,6 +588,8 @@ export interface Combatant extends CombatantStats {
    * （pc→"pc" 玩家队，monster→"monster" 怪物队）；召唤兽跟随召出者。
    * 布置分组传入：角色队伍成员 `pt:${partyId}`、怪物编队 `mt:${teamId}`。 */
   team?: string;
+  /** 战斗数据表（底部「战斗数据」浮窗）的显隐：仅该表遮蔽数值，地图、悬浮卡、棋子栏和详情页始终显示 */
+  rosterHidden?: boolean;
 }
 
 /**
@@ -571,6 +624,7 @@ export interface EffectApplyTarget {
  * kind=wall 时 cells 为塑形顺序（"x,y"），落地后同步写 obstacles（引用计数归 wallCellsOwnedBy 管理）。
  */
 export interface Zone {
+  manualArea?: {radius:number;mode:"burst"|"close"|"aura";timing:"start"|"end"|"none";size:number};
   id: string;
   kind: "zone" | "wall";
   /** 有序 "x,y"（墙=塑形顺序，zone=覆盖格集合） */
@@ -589,6 +643,9 @@ export interface Zone {
 
 /** 区域效果放置中状态（批 2-2b）：zone=点击中心格即落地；wall=连续点选塑形格，≥2 格可完成 */
 export interface ZoneBuild {
+  manualArea?:Zone["manualArea"];
+  movingId?:string;
+  alreadyDeclared?: boolean;
   kind: "zone" | "wall";
   attackerId: string;
   attack: AttackOption;
@@ -635,6 +692,9 @@ export function objectIdOf(kind: ObjectTarget["kind"], x: number, y: number): st
 
 /** 一个可撤回的操作单元（快照式）：记录受影响棋子的「操作前」数据，供撤回/整回合回滚还原 */
 export interface UndoUnit {
+  /** 实际回合持有者可能不同于发动反应的角色。 */
+  activeCid?:string;
+  surpriseBefore?:{attackers:string[];active:boolean}|null;
   id: number;
   round: number;
   turnCid?: string;
@@ -645,6 +705,14 @@ export interface UndoUnit {
   zonesBefore?: Zone[];
   /** 操作前 obstacles 全量快照（批 2：墙落地/引用计数清除并入 undo；障碍 ≤400 格可接受全量） */
   obstaclesBefore?: string[];
+  /** 场景图层全量快照（D-059：场景绘制/擦除可撤回；一次绘制手势为一个单元） */
+  fogBefore?: Record<string, FogLevel>;
+  cellColorsBefore?: Record<string, string>;
+  waterBefore?: string[];
+  chasmBefore?: string[];
+  trapsBefore?: string[];
+  objectsBefore?: Record<string, ObjectTarget>;
+  difficultBefore?: string[];
   /** 建立该操作单元时所在的回合阶段（用于撤回时还原到正确阶段） */
   phase?: "start" | "action" | "end";
 }
@@ -661,6 +729,7 @@ export interface MovePreview {
 
 /** 战斗日志条目 */
 export interface LogEntry {
+  dice?: import("./rollHistory").RollEvent[];
   id: number;
   time: string;
   text: string;
@@ -669,6 +738,9 @@ export interface LogEntry {
   round?: number;
   /** 当前行动者 cid */
   turnCid?: string;
+  /** 实际执行者可能在他人的回合行动。 */
+  actorId?: string;
+  targetIds?: string[];
   /** 回合阶段：开始 / 回合中 / 回合结束 / 插入动作(借机/触发) / 系统 */
   phase?: "start" | "action" | "end" | "interrupt" | "system";
   /** 动作类型（回合中分层展示：标准/移动/次要/…） */
@@ -702,8 +774,12 @@ export interface TargetResolution {
   attackBonus: number;
   modTotal: number;
   total: number;
-  /** 该目标实际受到的伤害（重击=伤害骰取最大，未命中=0） */
+  /** 该目标实际受到的伤害（重击=伤害骰取最大，未命中=0；失手半伤时=半数） */
   damageTotal: number;
+  /** 「失手：一半伤害」：未命中但仍造成半数伤害（命中时为 false/缺省） */
+  half?: boolean;
+  /** 新输入的 damageTotal 仍为完整伤害，旧输入已折半。 */
+  halfAfterMods?:boolean;
   defense: number;
   defenseLabel: string;
   /** 多重攻击逐段结果（批 4-4a）：多段时按段独立掷骰；

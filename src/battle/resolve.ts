@@ -1,43 +1,72 @@
+import {damagePackets,sumDamage} from "./damagePackets";
 // 战斗结算纯函数（批 1-11 并行工程：resolve.ts + events.ts）
 // 把可抽的结算逻辑从 App.tsx 抽出为纯函数：App 只做状态装配（undo 快照 + 写回 + 日志），
 // 计算全部收敛到这里。批 2 触发系统（借机/灵气/zone）将在此挂载。
 // 约定：所有函数不突变入参，返回「下一状态的 combatant 副本 + 结算结果」。
-import type { AttackKind, Combatant, DamageType, EffectApplyTarget, EffectSpec, OngoingDamage, TargetResolution } from "../types";
+import type { AttackKind, Combatant, ConditionKey, DamageType, EffectApplyTarget, EffectSpec, OngoingDamage, TargetResolution } from "../types";
 import { DAMAGE_TYPE_LABEL, CONDITION_LABEL } from "../types";
-import { addOngoingDamage, dealDamage, fmtMod, heal, isDead, setTempHp } from "../engine";
+import type { DamageOpts, DamageResult } from "../engine";
+import { addOngoingDamage, dealDamage, dealDamageDetailed, fmtMod, heal, isDead, setTempHp, syncBloodied, syncDying } from "../engine";
+import { saveModOf } from "./conditionRules";
+import { executeWorkflow } from "../flow/runtime";
+import type { FlowToken, FlowWorld, TraceNode } from "../flow/types";
 
 // ---------- 动作预算（批 3-3a：回合节拍与动作预算） ----------
 
 /** 动作槽位 */
-export type ActionSlot = "standard" | "move" | "minor";
+export type ActionSlot = "standard" | "move" | "minor" | "free" | "opportunity" | "immediate";
 
-/** 动作预算形状 */
-export type ActionBudget = { standard: boolean; move: boolean; minor: boolean };
+/** 动作预算形状（五种行动经济；自由动作的攻击额度单独计一次） */
+export type ActionBudget = {
+  standard: boolean;
+  move: boolean;
+  minor: boolean;
+  opportunity?: boolean;
+  immediate?: boolean;
+  freeAttack?: boolean;
+};
 
-/** 新回合动作预算（标准/移动/次要全可用）。自由动作不计数。 */
+/** 新回合动作预算（标准/移动/次要/借机/即时全可用；自由攻击一次）。 */
 export function freshActionBudget(): ActionBudget {
-  return { standard: true, move: true, minor: true };
+  return { standard: true, move: true, minor: true, opportunity: true, immediate: true, freeAttack: true };
 }
 
-/** 动作类型 → 消耗槽位；自由/触发/灵气/特性不消耗动作预算。返回 null = 不消耗。 */
+/** 每个别人的新回合都可再次借机，不恢复即时动作或主动作。 */
+export function refreshOpportunity(b: ActionBudget): ActionBudget {
+  return b.opportunity === false ? { ...b, opportunity: true } : b;
+}
+
+/** 动作类型 → 消耗槽位；自由/触发/灵气/特性不消耗主动作。返回 null = 不走主槽位。
+ * 即时动作由「被命中反应」结算路径单独扣（见 App.applyOaTo），不在攻击对话框里扣。 */
 export function actionSlotOf(kind: AttackKind): ActionSlot | null {
   if (kind === "standard") return "standard";
   if (kind === "move") return "move";
   if (kind === "minor") return "minor";
+  if (kind === "free") return "free";
   return null;
 }
 
 /**
  * 为一次动作付费（含替代规则）：移动可由标准替、次要可由移动/标准替。
+ * 自由动作本身不限次；但「以自由动作使用攻击威能」每回合一次。
  * 返回扣除后的新预算副本；预算不足返回 null。纯函数，不突变入参。
  */
 export function spendAction(budget: ActionBudget, slot: ActionSlot): ActionBudget | null {
   const b = { ...budget };
+  if (slot === "free") {
+    return b.freeAttack === false ? null : { ...b, freeAttack: false };
+  }
+  if (slot === "opportunity") {
+    return b.opportunity === false ? null : { ...b, opportunity: false };
+  }
+  if (slot === "immediate") {
+    return b.immediate === false ? null : { ...b, immediate: false };
+  }
   const chain: ActionSlot[] =
     slot === "standard" ? ["standard"] : slot === "move" ? ["move", "standard"] : ["minor", "move", "standard"];
   for (const s of chain) {
-    if (b[s]) {
-      b[s] = false;
+    if (b[s as "standard" | "move" | "minor"]) {
+      b[s as "standard" | "move" | "minor"] = false;
       return b;
     }
   }
@@ -56,8 +85,8 @@ export function canSpendAction(budget: ActionBudget | undefined, slot: ActionSlo
  * 返回新副本（不突变）。这是「流程结算」路径（攻击/灵气/zone 自动结算）。
  * 边界约定见 engine.addEffect 的注释：手动挂载走 addEffect（按 label 附加、不写 condUntil），二者对同 label 均「新值替换旧值」去重。
  */
-export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget): Combatant {
-  const next = { ...c };
+export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget, damageOpts?: DamageOpts): Combatant {
+  const next = { ...c, conditions:[...c.conditions] };
   for (const k of t.conditions) if (!next.conditions.includes(k)) next.conditions.push(k);
   // 批 4e：状态/标记到期边界（condUntil）随效果一起写入，供回合边界到期清理
   if (t.condUntil) next.condUntil = { ...(next.condUntil ?? {}), ...t.condUntil };
@@ -75,7 +104,7 @@ export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget): Comb
     next.effects = list;
   }
   // 批 6：直接伤害（auraDamage 灵气回合触发即时扣血；经 dealDamage 完整管线：临时生命吸收/重伤同步/怪物 0 即死）
-  if (t.damage && t.damage > 0) dealDamage(next, t.damage, t.damageType ? { type: t.damageType } : undefined);
+  if (t.damage && t.damage > 0) dealDamage(next, t.damage, { ...damageOpts, ...(t.damageType ? { type: t.damageType } : {}) });
   return next;
 }
 
@@ -114,16 +143,19 @@ export function effectApplyParts(t: EffectApplyTarget): string[] {
 
 /** 攻击对单个战斗员目标的伤害+死亡判定纯函数（抽自 App.resolveAttackBody）：
  * 不死之盾（主人灵气减半）以注入的半伤函数传入（依赖 combatants/地图等 App 状态，故不进纯函数）。
- * 返回 { next, dealt, absorbed, died }，不触达 React 状态 / 事件 / 日志。 */
+ * damageOpts：伤害类型 / 攻击者虚弱 / 关闭伤害修正开关（B1 统一入口）。
+ * 返回 { next, dealt, absorbed, died, result }，不触达 React 状态 / 事件 / 日志。 */
 export function applyCombatantHitDamage(
   c: Combatant,
   damageTotal: number,
   halfDamage: (target: Combatant, raw: number) => number | null,
-): { next: Combatant; dealt: number; absorbed: number; died: boolean } {
+  damageOpts?: DamageOpts,
+): { next: Combatant; dealt: number; absorbed: number; died: boolean; result: DamageResult } {
   const shield = halfDamage(c, damageTotal);
   const next = { ...c };
-  const dealt = dealDamage(next, shield !== null ? shield : damageTotal);
-  return { next, dealt, absorbed: damageTotal - dealt, died: isDead(next) };
+  const { dealt, result } = dealDamageDetailed(next, shield !== null ? shield : damageTotal, damageOpts);
+  // absorbed 保留旧语义（本次伤害中被减免/吸收的总量），临时生命吸收量见 result.absorbed
+  return { next, dealt, absorbed: damageTotal - dealt, died: isDead(next), result };
 }
 
 /** 单个攻击骰（含多重攻击分段）的命中日志文案（纯函数，抽自 App.resolveAttackBody 命中判定段）：
@@ -184,18 +216,23 @@ export interface HitDamageOutcome {
   dealt: number;
   absorbed: number;
   died: boolean;
+  /** 本次伤害的完整修正明细（B4：日志与界面共用同一结果） */
+  result: DamageResult;
+  /** 是否「失手：一半伤害」而非命中 */
+  half: boolean;
 }
 
-/** 多重命中伤害合计编排（纯函数，抽自 App 攻击伤害结算）：对命中且伤害>0 的战斗员目标逐个结算伤害+死亡判定，
+/** 多重命中伤害合计编排（纯函数，抽自 App 攻击伤害结算）：对命中（或失手半伤）且伤害>0 的战斗员目标逐个结算伤害+死亡判定，
  * 返回各目标的新状态/吸收/致死，供 App 只做 undo/事件/日志/级联/写回副作用。对象目标由调用方过滤。 */
 export function resolveCombatantHitDamages(
   targets: TargetResolution[],
   findByCid: (cid: string) => Combatant | undefined,
   halfDamage: (target: Combatant, raw: number) => number | null,
+  damageOpts?: DamageOpts,
 ): HitDamageOutcome[] {
   const out: HitDamageOutcome[] = [];
   for (const t of targets) {
-    const r = applyCombatantHitDamageFor(t, findByCid, halfDamage);
+    const r = applyCombatantHitDamageFor(t, findByCid, halfDamage, damageOpts);
     if (r) out.push(r);
   }
   return out;
@@ -205,12 +242,114 @@ function applyCombatantHitDamageFor(
   t: TargetResolution,
   findByCid: (cid: string) => Combatant | undefined,
   halfDamage: (target: Combatant, raw: number) => number | null,
+  damageOpts?: DamageOpts,
 ): HitDamageOutcome | undefined {
-  if (!t.hit || t.damageTotal <= 0) return undefined;
+  // P0-4：未命中但带「失手：一半伤害」标记（t.half）仍结算
+  if ((!t.hit && !t.half) || t.damageTotal <= 0) return undefined;
   const c = findByCid(t.cid);
   if (!c) return undefined;
-  const { next, dealt, absorbed, died } = applyCombatantHitDamage(c, t.damageTotal, halfDamage);
-  return { t, c: next, dealt, absorbed, died };
+  let current=c;
+  const parts:DamageResult[]=[];
+  for(const packet of damagePackets(t)){
+    const hit=applyCombatantHitDamage(current,packet.damageTotal,halfDamage,{...damageOpts,halfAfterMods:packet.halfAfterMods});
+    current=hit.next;
+    parts.push(hit.result);
+  }
+  if(!parts.length)return undefined;
+  const result=sumDamage(parts),dealt=result.actual-result.absorbed;
+  return {t,c:current,dealt,absorbed:t.damageTotal-dealt,died:isDead(current),result,half:t.half===true&&!t.hit};
+}
+
+/** 战斗棋子 → FightFlow 棋子。伤害适配只读取伤害与防御字段，不迁移旧效果列表。 */
+function flowTokenOf(c: Combatant): FlowToken {
+  return {
+    cid: c.cid,
+    name: c.name,
+    hp: c.hp,
+    maxHp: c.maxHp,
+    speed: c.speed,
+    x: c.pos?.x ?? 0,
+    y: c.pos?.y ?? 0,
+    states: c.conditions.map((condition, i) => ({
+      id: `${c.cid}:state:${i}`,
+      condition,
+      target: c.cid,
+      appliedAt: "battle",
+      expires: { kind: "permanent" },
+      stack: "independent",
+    })),
+    ongoing: [],
+    tempHp: c.tempHp,
+    kind: c.kind,
+    bloodied: c.bloodied,
+    deathSaveFails: c.deathSaveFails,
+    defenses: { ac: c.ac, fort: c.fort, ref: c.ref, will: c.will },
+    resistances: c.resistances,
+    vulnerabilities: c.vulnerabilities,
+    immunities: c.immunities,
+    insubstantial: c.insubstantial,
+  };
+}
+
+/**
+ * 用 FightFlow 结算攻击伤害，同时保持旧 HitDamageOutcome 写回接口。
+ * 已确认/手填的 damageTotal 作为 manual 传入，绝不会再次掷骰；主人半伤也在进入工作流前确定。
+ */
+export function resolveCombatantHitDamagesWithFlow(
+  targets: TargetResolution[],
+  findByCid: (cid: string) => Combatant | undefined,
+  halfDamage: (target: Combatant, raw: number) => number | null,
+  attacker: Combatant,
+  damageOpts?: DamageOpts,
+): { outcomes: HitDamageOutcome[]; trace: TraceNode[] } {
+  const outcomes: HitDamageOutcome[] = [];
+  const trace: TraceNode[] = [];
+  for (const t of targets) {
+    if ((!t.hit && !t.half) || t.damageTotal <= 0) continue;
+    const c = findByCid(t.cid);
+    if (!c) continue;
+    const packets=damagePackets(t);
+    if(!packets.length)continue;
+    const source = flowTokenOf(attacker);
+    if (damageOpts?.weakened && !source.states.some((s) => s.condition === "weakened")) {
+      source.states.push({ id: `${attacker.cid}:weakened`, condition: "weakened", target: attacker.cid, appliedAt: "battle", expires: { kind: "permanent" }, stack: "independent" });
+    }
+    const world: FlowWorld = {
+      round: 1,
+      activeCid: attacker.cid,
+      turnOrder: [attacker.cid, c.cid],
+      now: "battle",
+      seq: 0,
+      tokens: { [attacker.cid]: source, [c.cid]: flowTokenOf(c) },
+      conditions: {},
+      specials: [],
+    };
+    const run = executeWorkflow(world, {
+      id: `battle-hit:${c.cid}`,
+      name: `${attacker.name} 对 ${c.name} 的攻击伤害`,
+      trigger: t.hit ? "onHit" : "onMiss",
+      steps: packets.map(packet=>{
+        const amount=halfDamage(c,packet.damageTotal)??packet.damageTotal;
+        return {op:"dealDamage" as const,target:"$target" as const,expr:String(amount),manual:amount,
+          halfAfterMods:packet.halfAfterMods,...(damageOpts?.type?{type:[damageOpts.type]}:{})};
+      }),
+    }, { source: attacker.cid, target: c.cid, noMod: damageOpts?.noMod });
+    const token = run.world.tokens[c.cid];
+    const damage=sumDamage(run.trace.map(n=>n.damage as DamageResult));
+    const next: Combatant = {
+      ...c,
+      conditions: [...c.conditions],
+      hp: token.hp,
+      tempHp: token.tempHp ?? 0,
+      deathSaveFails: token.deathSaveFails,
+    };
+    syncBloodied(next);
+    syncDying(next);
+    const dealt = Math.max(0, damage.actual - damage.absorbed);
+    outcomes.push({ t, c: next, dealt, absorbed: t.damageTotal - dealt, died: isDead(next), result: damage, half: t.half === true && !t.hit });
+    for(const node of run.trace){node.id="hit-"+outcomes.length+":"+node.id;trace.push(node);}
+  }
+  return { outcomes, trace };
 }
 
 /** 攻击效果段拆分（纯函数，抽自 App tail() 效果挂载判定）：
@@ -245,7 +384,8 @@ export function collectHitReactions<T>(hurt: HitDamageOutcome[], detect: (target
   return out;
 }
 
-/** 单目标命中伤害日志文案（纯函数，抽自 App 多目标伤害汇总写回段）：含临时生命吸收注记（>0 时）、掷骰注记，与伤势推导（濒死/重伤）。 */
+/** 单目标命中伤害日志文案（纯函数，抽自 App 多目标伤害汇总写回段）：含临时生命吸收注记（>0 时）、掷骰注记，与伤势推导（濒死/重伤）。
+ * opts.half：「失手：一半伤害」标注；opts.detail：修正链（裸伤害→类型→抗力/易伤→虚弱/虚体）。 */
 export function hitDamageLogText(
   name: string,
   damageTotal: number,
@@ -254,11 +394,28 @@ export function hitDamageLogText(
   maxHp: number,
   bloodied: number,
   damageParts: readonly (string | number)[],
+  opts?: { half?: boolean; detail?: string },
 ): string {
   const parts = damageParts.length ? `（骰子：${damageParts.join(", ")}）` : "";
   const absorbNote = absorbed > 0 ? `（${absorbed} 点被临时生命吸收）` : "";
   const wound = hp <= 0 ? "（濒死）" : hp <= bloodied ? "（重伤）" : "";
-  return `${name} 受到 ${damageTotal} 点伤害${absorbNote}${parts}，HP ${hp}/${maxHp}${wound}`;
+  const halfNote = opts?.half ? "（失手：一半伤害）" : "";
+  const detail = opts?.detail ? `〔${opts.detail}〕` : "";
+  return `${name} 受到 ${damageTotal} 点伤害${halfNote}${detail}${absorbNote}${parts}，HP ${hp}/${maxHp}${wound}`;
+}
+
+/** 伤害修正链文案（B4：裸伤害 → 类型 → 抗力/易伤/免疫 → 虚弱/虚体 → 实扣）。
+ * 供日志/结算条共用，避免界面值与实扣各算一套。 */
+export function damageDetailText(raw: number, result: DamageResult, typeLabel?: string): string {
+  const bits: string[] = [`${raw}${typeLabel ? " " + typeLabel : ""}`];
+  if (result.immune) bits.push("免疫");
+  if (result.resisted > 0) bits.push(`抗力 -${result.resisted}`);
+  if (result.vulnBonus > 0) bits.push(`易伤 +${result.vulnBonus}`);
+  if(result.halfAfterMods)bits.push("失手半伤");
+  if (result.weakenedHalf) bits.push("虚弱减半");
+  if (result.insubHalf) bits.push("虚体减半");
+  bits.push(`实扣 ${result.actual}`);
+  return bits.join(" → ");
 }
 
 // ---------- 回合开始结算 ----------
@@ -267,6 +424,8 @@ export function hitDamageLogText(
 export function applyRegenAtTurnStart(c: Combatant): { next: Combatant; healed: number } {
   const regen = c.regeneration ?? 0;
   if (regen === 0) return { next: c, healed: 0 };
+  // 万律：生命值为 0 或更低时不能通过再生恢复生命值（负再生是强制扣血扩展，不受此限）。
+  if (regen > 0 && c.hp <= 0) return { next: c, healed: 0 };
   const next = { ...c };
   if (regen > 0) heal(next, regen);
   else dealDamage(next, -regen);
@@ -274,14 +433,14 @@ export function applyRegenAtTurnStart(c: Combatant): { next: Combatant; healed: 
 }
 
 /** 回合开始：持续伤害逐项结算（相同类型取最高已由 addOngoingDamage 保证）。返回新副本 + 总伤害 + 摘要。 */
-export function applyOngoingAtTurnStart(c: Combatant): { next: Combatant; total: number; parts: string[] } {
+export function applyOngoingAtTurnStart(c: Combatant, damageOpts?: DamageOpts): { next: Combatant; total: number; parts: string[] } {
   const olist = c.ongoingDamage ?? [];
   if (olist.length === 0) return { next: c, total: 0, parts: [] };
   const next = { ...c };
   let total = 0;
   const parts: string[] = [];
   for (const od of olist) {
-    dealDamage(next, od.value, { type: od.type });
+    dealDamage(next, od.value, { ...damageOpts, ...(od.type ? { type: od.type } : {}) });
     total += od.value;
     const t = od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : "";
     parts.push(`持续${t}伤害 ${od.value}`);
@@ -291,22 +450,29 @@ export function applyOngoingAtTurnStart(c: Combatant): { next: Combatant; total:
 
 // ---------- 回合结束结算 ----------
 
-/** 回合结束：逐项独立豁免（d20 ≥ 10 成功，豁免终止）。返回新副本 + 成功数 + 逐项掷骰结果。 */
+/** 回合边界：逐项独立豁免（d20 + saveMod ≥ 10 成功，豁免终止）。返回新副本 + 成功数 + 逐项掷骰结果。
+ * at 指定边界时机：只掷「saveOn 与该时机一致」的持续伤害（缺省 end），避免回合开始豁免的持续伤害被拿到回合结束重掷。 */
 export function rollSavesAtTurnEnd(
   c: Combatant,
   d20: () => number,
+  saveMod = 0,
+  at: "start" | "end" = "end",
 ): {
   next: Combatant;
   success: number;
   rolls: { d20: number; ok: boolean; label: string }[];
 } {
-  const ongoing = c.ongoingDamage ?? [];
   const kept: OngoingDamage[] = [];
   const rolls: { d20: number; ok: boolean; label: string }[] = [];
   let success = 0;
-  for (const v of ongoing) {
+  for (const v of c.ongoingDamage ?? []) {
+    // 非本时机的条目原样保留（例如回合开始豁免的持续伤害不能被回合结束一并清掉）
+    if ((v.saveOn ?? "end") !== at) {
+      kept.push(v);
+      continue;
+    }
     const roll = d20();
-    const ok = roll >= 10;
+    const ok = roll + saveMod >= 10;
     const t = v.type ? DAMAGE_TYPE_LABEL[v.type as DamageType] ?? v.type : "";
     rolls.push({ d20: roll, ok, label: `持续${t}伤害 ${v.value}` });
     if (ok) success++;
@@ -316,12 +482,49 @@ export function rollSavesAtTurnEnd(
   return { next, success, rolls };
 }
 
+/** P0-5：状态「豁免终止」结算（回合边界掷 d20 + saveMods，≥10 移除；失败保留）。
+ * 只处理 condUntil 中带 saveOn 且时机匹配（end/start）的状态；不带 saveOn 的状态走时间边界（stateExpire）。 */
+export function rollConditionSaves(
+  c: Combatant,
+  d20: () => number,
+  saveMod = saveModOf(c),
+  at: "start" | "end" = "end",
+): {
+  next: Combatant;
+  success: number;
+  rolls: { d20: number; ok: boolean; label: string }[];
+  /** 本次豁免成功、应移除的状态键（供调用方增量写回） */
+  saved: ConditionKey[];
+} {
+  const until = c.condUntil ?? {};
+  const entries = Object.entries(until) as [ConditionKey, NonNullable<Combatant["condUntil"]>[ConditionKey]][];
+  const saveEntries = entries.filter(([, meta]) => meta && meta.saveOn === at);
+  if (saveEntries.length === 0) return { next: c, success: 0, rolls: [], saved: [] };
+  const keep: NonNullable<Combatant["condUntil"]> = { ...until };
+  const rolls: { d20: number; ok: boolean; label: string }[] = [];
+  const saved: ConditionKey[] = [];
+  let success = 0;
+  for (const [key] of saveEntries) {
+    const roll = d20();
+    const ok = roll + saveMod >= 10;
+    const label = CONDITION_LABEL[key] ?? key;
+    rolls.push({ d20: roll, ok, label });
+    if (ok) {
+      success++;
+      saved.push(key);
+      delete keep[key];
+    }
+  }
+  const conditions = success > 0 ? c.conditions.filter((k) => !(saved.includes(k) && keep[k] === undefined)) : c.conditions;
+  return { next: { ...c, conditions, condUntil: keep }, success, rolls, saved };
+}
+
 // ---------- 批 3-3c：死亡豁免 ----------
 
 /**
- * 死亡豁免（4E）：濒死者在回合开始掷 d20——
- * - 天然 20：花费 1 次回复力回血脱离濒死（无回复力则稳定在 0：清零失败计数，不再累计死亡豁免）；
- * - 天然 1：2 次失败；2–9：1 次失败；10–19：无变化；
+ * 死亡豁免（4E）：濒死者在回合结束掷 d20——
+ * - 天然 20：花费 1 次回复力回血脱离濒死（无回复力按 D-047 保留濒死与失败次数）；
+ * - 1–9：1 次失败；10–19：无变化；
  * - 累计 3 次失败 → 死亡（失败计数清零，由调用方落实 HP ≤ -重伤值）。
  * 不突变入参，返回下一状态副本 + 掷骰结果。
  */
@@ -331,25 +534,27 @@ export function rollDeathSave(
 ): {
   next: Combatant;
   d20: number;
-  outcome: "revive" | "none" | "fail" | "fail2" | "dead";
+  outcome: "revive" | "success" | "none" | "fail" | "dead";
   fails: number;
   dead: boolean;
   surgeUsed: boolean;
 } {
   const roll = d20();
+  if(!Number.isInteger(roll)||roll<1||roll>20)throw Error("死亡豁免需要有效 d20");
   if (roll === 20) {
     if ((c.surgesLeft ?? 0) > 0) {
       const next = { ...c };
       next.surgesLeft = (next.surgesLeft ?? 0) - 1;
-      heal(next, c.surgeValue); // heal 会把负数生命先视为 0、脱离濒死并清零失败
-      return { next, d20: roll, outcome: "revive", fails: 0, dead: false, surgeUsed: true };
+      heal(next, c.surgeValue); // heal 会把负数生命先视为 0、脱离濒死，保留休息前失败次数
+      return { next, d20: roll, outcome: "revive", fails: next.deathSaveFails ?? 0, dead: false, surgeUsed: true };
     }
-    const next = { ...c, deathSaveFails: 0 }; // 无回复力：稳定在 0，不再累计失败
-    return { next, d20: roll, outcome: "revive", fails: 0, dead: false, surgeUsed: false };
+    // 无回复力：天然 20 视为一次豁免成功（本次不记失败），但不清空已累计的失败数
+    const fails = c.deathSaveFails ?? 0;
+    return { next: { ...c }, d20: roll, outcome: "success", fails, dead: false, surgeUsed: false };
   }
   const prev = c.deathSaveFails ?? 0;
-  const fails = prev + (roll === 1 ? 2 : roll <= 9 ? 1 : 0);
+  const fails = prev + (roll <= 9 ? 1 : 0);
   const dead = fails >= 3;
   const next = { ...c, deathSaveFails: dead ? 0 : fails };
-  return { next, d20: roll, outcome: dead ? "dead" : roll === 1 ? "fail2" : roll <= 9 ? "fail" : "none", fails, dead, surgeUsed: false };
+  return { next, d20: roll, outcome: dead ? "dead" : roll <= 9 ? "fail" : "none", fails, dead, surgeUsed: false };
 }

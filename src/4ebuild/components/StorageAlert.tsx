@@ -1,7 +1,9 @@
+import { platform } from "@platform";
 import { useEffect, useRef, useState } from "react";
 import {
   clearLastStorageFailure,
   fmtBytes,
+  STORAGE_LABEL,
   subscribeStorageFailure,
   takeLastStorageFailure,
   type StorageFailure,
@@ -39,16 +41,26 @@ interface Alerted {
 /** 「现在该做什么」：按失败原因和数据类型给不同的下一步。 */
 function tipOf(f: StorageFailure): string {
   if (f.reason !== "quota") {
-    return "先把当前人物卡导出成文件留底，再退出无痕模式，或在浏览器设置里允许本站保存数据。";
+    // 原生代发的平台（桌面端 / 安卓端）数据写的是本地文件，失败原因在磁盘与权限，
+    // 跟"无痕模式""浏览器不允许保存数据"无关——别把浏览器那套建议给它们。
+    return platform.nativeTransport
+      ? "先把当前人物卡导出成文件留底，再检查磁盘剩余空间，以及数据文件是否被其他程序占用。"
+      : "先把当前人物卡导出成文件留底，再退出无痕模式，或在浏览器设置里允许本站保存数据。";
   }
   return f.scope === "homebrew"
     ? "先导出这个资源包留底，再删掉暂时用不到的包腾出空间。"
-    : "先把当前人物卡导出成文件留底，再到私设页删掉暂时用不到的资源包腾出空间。";
+    : f.scope === "encounter"
+      ? "先把当前遭遇导出成文件留底，再删除暂时用不到的遭遇存档腾出空间。"
+      : f.scope === "cards"
+        ? "先把角色卡导出成文件留底，再删除暂时用不到的遭遇副本或角色腾出空间。"
+        : "先把当前内容导出成文件留底，再到私设页删掉暂时用不到的数据腾出空间。";
 }
 
 export default function StorageAlert(props: {
   /** 「导出当前人物卡」：把还没写进浏览器的内容抢救成文件 */
   onBackup?: () => void;
+  /** 备份按钮文案（遭遇模拟器里指向导出页） */
+  backupLabel?: string;
   /** 「查看占用」：跳到私设页的浏览器缓存板块 */
   onInspect?: () => void;
 }) {
@@ -98,7 +110,7 @@ export default function StorageAlert(props: {
       <SheetDialog
         open
         headline="没有保存成功"
-        sub={quota ? "浏览器存储空间已满" : "浏览器不允许保存数据"}
+        sub={quota ? "存储空间已满" : platform.nativeTransport ? "本地数据文件写入失败" : "浏览器不允许保存数据"}
         headColor="var(--md-sys-color-error-container)"
         headFg="var(--md-sys-color-on-error-container)"
         extraClass="sheet-dialog-store"
@@ -115,45 +127,47 @@ export default function StorageAlert(props: {
                 查看占用
               </TextButton>
             )}
-            {props.onBackup && <FilledButton onClick={props.onBackup}>导出当前人物卡</FilledButton>}
+            {props.onBackup && <FilledButton onClick={props.onBackup}>{props.backupLabel ?? "导出当前人物卡"}</FilledButton>}
           </>
         }
       >
-        <div className="kcc-store-dlg">
-          <p className="kcc-store-lead">
-            {failure.label}这次没能写入浏览器。你现在看到的内容还在，但刷新或关闭页面后就会丢失。
+        <div className="d4e-store-dlg">
+          <p className="d4e-store-lead">
+            {failure.label}这次没能写入{STORAGE_LABEL}。你现在看到的内容还在，但刷新或关闭页面后就会丢失。
           </p>
 
           {quota && (
-            <div className="kcc-store-gauge">
-              <div className="kcc-store-gauge-head">
-                <span className="kcc-store-gauge-label">
+            <div className="d4e-store-gauge">
+              <div className="d4e-store-gauge-head">
+                <span className="d4e-store-gauge-label">
                   <span className="material-symbols-outlined">database</span>
-                  浏览器存储占用
+                  {STORAGE_LABEL}占用
                 </span>
-                <span className="kcc-store-gauge-val">
+                <span className="d4e-store-gauge-val">
                   <b>{fmtBytes(failure.usage.used)}</b>
-                  <span className="kcc-store-gauge-total"> / {fmtBytes(failure.usage.total)}</span>
-                  <span className="kcc-store-gauge-pct">{failure.usage.percent.toFixed(1)}%</span>
+                  <span className="d4e-store-gauge-total"> / {fmtBytes(failure.usage.total)}</span>
+                  <span className="d4e-store-gauge-pct">{failure.usage.percent.toFixed(1)}%</span>
                 </span>
               </div>
               <div
-                className="kcc-store-gauge-bar"
+                className="d4e-store-gauge-bar"
                 role="img"
                 aria-label={"已使用 " + failure.usage.percent.toFixed(1) + "%"}
               >
-                <span className="kcc-store-gauge-fill" style={{ width: failure.usage.percent + "%" }} />
+                <span className="d4e-store-gauge-fill" style={{ width: failure.usage.percent + "%" }} />
               </div>
-              <p className="kcc-store-note">本次需要写入 {fmtBytes(failure.bytes)}，剩余空间放不下。</p>
+              <p className="d4e-store-note">本次需要写入 {fmtBytes(failure.bytes)}，剩余空间放不下。</p>
             </div>
           )}
 
-          <p className="kcc-store-tip">
+          <p className="d4e-store-tip">
             <span className="material-symbols-outlined">warning</span>
             <span>{tipOf(failure)}</span>
           </p>
 
-          {times > 1 && <p className="kcc-store-note">已连续 {times} 次没有保存成功。</p>}
+          {failure.detail && <p className="d4e-store-note">{failure.detail}</p>}
+
+          {times > 1 && <p className="d4e-store-note">已连续 {times} 次没有保存成功。</p>}
         </div>
       </SheetDialog>
     );
@@ -161,16 +175,16 @@ export default function StorageAlert(props: {
 
   // ---- 形态 ②：MD3 Snackbar ----
   return (
-    <div className="kcc-snackbar" role="alert" aria-live="assertive">
-      <span className="kcc-snackbar-text">
+    <div className="d4e-snackbar" role="alert" aria-live="assertive">
+      <span className="d4e-snackbar-text">
         {failure.label}未保存成功，刷新后会丢失{times > 1 ? "（已连续 " + times + " 次）" : ""}
       </span>
       {props.onBackup && (
-        <TextButton className="kcc-snackbar-action" onClick={props.onBackup}>
-          导出备份
+        <TextButton className="d4e-snackbar-action" onClick={props.onBackup}>
+          {props.backupLabel ?? "导出备份"}
         </TextButton>
       )}
-      <IconButton className="kcc-snackbar-close" aria-label="关闭提示" title="关闭提示" onClick={dismiss}>
+      <IconButton className="d4e-snackbar-close" aria-label="关闭提示" title="关闭提示" onClick={dismiss}>
         <span className="material-symbols-outlined">close</span>
       </IconButton>
     </div>

@@ -39,14 +39,14 @@ export default function MapBgDialog({ align, onAlign, cols, rows, onSetMapSize, 
             type="range"
             min={0.25}
             max={4}
-            step={0.01}
+            step={0.001}
             value={align.scale}
             onChange={(e) => setAlign({ scale: Number(e.target.value) })}
           />
           <span className="es-map-bg-step">
-            <button type="button" onClick={() => setAlign({ scale: Math.round((align.scale - 0.01) * 100) / 100 })} title="缩小 1%">−</button>
-            <b>{Math.round(align.scale * 100)}%</b>
-            <button type="button" onClick={() => setAlign({ scale: Math.round((align.scale + 0.01) * 100) / 100 })} title="放大 1%">+</button>
+            <button type="button" onClick={() => setAlign({ scale: Math.max(250, Math.round(align.scale * 1000) - 1) / 1000 })} title="缩小 0.1%">−</button>
+            <b>{(align.scale * 100).toFixed(1)}%</b>
+            <button type="button" onClick={() => setAlign({ scale: Math.min(4000, Math.round(align.scale * 1000) + 1) / 1000 })} title="放大 0.1%">+</button>
           </span>
         </label>
         <label className="es-map-bg-row">
@@ -61,7 +61,7 @@ export default function MapBgDialog({ align, onAlign, cols, rows, onSetMapSize, 
           />
           <span className="es-map-bg-step">
             <button type="button" onClick={() => setAlign({ offsetX: align.offsetX - 1 })} title="左移 1px">−</button>
-            <b>{align.offsetX}px</b>
+            <b>{Number(align.offsetX.toFixed(2))}px</b>
             <button type="button" onClick={() => setAlign({ offsetX: align.offsetX + 1 })} title="右移 1px">+</button>
           </span>
         </label>
@@ -77,8 +77,36 @@ export default function MapBgDialog({ align, onAlign, cols, rows, onSetMapSize, 
           />
           <span className="es-map-bg-step">
             <button type="button" onClick={() => setAlign({ offsetY: align.offsetY - 1 })} title="上移 1px">−</button>
-            <b>{align.offsetY}px</b>
+            <b>{Number(align.offsetY.toFixed(2))}px</b>
             <button type="button" onClick={() => setAlign({ offsetY: align.offsetY + 1 })} title="下移 1px">+</button>
+          </span>
+        </label>
+        <div className="es-map-bg-row">
+          <span>移动一格</span>
+          <div className="es-map-bg-shift" role="group" aria-label="水平移动背景">
+            <button type="button" className="es-map-bg-btn" aria-label="向左移动一格" title="向左移动一格" onClick={() => setAlign({ offsetX: align.offsetX - CELL })}>←</button>
+            <button type="button" className="es-map-bg-btn" aria-label="向右移动一格" title="向右移动一格" onClick={() => setAlign({ offsetX: align.offsetX + CELL })}>→</button>
+          </div>
+          <div className="es-map-bg-shift" role="group" aria-label="垂直移动背景">
+            <button type="button" className="es-map-bg-btn" aria-label="向上移动一格" title="向上移动一格" onClick={() => setAlign({ offsetY: align.offsetY - CELL })}>↑</button>
+            <button type="button" className="es-map-bg-btn" aria-label="向下移动一格" title="向下移动一格" onClick={() => setAlign({ offsetY: align.offsetY + CELL })}>↓</button>
+          </div>
+        </div>
+        <label className="es-map-bg-row">
+          <span>地图透明度</span>
+          <input
+            type="range"
+            aria-label="地图透明度"
+            min={0}
+            max={1}
+            step={0.05}
+            value={align.bgOpacity ?? 1}
+            onChange={(e) => setAlign({ bgOpacity: Number(e.target.value) })}
+          />
+          <span className="es-map-bg-step">
+            <button type="button" onClick={() => setAlign({ bgOpacity: Math.max(0, Math.round(((align.bgOpacity ?? 1) - 0.05) * 100) / 100) })} title="变淡 5%">−</button>
+            <b>{Math.round((align.bgOpacity ?? 1) * 100)}%</b>
+            <button type="button" onClick={() => setAlign({ bgOpacity: Math.min(1, Math.round(((align.bgOpacity ?? 1) + 0.05) * 100) / 100) })} title="加深 5%">+</button>
           </span>
         </label>
         <label className="es-map-bg-row">
@@ -98,8 +126,9 @@ export default function MapBgDialog({ align, onAlign, cols, rows, onSetMapSize, 
           </span>
         </label>
         <div className="es-map-bg-row">
-          <span>列数 / 行数</span>
+          <span>列数×行数</span>
           <input
+            aria-label="列数"
             className="es-map-bg-num"
             type="number"
             min={4}
@@ -109,6 +138,7 @@ export default function MapBgDialog({ align, onAlign, cols, rows, onSetMapSize, 
           />
           <span className="es-map-bg-sep">×</span>
           <input
+            aria-label="行数"
             className="es-map-bg-num"
             type="number"
             min={4}
@@ -125,6 +155,16 @@ export default function MapBgDialog({ align, onAlign, cols, rows, onSetMapSize, 
           title="在地图上框选印刷网格的一个方格，自动校准缩放与位置"
         >
           {calib ? "取消框选" : "框选校准"}
+        </button>
+        <button
+          type="button"
+          className="es-map-bg-btn es-map-bg-rotate"
+          title="背景图片顺时针旋转 90°，保持可视左上角不动"
+          aria-label={`背景图片顺时针旋转 90°，当前 ${align.rotation ?? 0}°`}
+          onClick={() => setAlign({ rotation: (((align.rotation ?? 0) + 90) % 360) as MapBgAlign["rotation"] })}
+        >
+          <span className="material-symbols-outlined" aria-hidden="true">rotate_90_degrees_cw</span>
+          {align.rotation ?? 0}°
         </button>
         <button className="es-map-bg-btn danger" onClick={onRemove} title="删除本地缓存并移除背景">
           移除背景

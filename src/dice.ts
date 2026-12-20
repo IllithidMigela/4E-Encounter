@@ -1,6 +1,13 @@
 // 统一投骰工具：解析 NdM+偏 / 纯数值 / +偏 表达式并掷骰
 import type { DiceResult } from "./types";
 
+export function drawFace(sides: number, rng = Math.random): number {
+  if (!Number.isSafeInteger(sides) || sides < 1) throw Error("骰子面数无效");
+  const sample = rng();
+  if (!(sample >= 0 && sample < 1)) throw Error("随机值超出范围");
+  return 1 + Math.floor(sample * sides);
+}
+
 /** 清洗伤害表达式：去掉伤害类型等尾部后缀与中文标点，仅保留先导数值/骰式 */
 function cleanExpr(expr: string): string {
   return expr.replace(/[，。、（）()【】\[\]\s·×]/g, "").trim();
@@ -19,11 +26,11 @@ export function parseDiceExpr(expr: string): { diceCount: number; diceSides: num
     const diceCount = m[1] ? parseInt(m[1], 10) : 1;
     const diceSides = parseInt(m[2], 10);
     const bonus = m[3] ? parseInt(m[3], 10) : 0;
-    if (diceCount <= 0 || diceSides <= 0) return null;
+    if (diceCount <= 0 || diceCount > 1000 || diceSides <= 0 || !Number.isSafeInteger(diceCount*diceSides+Math.abs(bonus))) return null;
     return { diceCount, diceSides, bonus };
   }
   // 纯数值（先导数字，忽略尾部类型字样）
-  if (/^[+-]?\d/.test(s)) return { diceCount: 0, diceSides: 0, bonus: parseInt(s, 10) };
+  if (/^[+-]?\d/.test(s) && Number.isSafeInteger(parseInt(s,10))) return { diceCount: 0, diceSides: 0, bonus: parseInt(s, 10) };
   return null;
 }
 
@@ -42,7 +49,7 @@ export function rollDiceExpr(expr: string): DiceResult | null {
   const parts: number[] = [];
   let sum = 0;
   for (let i = 0; i < p.diceCount; i++) {
-    const roll = 1 + Math.floor(Math.random() * p.diceSides);
+    const roll = drawFace(p.diceSides);
     parts.push(roll);
     sum += roll;
   }
@@ -58,22 +65,14 @@ export function rollDiceExpr(expr: string): DiceResult | null {
 
 /** 掷 d20（用于先攻与攻击） */
 export function rollD20(): DiceResult {
-  const v = 1 + Math.floor(Math.random() * 20);
+  const v = drawFace(20);
   return { total: v, parts: [v], expr: "1d20", nat20: v === 20, nat1: v === 1 };
 }
 
 /** 计算表达式「骰子全取最大」的重击伤害（4e 规则：骰子取最大，非翻倍） */
 export function maxDamage(expr: string): number {
-  const s = cleanExpr(expr);
-  const m = s.match(/^(\d*)d(\d+)([+-]\d+)?/);
-  if (m) {
-    const diceCount = m[1] ? parseInt(m[1], 10) : 1;
-    const diceSides = parseInt(m[2], 10);
-    const bonus = m[3] ? parseInt(m[3], 10) : 0;
-    return diceCount * diceSides + bonus;
-  }
-  if (/^[+-]?\d/.test(s)) return parseInt(s, 10);
-  return 0;
+  const p = parseDiceExpr(expr);
+  return p ? p.diceCount * p.diceSides + p.bonus : 0;
 }
 
 /** 把骰点列表格式化为展示串，如 3d6+2 → 「4, 1, 5(+2) = 12」 */

@@ -1013,6 +1013,12 @@ export function parseResistList(valueText: string): { map: Record<string, number
       map["all"] = Infinity;
       continue;
     }
+    // 全伤害抗力/易伤带数值：「全部 5」「所有伤害 10」
+    const mAll = p.match(/^(?:全部|所有(?:伤害)?)\s*(\d+)$/);
+    if (mAll) {
+      map["all"] = parseInt(mAll[1], 10);
+      continue;
+    }
     // N[点]类型 或 类型N
     let m = p.match(/^(\d+)\s*点?\s*(.+)$/);
     if (m) {
@@ -1033,10 +1039,10 @@ export function parseResistList(valueText: string): { map: Record<string, number
 
 // ---------- 怪物解析 ----------
 
-/** 体型 → 占格数（4e：中型=1，大型=2，巨型=4，超巨型=9；小型/微型=1） */
+/** 网格寻路使用整格边长，超小型在显示时缩为半格。 */
 export function sizeToSquares(sizeText: string): number {
-  if (/超巨型/.test(sizeText)) return 9;
-  if (/巨型/.test(sizeText)) return 4;
+  if (/超巨型/.test(sizeText)) return 4;
+  if (/巨型|超大型/.test(sizeText)) return 3;
   if (/大型/.test(sizeText)) return 2;
   return 1;
 }
@@ -1235,6 +1241,12 @@ export function parseCreature(entry: Entry): CombatantStats | null {
     mm = text.match(/速度\s*(\d+)/);
     if (mm) {
       stats.speed = parseInt(mm[1], 10);
+      // P1-1：移动模式最小解析（飞行/游泳/攀爬）——供移动规则「无视困难地形/越过深渊」判定
+      const modes = { ...(stats.movementModes ?? {}) };
+      if (/飞行/.test(text)) modes.fly = true;
+      if (/游泳/.test(text)) modes.swim = true;
+      if (/攀爬/.test(text)) modes.climb = true;
+      if (Object.keys(modes).length > 0) stats.movementModes = modes;
     }
     // 伤害修正数据行：''抗力'' 10火焰 / ''易伤'' 5闪电 / ''免疫'' 魅惑，睡眠，震慑 / 虚体
     mm = text.match(/抗力\s*([^；]+)/);
@@ -1662,6 +1674,15 @@ export function parseMonsterLibrary(entries: Entry[], classMap: CreatureClassMap
     const s = parseCreature(e);
     if (s) {
       s.id = e.id;
+      // 书目（展示/筛选用）：DDI 条目带 books[]（多书）；现有条目取 source（杂志带期号）
+      if (typeof e.source === "string" && e.source) {
+        const mag = typeof e.magazine === "string" && e.magazine ? ` ${e.magazine}` : "";
+        s.source = `${e.source}${mag}`;
+      }
+      if (Array.isArray(e.books) && e.books.length) {
+        const books = (e.books as unknown[]).filter((b): b is string => typeof b === "string" && !!b);
+        if (books.length) s.books = books;
+      }
       applyCreatureClass(s, classMap[s.name]);
       // 残留清洗：总表白名单未命中的元素召唤物，把误当物种的元素关键词归并为「元素生物」
       if (s.species && ELEMENTAL_SPECIES.has(s.species)) s.species = "元素生物";

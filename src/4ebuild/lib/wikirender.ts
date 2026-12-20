@@ -2,10 +2,17 @@
 export function wikiToHtml(text: string, fields: Record<string, string>): string {
   return text
     .replace(/<div class="sidebar">[\s\S]*?<\/div>/g, "") // 剥离词条侧边栏块（如守望者形态威能等补充说明），不混入角色卡正文
+    // `^^…^^` 是 TiddlyWiki 的注记标记：官方仪式/威能抬头用它夹来源与期号（`^^PH2^^`），
+    // 内容（书籍代号）由卡片抬头统一展示，正文里再出现就只剩一对没人读得懂的符号。
+    // 先整块删掉连标记带内容，再兜底清掉落单的 `^^`。
+    .replace(/\^\^[^\n]{0,140}?\^\^/g, "")
+    .replace(/\^\^/g, "")
     .replace(/<<[^>]+>>/g, "")
     .replace(/<\$[^>]*\/?>/g, "")
     .replace(/@@\.\w+\s*/g, "")
     .replace(/^@@\s*$/gm, "")
+    // classTrait 的 """ 是块定界符而非正文；卡片/编辑器预览直接渲染时不能显示出来
+    .replace(/^[ \t]*"""[ \t]*$/gm, "")
     .replace(/\{\{!!([^}]+)\}\}/g, (_m, n: string) => String(fields[n] ?? ""))
     .replace(/\{\{[^}]+\}\}/g, "") // 剔除 {{标题}} 转clusion（内容在独立词条中）
     .replace(/\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
@@ -16,6 +23,17 @@ export function wikiToHtml(text: string, fields: Record<string, string>): string
     .replace(/^!{2} (.+)$/gm, "<h5>$1</h5>")
     .replace(/^! (.+)$/gm, "<h4>$1</h4>")
     .replace(/^\s*-{3,}\s*$/gm, "");
+}
+
+/**
+ * 生物数据块（<div class=creature>）渲染用的宏字段。
+ *
+ * 官方生物正文的标题行写作 `{{!!title}}`，WiKi 里由页面标题代入；而生物条目的 fields 里
+ * 没有 title 字段，于是宏展开成空串，卡片顶部就只剩档位标签（如「魔宠」）而没有名字。
+ * 这里用条目名兜底——怪物词条的正文由管线渲染，本来就把名字写进去了，两边自此一致。
+ */
+export function creatureBlockFields(name: string, fields?: Record<string, string>): Record<string, string> {
+  return { ...(fields ?? {}), title: fields?.title || name };
 }
 
 // @@.classTrait """...""" 引言块
@@ -51,6 +69,12 @@ export function raceTraitHtml(text: string): string | undefined {
   return lines.join("\n").trim();
 }
 
+// classTrait 块的自动头部槽行（由种族数据字段派生，不是可编辑特性）：
+// 车卡「简洁」模式据此剔除、编辑器反解时据此排除。
+export const RACE_HEADER_NAMES: ReadonlySet<string> = new Set([
+  "平均身高", "平均体重", "属性调整", "体型", "速度", "视觉", "语言", "技能奖励",
+]);
+
 // 解析 classTrait 里的 ''名称：''正文 条目（用于亚种替换交互，按名称定位可替换的种族特性）
 export interface RaceTraitLine {
   name: string;
@@ -66,10 +90,11 @@ export function parseRaceTraitLines(classTraitBody: string): RaceTraitLine[] {
   for (let i = 0; i < segs.length; i++) {
     const end = i + 1 < segs.length ? segs[i + 1].start : classTraitBody.length;
     const body = classTraitBody.slice(segs[i].end, end).replace(/^\s*$/gm, "").trim();
-    if (body) {
-      const replaces = body.match(/替代「([^」]+)」/)?.[1];
-      out.push({ name: segs[i].name, body, ...(replaces ? { replaces } : {}) });
-    }
+    // 只填了名称、正文尚空的行也要保留：否则编辑器里刚写下的特性行会在预览/车卡上凭空消失。
+    // 8 个自动头部槽行例外——它们由种族数据字段派生，无值时应整体缺席而不是渲染成空标题。
+    if (!body && (!segs[i].name || RACE_HEADER_NAMES.has(segs[i].name))) continue;
+    const replaces = body.match(/替代「([^」]+)」/)?.[1];
+    out.push({ name: segs[i].name, body, ...(replaces ? { replaces } : {}) });
   }
   return out;
 }
@@ -78,7 +103,13 @@ export function parseRaceTraitLines(classTraitBody: string): RaceTraitLine[] {
 export function raceBodyHtml(text: string): string | undefined {
   const m = text.match(/@@\.classTrait\s+"""[\s\S]*?"""/);
   if (!m || m.index === undefined) return undefined;
-  const rest = text.slice(m.index + m[0].length).trim();
+  const rest = text.slice(m.index + m[0].length)
+    // 剥离指令行（classTrait 的收尾 @@、@@.indent 等）：它们是排版指令不是正文，
+    // 若留给 splitRaceLore，会被当成首个「!! 」标题之前的引言，渲染出一个只有空白的「种族背景」折叠。
+    .replace(/^[ \t]*@@(?:\.\w+)?[ \t]*$/gm, "")
+    // 剥离独立的 {{威能名}} 转clusion 行：威能由条目列表/特性行承载，正文不重复展示。
+    .replace(/^[ \t]*\{\{[^}]+\}\}[ \t]*$/gm, "")
+    .trim();
   return rest.length > 0 ? rest : undefined;
 }
 
@@ -106,7 +137,9 @@ export function splitRaceLore(body: string): RaceLoreSection[] {
   for (let i = 0; i < heads.length; i++) {
     const end = i + 1 < heads.length ? heads[i + 1].index : body.length;
     const secBody = body.slice(heads[i].index, end).replace(/^!!\s+.+$/m, "").replace(/^\s*$/gm, "").trim();
-    if (secBody) out.push({ title: heads[i].title, body: secBody });
+    // 有标题即保留：只写了标题、正文还没填的小节也要出现在预览里（否则「角色扮演」这类
+    // 已选标题的块会整体消失，表现为「点了标题没反应」）。
+    if (secBody || heads[i].title) out.push({ title: heads[i].title, body: secBody });
   }
   return out;
 }
@@ -490,7 +523,12 @@ export function parseClassFeatureOptions(body: string | undefined): ClassFeature
     });
   } else if (labelOpts.length >= 2) {
     firstIdx = labelOpts[0].index;
-    options = labelOpts.map((o) => ({ label: o.label, desc: o.desc }));
+    // 同级粗体选项之后的三级说明章节可能也含粗体术语，不属于选择列表。
+    const boundary = body.slice(labelOpts[1].index).search(/\n!!!\s/);
+    const end = boundary < 0 ? body.length : labelOpts[1].index + boundary;
+    options = labelOpts.filter(o => o.index < end).map(o => ({
+      label: o.label, desc: o.desc.split(/\n!!!\s/)[0].trim(),
+    }));
   } else if (slashOpts.length >= 2) {
     // E 形态：行首「//选项名：//」斜体条目作为选项（混职督军「督军领导」）
     firstIdx = slashOpts[0].index;

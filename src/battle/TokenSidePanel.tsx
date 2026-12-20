@@ -1,13 +1,14 @@
 // 棋子栏（右栏）：场景（图标+规则+万律出）/ 怪物与角色（复用 SidePanel 属性块；角色右上角「打开角色卡」+ 车卡器速览面板）
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import type { AttackOption, Combatant, TerrainTool } from "../types";
 import { TERRAIN_TOOLS } from "../types";
 import SidePanel from "../SidePanel";
 import OverviewView from "../4ebuild/OverviewView";
 import { useGlance } from "../4ebuild/overview/derive";
 import type { Entry } from "../4ebuild/data/types";
-import { migrateCharacter, type Character } from "../4ebuild/sheet/character";
+import { migrateCharacter, type Character, type DefenseKey } from "../4ebuild/sheet/character";
 import { pcPowerToAttack } from "./pcPower";
+import { defModOf } from "../engine";
 import ThemeScope from "../carbuild/ThemeScope";
 import "../4ebuild/sheet.css";
 import "../4ebuild/sheet-glance.css";
@@ -26,6 +27,8 @@ interface Props {
   onSelectAttack: (cid: string, attack: AttackOption) => void;
   onOpenCharacter: (c: Combatant) => void;
   onOpenRules: (keyword: string) => void;
+  /** 未选中可展示棋子时的空态提示（怪物 / 角色详情分栏用） */
+  emptyText?: string;
 }
 
 // 场景画笔 → 万律书检索关键词
@@ -41,7 +44,39 @@ const SCENE_RULE_KW: Record<string, string> = {
   dark: "黑暗",
 };
 
-export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onSelectAttack, onOpenCharacter, onOpenRules }: Props) {
+export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onSelectAttack, onOpenCharacter, onOpenRules, emptyText }: Props) {
+  /** 棋子栏顶部改名：内联编辑当前棋子名字（PC 同时同步速览角色名） */
+  const [renaming, setRenaming] = useState(false);
+  const [nameDraft, setNameDraft] = useState("");
+  const cancelRenameRef = useRef(false);
+
+  useEffect(() => {
+    setRenaming(false);
+    setNameDraft(c?.name ?? "");
+    cancelRenameRef.current = false;
+  }, [c?.cid]);
+
+  const commitName = () => {
+    if (!c) return;
+    if (cancelRenameRef.current) {
+      cancelRenameRef.current = false;
+      setNameDraft(c.name);
+      setRenaming(false);
+      return;
+    }
+    const next = nameDraft.trim();
+    if (next && next !== c.name) {
+      onPatchCid(c.cid, {
+        name: next,
+        // PC 的速览/角色卡读 rawChar.name，改名时一并写回，避免两处名字不一致
+        ...(c.rawChar ? { rawChar: { ...c.rawChar, name: next } } : {}),
+      });
+    } else {
+      setNameDraft(c.name);
+    }
+    setRenaming(false);
+  };
+
   // 场景画笔被选中时：优先展示该场景的规则说明（即便未选中棋子也可展示）
   const scene = sceneTool ? TERRAIN_TOOLS.find((t) => t.key === sceneTool) : undefined;
 
@@ -62,11 +97,52 @@ export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onAp
         </div>
       );
     }
-    return <div className="es-side-empty">从布置桌面选择场景 / 怪物 / 角色，或点击地图上的棋子查看详情与操作</div>;
+    return <div className="es-side-empty">{emptyText ?? "从布置桌面选择场景 / 怪物 / 角色，或点击地图上的棋子查看详情与操作"}</div>;
   }
+
+  const nameBar = (
+    <div className="es-side-namebar">
+      {renaming ? (
+        <input
+          className="es-side-namebar-input"
+          value={nameDraft}
+          autoFocus
+          title="修改棋子名字：Enter 保存，Esc 取消"
+          onFocus={(e) => e.currentTarget.select()}
+          onChange={(e) => setNameDraft(e.target.value)}
+          onBlur={commitName}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              e.currentTarget.blur();
+            } else if (e.key === "Escape") {
+              cancelRenameRef.current = true;
+              e.currentTarget.blur();
+            }
+          }}
+        />
+      ) : (
+        <>
+          <span className="es-side-namebar-name" title={c.name}>{c.name}</span>
+          <button
+            className="es-side-namebar-edit"
+            title="修改棋子名字（不影响先攻、绑定等引用）"
+            onClick={() => {
+              cancelRenameRef.current = false;
+              setNameDraft(c.name);
+              setRenaming(true);
+            }}
+          >
+            改名
+          </button>
+        </>
+      )}
+    </div>
+  );
 
   return (
     <div className="es-token-side">
+      {nameBar}
       {c.kind === "pc" && c.rawChar ? (
         <>
           <button className="es-open-char" onClick={() => onOpenCharacter(c)} title="打开角色卡">
@@ -156,6 +232,11 @@ function TokenGlance({ c, onPatchCid, onSelectAttack }: { c: Combatant; onPatchC
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [c.hp, c.surgesLeft, c.tempHp, c.actionPoints, c.deathSaveFails, c.secondWindUsed]);
 
+  // 棋子改名 → 速览角色名同步（速览标题读 char.name）
+  useEffect(() => {
+    setCharState((prev) => (prev.name === c.name ? prev : { ...prev, name: c.name }));
+  }, [c.name]);
+
   // 速览 → 战斗（防抖写回）
   useEffect(() => {
     if (!dirtyRef.current) return;
@@ -186,10 +267,21 @@ function TokenGlance({ c, onPatchCid, onSelectAttack }: { c: Combatant; onPatchC
     onSelectRef.current(c.cid, a);
   }, [glance, c.cid]);
 
+  // D-065：把战斗效果里的防御修正（effects[].defMods，如 AC-2）显示到速览的「临时加值」上。
+  // 只显示、不写回角色卡；只注入非零项，未受影响的防御仍用角色卡上的手动临时加值。
+  const defTempOverride = useMemo(() => {
+    const out: Partial<Record<DefenseKey, number>> = {};
+    for (const k of ["ac", "fort", "ref", "will"] as DefenseKey[]) {
+      const v = defModOf(c, k);
+      if (v !== 0) out[k] = v;
+    }
+    return Object.keys(out).length > 0 ? out : undefined;
+  }, [c.effects]);
+
   return (
     <div className="es-4e es-token-glance">
       <ThemeScope>
-        <OverviewView layout="single" char={char} setChar={setChar} onUsePower={usePower} />
+        <OverviewView layout="single" char={char} setChar={setChar} onUsePower={usePower} defTempOverride={defTempOverride} />
       </ThemeScope>
     </div>
   );

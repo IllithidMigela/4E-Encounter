@@ -24,6 +24,15 @@ export function logEvt(kind: Entry["kind"], text: string): void {
   }
 }
 
+/** 清空统一日志缓冲（新建地图 / 开始记录先攻时调用，保证本场遭遇的记录从先攻开始） */
+export function resetDiagLog(): void {
+  try {
+    buffer = [];
+  } catch {
+    /* 清空失败不影响功能 */
+  }
+}
+
 /** 打印到控制台的一份快照文本（用于开发者直接在终端看，同时进日志由 wraps 负责） */
 
 export function installDiagLog(): void {

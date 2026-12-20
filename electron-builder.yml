@@ -1,0 +1,34 @@
+appId: com.dnd4e.fightflow
+productName: 4E遭遇模拟器
+copyright: D&D 4E 中文社区
+
+directories:
+  output: release
+  buildResources: build
+
+# 只带渲染层产物与桌面外壳；源码、脚本、测试不进包
+# 渲染层依赖已由 Vite 打进 dist，主进程只用 Node 内置模块，故排除 node_modules（约 60MB）
+files:
+  - dist/**/*
+  - desktop/**/*
+  - package.json
+  - "!node_modules/**/*"
+
+# 绿色版：关掉 asar，产物就是「文件夹 + exe」，dist/desktop 以普通文件放在 resources/app 下。
+# 这样运行中也能原地替换 dist（热更新渲染层），asar 打包后做不到。
+asar: false
+compression: normal
+
+# 产物名用 ASCII，避免中文与【4】路径在部分工具链里出问题
+# scripts/desktop-green.mjs 将绿色版与同构建的网页版放入同一版本目录
+artifactName: 4E-FightFlow-${version}-portable.${ext}
+
+win:
+  target:
+    - target: portable
+      arch:
+        - x64
+  icon: build/icon.png
+
+portable:
+  artifactName: 4E-FightFlow-${version}-portable.${ext}

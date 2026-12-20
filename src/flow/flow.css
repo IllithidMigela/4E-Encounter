@@ -1,0 +1,68 @@
+/* FightFlow 实验页与工作流视图样式（独立，不影响旧页面） */
+.fl { height: 100vh; display: flex; flex-direction: column; background: #f5f6f8; color: #23262b; font: 14px/1.6 "Segoe UI", "PingFang SC", sans-serif; }
+.fl h1 { font-size: 18px; margin: 0; }
+.fl h2 { font-size: 13px; margin: 0 0 8px; color: #5b6472; font-weight: 600; }
+.fl-head { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; background: #fff; border-bottom: 1px solid #e3e6ea; }
+.fl-head p { margin: 2px 0 0; color: #6b7480; font-size: 12px; }
+.fl-body { flex: 1; display: flex; min-height: 0; }
+.fl-side { width: 360px; overflow: auto; padding: 16px; background: #fff; border-right: 1px solid #e3e6ea; }
+.fl-side section { margin-bottom: 22px; }
+.fl-main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+.fl-row { display: flex; gap: 8px; margin-bottom: 8px; }
+.fl-row input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid #d4d9e0; border-radius: 8px; font: inherit; }
+.fl-btn { display: block; width: 100%; margin-bottom: 8px; padding: 7px 12px; border: 1px solid #d4d9e0; border-radius: 8px; background: #fff; cursor: pointer; font: inherit; text-align: left; }
+.fl-btn:hover { background: #f0f2f5; }
+.fl-btn.primary { background: #2f5fd0; border-color: #2f5fd0; color: #fff; width: auto; }
+.fl-row .fl-btn { width: auto; margin-bottom: 0; white-space: nowrap; }
+.fl-muted { color: #8a93a0; font-size: 12px; }
+.fl-token { border: 1px solid #e3e6ea; border-radius: 10px; padding: 8px 10px; margin-bottom: 8px; }
+.fl-token-head { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; }
+.fl-state { display: flex; gap: 8px; margin-top: 6px; font-size: 12px; }
+.fl-dot { width: 8px; height: 8px; border-radius: 50%; margin-top: 6px; background: #6d87c4; flex: none; }
+.fl-dot.special { background: #2e9e6b; }
+.fl-points { display: flex; flex-wrap: wrap; gap: 6px; }
+.fl-point { border: 1px solid #d4d9e0; background: #fff; border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; }
+.fl-point:hover { background: #eef2f8; }
+.fl-point.now { background: #2f5fd0; border-color: #2f5fd0; color: #fff; }
+.fl-segs { display: flex; gap: 8px; padding: 12px 16px; overflow-x: auto; background: #fff; border-bottom: 1px solid #e3e6ea; }
+.fl-seg { border: 1px solid #d4d9e0; background: #fff; border-radius: 8px; padding: 4px 10px; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.fl-seg.active { background: #2f5fd0; color: #fff; border-color: #2f5fd0; }
+.fl-detail { padding: 12px 20px; background: #fff; border-top: 1px solid #e3e6ea; min-height: 110px; max-height: 200px; overflow: auto; }
+.fl-detail p { margin: 4px 0; }
+.fl-change { color: #2e6b4f; }
+.fl-tag { font-size: 11px; padding: 1px 8px; border-radius: 999px; background: #e8edf7; color: #41548c; }
+.fl-tag.special { background: #e2f5ec; color: #22714f; }
+
+/* AI 编译面板 */
+.ai { margin-bottom: 22px; padding-bottom: 16px; border-bottom: 1px solid #e3e6ea; }
+.ai-cfg-toggle { float: right; border: none; background: none; color: #2f5fd0; cursor: pointer; font-size: 12px; }
+.ai-cfg label { display: block; font-size: 12px; color: #5b6472; margin-bottom: 6px; }
+.ai-cfg input { display: block; width: 100%; box-sizing: border-box; padding: 5px 8px; border: 1px solid #d4d9e0; border-radius: 6px; font: inherit; }
+.ai-text { width: 100%; box-sizing: border-box; border: 1px solid #d4d9e0; border-radius: 8px; padding: 8px; font: inherit; resize: vertical; margin-bottom: 8px; }
+.ai-error { color: #a83a3a; font-size: 12px; margin-top: 6px; white-space: pre-wrap; }
+.ai-result { margin-top: 10px; }
+.ai-result pre { background: #f0f2f5; border-radius: 8px; padding: 8px; font-size: 11px; overflow: auto; max-height: 240px; }
+.ai-manual { color: #9a6a1f; font-size: 12px; margin: 4px 0; }
+.ai-json { font-family: Consolas, monospace; font-size: 11px; }
+.ai-lib { margin-top: 14px; }
+.ai-lib-row { display: flex; gap: 6px; align-items: center; font-size: 12px; margin-bottom: 4px; }
+.ai-lib-row span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-lib-row button { border: 1px solid #d4d9e0; background: #fff; border-radius: 6px; cursor: pointer; padding: 1px 8px; }
+.fl-row select { flex: 1; min-width: 0; border: 1px solid #d4d9e0; border-radius: 8px; padding: 5px 8px; font: inherit; }
+
+/* N8N 风格画布 */
+.fv-canvas { flex: 1; overflow: auto; background-color: #f5f6f8; background-image: radial-gradient(#d6dbe3 1px, transparent 1px); background-size: 20px 20px; }
+.fv-empty { padding: 40px; color: #8a93a0; }
+.fv-link { fill: none; stroke: #b4bdc9; stroke-width: 1.6; }
+.fv-branch { stroke-dasharray: 4 3; }
+.fv-node { cursor: pointer; }
+.fv-node rect { fill: #fff; stroke: #93a3c4; stroke-width: 1.6; }
+.fv-node.special rect { stroke: #2e9e6b; fill: #f2fbf6; }
+.fv-node.manual rect, .fv-node .fv-manual { fill: #b26a21; }
+.fv-node.manual rect { fill: #fff8ef; stroke: #d9903f; }
+.fv-node.skipped rect { stroke-dasharray: 5 4; }
+.fv-node.skipped { opacity: 0.6; }
+.fv-node.selected rect { stroke: #2f5fd0; stroke-width: 2.6; }
+.fv-title { font: 600 13px "Segoe UI", "PingFang SC", sans-serif; fill: #23262b; }
+.fv-sub { font: 11px "Segoe UI", "PingFang SC", sans-serif; fill: #7b8492; }
+.fv-manual { font: 11px "Segoe UI", "PingFang SC", sans-serif; }

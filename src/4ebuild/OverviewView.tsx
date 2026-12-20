@@ -2,9 +2,10 @@
 // 版式上不再是一堆独立卡片，而是一块完整的 MD3 surface（顶部状态条 + 分隔线网格分区），
 // 上半区数值追踪（生命 / 攻击伤害 / 防御 / 属性），下半区资源追踪（威能 / 专长 / 装备）。
 // 所有改动直接写回人物卡，与人物页实时同步。
+import { platform } from "@platform";
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
-import { emptyGlance, type Character, type PowerSlots } from "./sheet/character";
+import { emptyGlance, type Character, type DefenseKey, type PowerSlots } from "./sheet/character";
 import type { Entry } from "./data/types";
 import { safeSetItem } from "./lib/storage";
 import { hybridPowerPoints, psionicPowerPoints } from "./sheet/powerpoints";
@@ -12,6 +13,7 @@ import SheetDialog from "./components/SheetDialog";
 import { FilledButton, TextButton } from "./components/md";
 import { useGlance } from "./overview/derive";
 import GlanceVitals from "./overview/GlanceVitals";
+import GlanceNote from "./overview/GlanceNote";
 import { GlanceAbilities, GlanceAttacks, GlanceDefenses, type RollAct } from "./overview/GlanceCombat";
 import { rollExpr, fmtSigned, type RollResult } from "./overview/dice";
 import { GlanceFeats, GlanceItems, GlancePowers, featUsageTag } from "./overview/GlanceResources";
@@ -23,22 +25,24 @@ interface Props {
   setChar: Dispatch<SetStateAction<Character>>;
   /** 遭遇模拟器注入：速览威能 chip 的 ⚔ 攻击入口；缺省（车卡器纯速览）不显示攻击按钮 */
   onUsePower?: (p: Entry) => void;
+  /** 遭遇模拟器注入：战斗效果里的防御修正（只显示到「临时加值」，不写回角色卡） */
+  defTempOverride?: Partial<Record<DefenseKey, number>>;
 }
 
 const POWER_CATS: (keyof PowerSlots)[] = ["atWill", "encounter", "daily", "utility", "special"];
 
-export default function OverviewView({ layout, char, setChar, onUsePower }: Props) {
+export default function OverviewView({ layout, char, setChar, onUsePower, defTempOverride }: Props) {
   const d = useGlance(char);
   const { toast, show } = useToast();
   const [rest, setRest] = useState<null | "short" | "long">(null);
   const [restSurges, setRestSurges] = useState(0);
   // 点数字时是直接掷骰还是复制骰子指令（记住上次选择）
-  const [rollMode, setRollMode] = useState<"roll" | "cmd">(() => (localStorage.getItem("kcc-glance-roll") === "cmd" ? "cmd" : "roll"));
+  const [rollMode, setRollMode] = useState<"roll" | "cmd">(() => (platform.storage.getItem("4enext-glance-roll") === "cmd" ? "cmd" : "roll"));
   const [roll, setRoll] = useState<RollResult | null>(null);
 
   function switchMode(m: "roll" | "cmd") {
     setRollMode(m);
-    safeSetItem("kcc-glance-roll", m);
+    safeSetItem("4enext-glance-roll", m);
   }
   const act: RollAct = {
     mode: rollMode,
@@ -150,11 +154,35 @@ export default function OverviewView({ layout, char, setChar, onUsePower }: Prop
       <div className="gl-shell">
         <header className="gl-bar">
           <div className="gl-bar-id">
-            <span className="gl-bar-name">{char.name || "未命名角色"}</span>
-            <span className="gl-bar-sub">
-              Lv{char.level}
-              {d.raceName ? " · " + d.raceName : ""}
-              {d.className ? " · " + d.className : ""}
+            {/* 身份与常查数值连成一行：名字 · 等级/种族/职业 · 先攻 / 被动侦查 / 被动洞察 / 移动力 */}
+            <span className="gl-bar-line">
+              <span className="gl-bar-name">{char.name || "未命名角色"}</span>
+              <span className="gl-bar-sub">
+                Lv{char.level}
+                {d.raceName ? " · " + d.raceName : ""}
+                {d.className ? " · " + d.className : ""}
+              </span>
+              <button
+                type="button"
+                className="gl-qs"
+                title={rollMode === "cmd" ? "点击复制先攻指令" : "点击掷先攻"}
+                onClick={() => act.run("先攻", "d20" + fmtSigned(d.initiative))}
+              >
+                <span className="gl-qs-label">先攻</span>
+                <span className="gl-qs-val">{fmtSigned(d.initiative)}</span>
+              </button>
+              <span className="gl-qs static" title="被动侦查 = 10 + 侦查技能加值">
+                <span className="gl-qs-label">被动侦查</span>
+                <span className="gl-qs-val">{d.passivePerception}</span>
+              </span>
+              <span className="gl-qs static" title="被动洞察 = 10 + 洞察技能加值">
+                <span className="gl-qs-label">被动洞察</span>
+                <span className="gl-qs-val">{d.passiveInsight}</span>
+              </span>
+              <span className="gl-qs static" title="移动力（种族基础速度 + 各类加值 − 重甲减值）">
+                <span className="gl-qs-label">移动</span>
+                <span className="gl-qs-val">{d.speedText}</span>
+              </span>
             </span>
           </div>
           <div className="gl-bar-res">
@@ -200,8 +228,8 @@ export default function OverviewView({ layout, char, setChar, onUsePower }: Prop
         )}
 
         <div className="glance-main">
-            <div className="gl-body">
-              <div className="gl-sub">
+          <div className="gl-body">
+          <div className="gl-sub">
             <span className="material-symbols-outlined">monitoring</span>数值追踪
             <div className="md3-seg gl-mode" role="group" aria-label="点击数值时的行为">
               <button type="button" className={"md3-seg-btn" + (rollMode === "roll" ? " on" : "")} aria-pressed={rollMode === "roll"} title="点击数值直接掷骰并显示结果" onClick={() => switchMode("roll")}>
@@ -213,7 +241,7 @@ export default function OverviewView({ layout, char, setChar, onUsePower }: Prop
             </div>
           </div>
           <GlanceVitals char={char} setChar={setChar} d={d} />
-          <GlanceDefenses char={char} setChar={setChar} d={d} />
+          <GlanceDefenses char={char} setChar={setChar} d={d} defTempOverride={defTempOverride} />
           <GlanceAttacks char={char} setChar={setChar} d={d} act={act} />
           <GlanceAbilities d={d} act={act} />
 
@@ -226,39 +254,40 @@ export default function OverviewView({ layout, char, setChar, onUsePower }: Prop
             <GlanceFeats char={char} setChar={setChar} d={d} />
             <GlanceItems char={char} setChar={setChar} d={d} />
           </div>
+          {/* 备注通栏收在面板最底部：跑团时随手记的东西，不挤占上面几块的比例 */}
+          <GlanceNote char={char} setChar={setChar} />
+          </div>
 
-            </div>
-
-        <nav className="glance-nav" aria-label="分区导航">
-          <button
-            type="button"
-            className="glance-nav-btn glance-nav-top"
-            title="回到顶部"
-            onClick={() => document.querySelector(".glance")?.scrollIntoView({ behavior: "smooth", block: "start" })}
-          >
-            <span className="material-symbols-outlined">vertical_align_top</span>
-          </button>
-          {[
-            { label: "生命", target: "z-vit" },
-            { label: "防御", target: "z-def" },
-            { label: "攻击", target: "z-atk" },
-            { label: "属性", target: "z-abi" },
-            { label: "威能", target: "z-pow" },
-            { label: "专长", target: "z-feat" },
-            { label: "物品", target: "z-item" },
-          ].map((item) => (
+          <nav className="glance-nav" aria-label="分区导航">
             <button
-              key={item.target}
               type="button"
-              className="glance-nav-btn"
-              title={item.label}
-              onClick={() => document.querySelector("." + item.target)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              className="glance-nav-btn glance-nav-top"
+              title="回到顶部"
+              onClick={() => document.querySelector(".glance")?.scrollIntoView({ behavior: "smooth", block: "start" })}
             >
-              {item.label}
+              <span aria-hidden="true">↑</span>
             </button>
-          ))}
-        </nav>
-      </div>
+            {[
+              { label: "生命", target: "z-vit" },
+              { label: "防御", target: "z-def" },
+              { label: "攻击", target: "z-atk" },
+              { label: "属性", target: "z-abi" },
+              { label: "威能", target: "z-pow" },
+              { label: "专长", target: "z-feat" },
+              { label: "物品", target: "z-item" },
+            ].map((item) => (
+              <button
+                key={item.target}
+                type="button"
+                className="glance-nav-btn"
+                title={item.label}
+                onClick={() => document.querySelector("." + item.target)?.scrollIntoView({ behavior: "smooth", block: "start" })}
+              >
+                {item.label}
+              </button>
+            ))}
+          </nav>
+        </div>
       </div>
 
       {rest === "short" && createPortal((

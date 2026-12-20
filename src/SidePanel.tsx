@@ -24,7 +24,7 @@ interface Props {
 const SIZE_CN: Record<number, string> = { 1: "中型", 2: "大型", 4: "巨型", 9: "超巨型" };
 
 // 技能按动作分区的展示顺序
-const KIND_ORDER: AttackKind[] = ["trait", "aura", "standard", "move", "minor", "free", "immediate"];
+const KIND_ORDER: AttackKind[] = ["trait", "aura", "standard", "move", "minor", "free", "immediate", "none"];
 
 function groupPowers(attacks: AttackOption[]): { kind: AttackKind; items: AttackOption[] }[] {
   const g = new Map<AttackKind, AttackOption[]>();
@@ -139,7 +139,12 @@ export default function SidePanel({ c, onPatch, onApplyDamage, onApplyHeal, onUs
                 {a.damageExpr && <span className="estk-pdmg">{a.damageExpr}</span>}
                 <span className="estk-pops">
                   {!readOnly && (
-                    <button className="estk-attack" disabled={exhausted} title={exhausted ? `已用尽（${flabel}威能），休息/充能后恢复` : "选中此威能，在地图上点选目标"} onClick={() => onSelectAttack(c.cid, a)}>⚔</button>
+                    <button
+                      className="estk-attack"
+                      disabled={exhausted}
+                      title={exhausted ? `已用尽（${flabel}威能），休息/充能后恢复` : "选中此威能，在地图上点选目标"}
+                      onClick={() => onSelectAttack(c.cid, a)}
+                    >⚔</button>
                   )}
                   {!readOnly && <button className="estk-edit" onClick={() => setEditAttack(editAttack === a.key ? null : a.key)}>✎</button>}
                   {!readOnly && <button className="estk-del" onClick={() => removeAttack(a.key)}>×</button>}

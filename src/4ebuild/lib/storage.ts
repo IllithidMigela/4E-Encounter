@@ -1,3 +1,4 @@
+import { platform } from "@platform";
 import type { Character } from "../sheet/character";
 
 export interface SavedCard {
@@ -7,8 +8,8 @@ export interface SavedCard {
   updatedAt: number;
 }
 
-const CARDS_KEY = "kcc.cards.v1";
-const ACTIVE_KEY = "kcc.activeCard.v1";
+const CARDS_KEY = "4enext.cards.v1";
+const ACTIVE_KEY = "4enext.activeCard.v1";
 
 export function uid(): string {
   return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -16,7 +17,7 @@ export function uid(): string {
 
 export function loadCards(): SavedCard[] {
   try {
-    const raw = localStorage.getItem(CARDS_KEY);
+    const raw = platform.storage.getItem(CARDS_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -37,7 +38,7 @@ export function saveCards(cards: SavedCard[]): boolean {
 
 export function loadActiveId(): string | undefined {
   try {
-    return localStorage.getItem(ACTIVE_KEY) ?? undefined;
+    return platform.storage.getItem(ACTIVE_KEY) ?? undefined;
   } catch {
     return undefined;
   }
@@ -48,8 +49,8 @@ export function saveActiveId(id: string): boolean {
   return safeSetItem(ACTIVE_KEY, id);
 }
 
-// localStorage 容量估算：按 UTF-16 码元统计（含 key + value），近似各浏览器配额口径。
-const LS_MAX = 5 * 1024 * 1024; // 通用上限约 5MB
+// 容量口径由平台实现给出：网页端 = 浏览器约 5MB 配额；桌面端 = 本地数据文件的磁盘容量估值。
+// 两端的统计口径一致（UTF-16 码元，含 key + value），所以这里的百分比仍然可比。
 
 export interface StorageUsage {
   used: number;   // 已用字节（UTF-16 码元数）
@@ -59,21 +60,14 @@ export interface StorageUsage {
 }
 
 export function localStorageUsage(): StorageUsage {
-  let used = 0;
-  let keys = 0;
-  try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!k) continue;
-      const v = localStorage.getItem(k) ?? "";
-      used += k.length + v.length;
-      keys++;
-    }
-  } catch {
-    /* ignore */
-  }
-  return { used, total: LS_MAX, percent: Math.min(100, (used / LS_MAX) * 100), keys };
+  const { used, total, keys } = platform.storage.usage();
+  return { used, total, percent: total > 0 ? Math.min(100, (used / total) * 100) : 0, keys };
 }
+
+/** 存储位置的用户可读名称（网页端「浏览器缓存」/ 桌面端「本地数据文件」）。 */
+export const STORAGE_LABEL: string = platform.storage.label;
+/** 存储位置的一句话说明，用于设置页「缓存占用」板块。没有说明的平台（网页端）取空串，由调用方跳过渲染。 */
+export const STORAGE_HINT: string = platform.storage.hint ?? "";
 
 export function fmtBytes(n: number): string {
   if (n < 1024) return n + " B";
@@ -83,7 +77,7 @@ export function fmtBytes(n: number): string {
 
 // ===== 缓存明细：把 localStorage 的键按用途分组，供私设页「浏览器缓存」板块直观展示 =====
 
-export type StorageGroupKey = "homebrew" | "cards" | "appearance" | "other";
+export type StorageGroupKey = "homebrew" | "cards" | "encounter" | "appearance" | "other";
 
 export interface StorageGroup {
   key: StorageGroupKey;
@@ -98,17 +92,51 @@ export interface StorageBreakdown extends StorageUsage {
 
 const GROUP_LABELS: Record<StorageGroupKey, string> = {
   homebrew: "私设资源包",
-  cards: "人物卡存档",
+  cards: "角色卡与队伍",
+  encounter: "遭遇存档",
   appearance: "外观与设置",
   other: "其他数据",
 };
 
+/**
+ * 分组的指示色。私设页的占用面板与设置页的占用条共用同一套，
+ * 两处指的是同一批数据，配色必须一致，否则用户会以为看到的是两回事。
+ * 全部走 MD3 语义色，随动态取色与深浅模式自动适配。
+ */
+export const STORAGE_GROUP_TONE: Record<StorageGroupKey, string> = {
+  homebrew: "var(--md-sys-color-primary)",
+  cards: "var(--md-sys-color-tertiary)",
+  encounter: "var(--md-sys-color-error)",
+  appearance: "var(--md-sys-color-secondary)",
+  other: "var(--md-sys-color-outline)",
+};
+
 function groupOf(key: string): StorageGroupKey {
-  if (key.startsWith("kcc.homebrew") || key === "kcc.userEntries.v1") return "homebrew";
-  if (key === "kcc.cards.v1" || key === "kcc.activeCard.v1") return "cards";
-  if (key === "kcc.settings.v1" || key.startsWith("kcc.bg") || key.startsWith("kcc.portrait") || key === "kcc-layout" || key === "kcc-bg") {
+  if (key.startsWith("4enext.homebrew") || key === "4enext.userEntries.v1") return "homebrew";
+  // 角色卡、角色池、队伍与班组
+  if (
+    key === "4enext.cards.v1" ||
+    key === "4enext.activeCard.v1" ||
+    key === "es.chars" ||
+    key === "es.chars.legacyCardsMigrated.v1" ||
+    key === "es.teams" ||
+    key === "es.parties"
+  ) {
+    return "cards";
+  }
+  // 遭遇存档库（含快照、时间线节点）与调试快照
+  if (key === "es-encounter-lib" || key.startsWith("es.debug.snap.")) return "encounter";
+  if (key === "4enext.settings.v1" || key === "4enext.sheetLayout.v1" || key.startsWith("4enext.bg") || key.startsWith("4enext.portrait") || key === "4enext-layout" || key === "4enext-bg") {
     return "appearance";
   }
+  // 模拟器自身的设置、棋子外观、涂色历史、AI 编译缓存
+  if (key === "es.settings" || key === "es-token-art" || key === "es-color-history" || key.startsWith("fightflow.")) {
+    return "appearance";
+  }
+  // 同步配置（WebDAV 地址/账号/应用密码）与同步基线同属「设置」一类
+  if (key.startsWith("4enext.webdav") || key.startsWith("4enext.sync") || key === "4enext.deviceId.v1") return "appearance";
+  // AI 配置（供应商 / 模型 / API Key）与同步配置同属「设置」一类
+  if (key.startsWith("4enext.ai")) return "appearance";
   return "other";
 }
 
@@ -117,16 +145,15 @@ export function localStorageBreakdown(): StorageBreakdown {
   const totals: Record<StorageGroupKey, { bytes: number; keys: number }> = {
     homebrew: { bytes: 0, keys: 0 },
     cards: { bytes: 0, keys: 0 },
+    encounter: { bytes: 0, keys: 0 },
     appearance: { bytes: 0, keys: 0 },
     other: { bytes: 0, keys: 0 },
   };
   let used = 0;
   let keys = 0;
   try {
-    for (let i = 0; i < localStorage.length; i++) {
-      const k = localStorage.key(i);
-      if (!k) continue;
-      const v = localStorage.getItem(k) ?? "";
+    for (const k of platform.storage.keys()) {
+      const v = platform.storage.getItem(k) ?? "";
       const size = k.length + v.length;
       used += size;
       keys++;
@@ -143,7 +170,8 @@ export function localStorageBreakdown(): StorageBreakdown {
     bytes: totals[key].bytes,
     keys: totals[key].keys,
   }));
-  return { used, total: LS_MAX, percent: Math.min(100, (used / LS_MAX) * 100), keys, groups };
+  const total = platform.storage.usage().total;
+  return { used, total, percent: total > 0 ? Math.min(100, (used / total) * 100) : 0, keys, groups };
 }
 
 // ===== 写入护栏：localStorage 写满 / 被禁用时不再静默吞掉，改为向订阅者广播 =====
@@ -168,6 +196,8 @@ export interface StorageFailure {
   /** 失败当时的整体占用 */
   usage: StorageUsage;
   at: number;
+  /** 平台补充的说明（桌面端磁盘写失败时由主进程给出） */
+  detail?: string;
 }
 
 type FailureListener = (f: StorageFailure) => void;
@@ -206,30 +236,65 @@ export function isQuotaExceeded(err: unknown): boolean {
  */
 export function safeSetItem(key: string, value: string, scope?: StorageGroupKey): boolean {
   try {
-    localStorage.setItem(key, value);
+    platform.storage.setItem(key, value);
     usageCache = null; // 写入成功，占用已变化
     return true;
   } catch (err) {
-    const g = scope ?? groupOf(key);
-    const failure: StorageFailure = {
-      key,
-      scope: g,
-      label: GROUP_LABELS[g],
-      reason: isQuotaExceeded(err) ? "quota" : "unavailable",
-      bytes: key.length + value.length,
-      usage: cachedUsage(),
-      at: Date.now(),
-    };
-    lastFailure = failure;
-    for (const fn of failureListeners) {
-      try {
-        fn(failure);
-      } catch {
-        // 单个订阅者出错不影响其他订阅者
-      }
-    }
+    recordFailure(key, scope ?? groupOf(key), isQuotaExceeded(err) ? "quota" : "unavailable", key.length + value.length);
     return false;
   }
+}
+
+/** 记录并广播一次写入失败。同步失败（网页端配额写满）与异步失败（桌面端写盘出错）共用这条路径。 */
+function recordFailure(
+  key: string,
+  scope: StorageGroupKey,
+  reason: StorageFailureReason,
+  bytes: number,
+  detail?: string,
+): void {
+  const failure: StorageFailure = {
+    key,
+    scope,
+    label: GROUP_LABELS[scope],
+    reason,
+    bytes,
+    usage: cachedUsage(),
+    at: Date.now(),
+    detail,
+  };
+  lastFailure = failure;
+  for (const fn of failureListeners) {
+    try {
+      fn(failure);
+    } catch {
+      // 单个订阅者出错不影响其他订阅者
+    }
+  }
+}
+
+// 桌面端的数据落盘由主进程异步完成，磁盘写失败晚于 setItem 返回。
+// 这类失败同样不许静默——接到后走上面同一条广播路径（见 components/StorageAlert）。
+platform.storage.onWriteError?.((message) => {
+  recordFailure("(数据文件)", "other", "unavailable", 0, message);
+});
+
+/**
+ * 安卓端的数据落盘同样是异步的（原生侧防抖 400ms 才写盘），
+ * 与桌面端同理：写失败晚于 setItem 返回，必须有一个由原生**反向调用**的入口。
+ *
+ * 跨进程的推送方向和桌面端相反（桌面是 preload 订阅 ipcRenderer，这里是原生调用网页端），
+ * 所以走一个挂在 window 上的全局函数，由原生 evaluateJavascript 触发。
+ * 收口在这里而不是在 android.ts，是因为它复用上面同一条失败广播链路——
+ * 「磁盘写不进去」和「浏览器配额写满」对用户是同一件事，提示也该是同一条。
+ */
+export function registerNativeWriteErrorHook(): void {
+  if (typeof window === "undefined") return;
+  (window as unknown as { __4ENEXT_STORAGE_ERROR__?: (message: string) => void }).__4ENEXT_STORAGE_ERROR__ = (
+    message: string,
+  ) => {
+    recordFailure("(数据文件)", "other", "unavailable", 0, String(message ?? ""));
+  };
 }
 
 /** 订阅写入失败；返回取消订阅函数。 */
@@ -251,4 +316,44 @@ export function takeLastStorageFailure(): StorageFailure | null {
 
 export function clearLastStorageFailure(): void {
   lastFailure = null;
+}
+
+// ===== 整体清除：设置页「清除本机数据」用 =====
+//
+// 前缀两套写法都有历史原因：绝大多数键是 4enext.xxx.v1，
+// 外观类另有 4enext-layout 这种短横线写法（见 App.tsx 的 toggleLayout）。
+// 统一按 "4enext" 前缀匹配，避免清除时漏掉任何一个。
+
+const APP_KEY_PREFIX = "4enext";
+
+/** 这个键是不是本应用写下的。 */
+export function isAppKey(key: string): boolean {
+  return key.startsWith(APP_KEY_PREFIX);
+}
+
+/** 本应用在存储里的全部键。返回的是快照数组，边遍历边删是安全的。 */
+export function appKeys(): string[] {
+  try {
+    return platform.storage.keys().filter(isAppKey);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 清空本应用的全部本地数据，返回真正删掉的键数。
+ * 存储被禁用时删不动，返回 0 —— 调用方据此提示失败，不要假装清干净了。
+ */
+export function clearAllAppData(): number {
+  let removed = 0;
+  for (const k of appKeys()) {
+    try {
+      platform.storage.removeItem(k);
+      removed++;
+    } catch {
+      /* 单个键删不掉不中断其余的删除 */
+    }
+  }
+  usageCache = null;
+  return removed;
 }

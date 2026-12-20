@@ -1,0 +1,85 @@
+type Walls = ReadonlySet<string>;
+
+/**
+ * 指针所在的格边（V=竖边 x 坐标在格线，H=横边 y 坐标在格线）；不在有效命中区返回空串。
+ * 命中区 = 格边中段 1/3（沿边方向 frac 落在 [1/3, 2/3]）× 靠近格线（垂直距离 ≤ 0.24 格）：
+ * 靠近格点/边角（每条边两端各 1/3）一律不命中，避免在交点附近误触相邻或垂直方向的格边。
+ */
+export function edgeAt(x: number, y: number, cols: number, rows: number) {
+  if (x < 0 || y < 0 || x > cols || y > rows) return "";
+  const ix = Math.round(x), iy = Math.round(y);
+  const dx = Math.abs(x - ix), dy = Math.abs(y - iy);
+  const fx = x - Math.floor(x), fy = y - Math.floor(y);
+  const inMid = (f: number) => f >= 1 / 3 && f <= 2 / 3;
+  if (dx <= 0.24 && inMid(fy)) return "V" + ix + "," + Math.min(rows - 1, Math.floor(y));
+  if (dy <= 0.24 && inMid(fx)) return "H" + Math.min(cols - 1, Math.floor(x)) + "," + iy;
+  return "";
+}
+
+/** 格边键是否落在当前地图范围内。 */
+export function validEdge(k: string, w: number, h: number) {
+  if (!/^[HV]\d+,\d+$/.test(k)) return false;
+  const [x, y] = k.slice(1).split(",").map(Number);
+  return k[0] === "V" ? x <= w && y < h : x < w && y <= h;
+}
+
+/** 顺时针旋转 90°：旧 rows=h。连转 4 次回到原格边。 */
+export function rotateEdge(k: string, h: number) {
+  const [x, y] = k.slice(1).split(",").map(Number);
+  return k[0] === "V" ? "H" + (h - y - 1) + "," + x : "V" + (h - y) + "," + x;
+}
+
+/** 逆时针旋转 90°：旧 cols=w（顺时针的逆运算）。连转 4 次回到原格边。 */
+export function rotateEdgeCCW(k: string, w: number) {
+  const [x, y] = k.slice(1).split(",").map(Number);
+  return k[0] === "V" ? "H" + y + "," + (w - x) : "V" + y + "," + (w - 1 - x);
+}
+
+/**
+ * 拖动时沿途采样的格边键（去重保序）。
+ * 指针快速拖动会跳过若干 pointermove 采样点：在两点间按 ≤step 格距插值，
+ * 沿格线拖动即可连续命中每一段的格边（同一键只返回一次）。
+ */
+export function edgesAlong(x0: number, y0: number, x1: number, y1: number, cols: number, rows: number, step = 0.2) {
+  const n = Math.max(1, Math.ceil(Math.hypot(x1 - x0, y1 - y0) / step));
+  const out: string[] = [], seen = new Set<string>();
+  for (let i = 1; i <= n; i++) {
+    const t = i / n;
+    const k = edgeAt(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, cols, rows);
+    if (k && !seen.has(k)) {
+      seen.add(k);
+      out.push(k);
+    }
+  }
+  return out;
+}
+
+/** 某格的四条边键（用于擦除工具同步清除贴边墙）。 */
+export function edgesOfCell(x: number, y: number) {
+  return ["V" + x + "," + y, "V" + (x + 1) + "," + y, "H" + x + "," + y, "H" + x + "," + (y + 1)];
+}
+
+/** 相邻（含斜向）两格之间是否被格边墙挡住。 */
+export function crossesEdge(walls: Walls, x: number, y: number, u: number, v: number) {
+  if (!walls.size) return false;
+  const vx = "V" + Math.max(x, u) + ",", hy = "," + Math.max(y, v);
+  if (x === u) return y !== v && walls.has("H" + x + hy);
+  if (y === v) return walls.has(vx + y);
+  return (walls.has(vx + y) || walls.has("H" + u + hy)) && (walls.has("H" + x + hy) || walls.has(vx + v));
+}
+
+/** size×size 棋子的一步移动是否跨过格边墙（逐占格检查）。 */
+export function stepCrossesEdge(walls: Walls, from: { x: number; y: number }, to: { x: number; y: number }, size = 1) {
+  for (let dx = 0; dx < size; dx++)
+    for (let dy = 0; dy < size; dy++)
+      if (crossesEdge(walls, from.x + dx, from.y + dy, to.x + dx, to.y + dy)) return true;
+  return false;
+}
+
+/** 棋子占地内部是否夹着格边墙（跨墙占格）。 */
+export function insideEdge(walls: Walls, x: number, y: number, size = 1) {
+  for (let i = 1; i < size; i++)
+    for (let j = 0; j < size; j++)
+      if (walls.has("H" + (x + j) + "," + (y + i)) || walls.has("V" + (x + i) + "," + (y + j))) return true;
+  return false;
+}

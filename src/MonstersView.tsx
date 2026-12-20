@@ -16,13 +16,25 @@ interface Props {
 /** 棋子描边预设色（第一项为“无”）——与角色队伍保持一致 */
 const STROKES: (string | undefined)[] = [undefined, "#e5484d", "#f5a524", "#46a758", "#168fd4", "#7c5ce0", "#d43d8e"];
 
-/** 队伍内按名称分组：name → { 首只属性, 数量 } */
+/** 怪物身份键：优先条目 id（同名不同书/不同版本是不同单位），无 id 时退回名称 */
+function monsterKey(m: { id?: string; name: string }): string {
+  return m.id ?? m.name;
+}
+
+/** 怪物所属书目（DDI 条目可用 books 多书；现有条目为 source） */
+function monsterBooks(m: CombatantStats): string[] {
+  if (Array.isArray(m.books) && m.books.length) return m.books;
+  return m.source ? [m.source] : [];
+}
+
+/** 队伍内按身份键分组：key → { 首只属性, 数量 }（同名不同书的怪物分开计数） */
 function teamGroups(t: MonsterTeam): [string, { stats: CombatantStats; count: number }][] {
   const m = new Map<string, { stats: CombatantStats; count: number }>();
   for (const s of t.stats) {
-    const g = m.get(s.name);
+    const k = monsterKey(s);
+    const g = m.get(k);
     if (g) g.count++;
-    else m.set(s.name, { stats: s, count: 1 });
+    else m.set(k, { stats: s, count: 1 });
   }
   return [...m.entries()];
 }
@@ -39,6 +51,8 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
   const [origin, setOrigin] = useState("");
   const [species, setSpecies] = useState("");
   const [sizeSel, setSizeSel] = useState("");
+  // 书目筛选（DDI 多书目：命中任一所属书目即可；现有条目命中 source）
+  const [book, setBook] = useState("");
   // 筛选器是否展开（默认收起，避免挤压条目列表）
   const [filterOpen, setFilterOpen] = useState(false);
   // 勾选与目标队伍
@@ -54,11 +68,16 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
   const categoryOpts = useMemo(() => [...new Set(monsters.map((m) => m.category).filter((c): c is string => !!c))].sort(), [monsters]);
   const originOpts = useMemo(() => [...new Set(monsters.map((m) => m.origin).filter((o): o is string => !!o))].sort(), [monsters]);
   const speciesOpts = useMemo(() => [...new Set(monsters.map((m) => m.species).filter((s): s is string => !!s))].sort(), [monsters]);
-  // 体型：优先用解析出的体型类别 sizeClass；缺失时按占格数 size 兜底 → 9 超巨型 / 4 巨型 / 2 大型 / 其余为中型
   const sizeLabel = (m?: CombatantStats): string =>
-    m?.sizeClass ?? (m?.size === 9 ? "超巨型" : m?.size === 4 ? "巨型" : m?.size === 2 ? "大型" : "中型");
+    m?.sizeClass ?? ((m?.size??1) >= 4 ? "超巨型" : m?.size === 3 ? "巨型" : m?.size === 2 ? "大型" : "中型");
   // 体型类别按万律体格从小到大排序（避免微型/小型/中型被 1 格合并漏掉）
   const SIZE_CLASS_ORDER = ["超小型", "微型", "小型", "中型", "大型", "大型或巨型", "超大型", "巨型", "超巨型"];
+  // 书目选项（按条目数降序）：多书目怪物计入每一本所属书目
+  const bookOpts = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const x of monsters) for (const b of monsterBooks(x)) m.set(b, (m.get(b) ?? 0) + 1);
+    return [...m.entries()].sort((a, b) => b[1] - a[1]);
+  }, [monsters]);
   const sizeOpts = useMemo(
     () => Array.from(new Set(monsters.map((m) => sizeLabel(m)).filter((s) => s)))
       .filter((s) => s !== "大型或巨型") // 不单列混合体格，由「大型/巨型」选中时兜住
@@ -112,6 +131,7 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
     setOrigin("");
     setSpecies("");
     setSizeSel("");
+    setBook("");
   };
 
   // 切换某支队伍的展开状态
@@ -136,8 +156,9 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
     if (origin) n++;
     if (species) n++;
     if (sizeSel) n++;
+    if (book) n++;
     return n;
-  }, [lvlMin, lvlMax, xpMin, xpMax, roleSel, category, origin, species, sizeSel]);
+  }, [lvlMin, lvlMax, xpMin, xpMax, roleSel, category, origin, species, sizeSel, book]);
 
   const list = useMemo(() => {
     const kw = q.trim().toLowerCase();
@@ -152,11 +173,13 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
     if (origin) arr = arr.filter((m) => m.origin === origin);
     if (species) arr = arr.filter((m) => m.species === species);
     if (sizeSel) arr = arr.filter((m) => matchesSize(m, sizeSel));
+    if (book) arr = arr.filter((m) => monsterBooks(m).includes(book));
     if (kw) {
       // 名称搜索：名称 + 类型/职能 + 等级 + 威能名/效果 + 原始文本
       arr = arr.filter(
         (m) =>
           m.name.toLowerCase().includes(kw) ||
+          monsterBooks(m).some((b) => b.toLowerCase().includes(kw)) ||
           (m.tier ?? "").toLowerCase().includes(kw) ||
           (m.role ?? "").toLowerCase().includes(kw) ||
           String(m.level ?? "").includes(kw) ||
@@ -172,7 +195,7 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
     }
     // 默认按名称排序（首字母，中英文混合时按拼音/字母序）
     return [...arr].sort((a, b) => (a.name || "").localeCompare(b.name || "", "zh-Hans-CN"));
-  }, [monsters, q, lvlMin, lvlMax, xpMin, xpMax, roleSel, category, origin, species, sizeSel]);
+  }, [monsters, q, lvlMin, lvlMax, xpMin, xpMax, roleSel, category, origin, species, sizeSel, book]);
 
   // ---------- 队伍操作 ----------
   const createTeam = () => {
@@ -196,36 +219,40 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
     setExpanded((prev) => new Set(prev).add(team.id));
   };
 
-  /** 把当前勾选的全部怪物（按名称去重）加入选中队伍 */
+  /** 把当前勾选的全部怪物（按身份键去重，同名不同书分别入队）加入选中队伍 */
   const addAllSelectedToTeam = () => {
     const team = teams.find((t) => t.id === targetTeamId);
     if (!team || sel.size === 0) return;
     const unique = new Map<string, CombatantStats>();
     for (const m of list) {
-      if (sel.has(m.name) && !unique.has(m.name)) unique.set(m.name, m);
+      const k = monsterKey(m);
+      if (sel.has(k) && !unique.has(k)) unique.set(k, m);
     }
     if (unique.size === 0) return;
     onSaveTeams(teams.map((t) => (t.id === team.id ? { ...t, stats: [...t.stats, ...[...unique.values()].map((m) => ({ ...m }))] } : t)));
     setExpanded((prev) => new Set(prev).add(team.id));
   };
 
-  const removeGroup = (teamId: string, name: string) => {
-    onSaveTeams(teams.map((t) => (t.id === teamId ? { ...t, stats: t.stats.filter((s) => s.name !== name) } : t)));
+  const removeGroup = (teamId: string, key: string) => {
+    onSaveTeams(teams.map((t) => (t.id === teamId ? { ...t, stats: t.stats.filter((s) => monsterKey(s) !== key) } : t)));
   };
 
-  // 描边色选择弹窗：目标为队伍颜色或队伍内某怪物
-  const [colorFor, setColorFor] = useState<{ teamId: string; name?: string } | null>(null);
+  // 描边色选择弹窗：目标为队伍颜色或队伍内某怪物（key=身份键，name=显示名，兼容旧存档按名称存的颜色）
+  const [colorFor, setColorFor] = useState<{ teamId: string; key?: string; name?: string } | null>(null);
 
   const applyColor = (c: string | undefined) => {
     if (!colorFor) return;
-    const { teamId, name } = colorFor;
-    if (name) {
+    const { teamId, key, name } = colorFor;
+    if (key) {
       onSaveTeams(
         teams.map((t) => {
           if (t.id !== teamId) return t;
           const colors = { ...(t.memberColors ?? {}) };
-          if (c) colors[name] = c;
-          else delete colors[name];
+          if (c) colors[key] = c;
+          else {
+            delete colors[key];
+            if (name) delete colors[name]; // 旧存档按名称存的颜色一并清掉
+          }
           return { ...t, memberColors: colors };
         }),
       );
@@ -255,7 +282,7 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
   const detailC = useMemo<Combatant | null>(
     () =>
       detail
-        ? { ...detail, cid: "mon-detail-" + detail.name + "-" + (detail.level ?? 0), pos: null, conditions: [], initResult: null }
+        ? { ...detail, cid: "mon-detail-" + monsterKey(detail) + "-" + (detail.level ?? 0), pos: null, conditions: [], initResult: null }
         : null,
     [detail],
   );
@@ -264,8 +291,11 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
 
   // 弹窗当前选中色
   const currentColor = colorFor
-    ? colorFor.name
-      ? teams.find((t) => t.id === colorFor.teamId)?.memberColors?.[colorFor.name]
+    ? colorFor.key
+      ? (() => {
+          const mc = teams.find((t) => t.id === colorFor.teamId)?.memberColors;
+          return mc?.[colorFor.key] ?? (colorFor.name ? mc?.[colorFor.name] : undefined);
+        })()
       : teams.find((t) => t.id === colorFor.teamId)?.color
     : undefined;
 
@@ -346,6 +376,13 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
                 </select>
               </div>
               <div className="es-f-field">
+                <span className="es-f-label">书目</span>
+                <select className="es-search es-filter-select" value={book} onChange={(e) => setBook(e.target.value)} title="按所属书目筛选（多书目怪物命中任一本）">
+                  <option value="">全部</option>
+                  {bookOpts.map(([b, n]) => <option key={b} value={b}>{b}（{n}）</option>)}
+                </select>
+              </div>
+              <div className="es-f-field">
                 <span className="es-f-label">体型</span>
                 <select className="es-search es-filter-select" value={sizeSel} onChange={(e) => setSizeSel(e.target.value)} title="按生物体型（占格）筛选">
                   <option value="">全部</option>
@@ -387,16 +424,21 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
               {list.map((m) => (
                 <div
                   key={m.id ?? m.name}
-                  className={"es-mon-card" + (sel.has(m.name) ? " sel" : "") + (detail === m ? " detail" : "")}
+                  className={"es-mon-card" + (sel.has(monsterKey(m)) ? " sel" : "") + (detail === m ? " detail" : "")}
                   onClick={() => setDetail(detail === m ? null : m)}
                 >
                   <div className="es-mon-card-top">
                     <label className="es-mon-check" onClick={(e) => e.stopPropagation()}>
-                      <input type="checkbox" checked={sel.has(m.name)} onChange={() => toggle(m.name)} />
+                      <input type="checkbox" checked={sel.has(monsterKey(m))} onChange={() => toggle(monsterKey(m))} />
                     </label>
                     <div className="es-mon-card-name">
                       <div className="es-mon-card-title">
                         {m.name} {m.level !== undefined ? <span className="es-mon-lvl">{m.level}级</span> : <span className="es-mon-lvl es-mon-lvl--summon">召唤生物</span>}
+                        {m.source && (
+                          <span className="es-mon-book" title={"所属书目：" + monsterBooks(m).join("、")}>
+                            {m.source}{m.books && m.books.length > 1 ? ` +${m.books.length - 1}` : ""}
+                          </span>
+                        )}
                       </div>
                       <div className="es-mon-card-sub">
                         {[m.tier, m.role].filter(Boolean).join(" ")}{[m.tier, m.role].some(Boolean) ? " · " : ""}HP {m.maxHp} · AC {m.ac}/{m.fort}/{m.ref}/{m.will} · 速 {m.speed}
@@ -465,34 +507,35 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
                 {expanded.has(t.id) && (
                   <div className="es-team-detail">
                     {t.stats.length === 0 && <div className="es-empty">空队伍</div>}
-                    {teamGroups(t).map(([name, g]) => {
+                    {teamGroups(t).map(([key, g]) => {
                       const st = g.stats;
                       const tag = [st.tier, st.role].filter(Boolean).join(" ");
+                      const mc = t.memberColors?.[key] ?? t.memberColors?.[st.name];
                       return (
                         <div
-                          key={name}
+                          key={key}
                           className={"es-team-row" + (detail === st ? " active" : "")}
                           title="点击在右侧查看详情"
                           onClick={() => setDetail(detail === st ? null : st)}
                         >
                           <button
-                            className={"es-char-color" + (t.memberColors?.[name] ? "" : " none")}
-                            style={t.memberColors?.[name] ? { background: t.memberColors[name] } : undefined}
+                            className={"es-char-color" + (mc ? "" : " none")}
+                            style={mc ? { background: mc } : undefined}
                             title="点击更换该怪物的描边色"
-                            onClick={(e) => { e.stopPropagation(); setColorFor({ teamId: t.id, name }); }}
+                            onClick={(e) => { e.stopPropagation(); setColorFor({ teamId: t.id, key, name: st.name }); }}
                           />
                           <span className="es-team-row-body">
                             <span className="es-team-row-name">
-                              {name}
+                              {st.name}
                               {st.level !== undefined ? <span className="es-team-row-lvl">{st.level}级</span> : <span className="es-team-row-lvl es-team-row-lvl--summon">召唤生物</span>}
                               {g.count > 1 ? <b className="es-team-row-multi">×{g.count}</b> : ""}
                             </span>
                             <span className="es-team-row-sub">
-                              {tag}{tag ? " " : ""}
+                              {tag}{tag ? " " : ""}{st.source ? <span className="es-team-row-book">{st.source}</span> : null}{st.source ? " " : ""}
                               <em className="es-team-row-stats">HP{st.maxHp} · AC{st.ac}/{st.fort}/{st.ref}/{st.will} · 速{st.speed}</em>
                             </span>
                           </span>
-                          <button className="es-char-del" title="从队伍移除该怪物" onClick={(e) => { e.stopPropagation(); removeGroup(t.id, name); }}>×</button>
+                          <button className="es-char-del" title="从队伍移除该怪物" onClick={(e) => { e.stopPropagation(); removeGroup(t.id, key); }}>×</button>
                         </div>
                       );
                     })}

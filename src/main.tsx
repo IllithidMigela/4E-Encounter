@@ -1,6 +1,9 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
+import FlowLab from "./flow/FlowLab";
+import PanelWindow from "./battle/PanelWindow";
+import { panelKindFromLocation } from "./battle/panelBridge";
 import "./styles.css";
 import { installDiagLog } from "./diagLog";
 import { initRipple } from "./4ebuild/lib/ripple";
@@ -16,8 +19,15 @@ installDiagLog();
 initRipple();
 initOverlayLock();
 
+// /#flowlab 进入独立的工作流实验页；默认仍是旧战斗页，旧逻辑不受影响
+const isFlowLab = window.location.hash.startsWith("#flowlab");
+
+// 桌面版把悬浮面板拖出成独立窗口时，同一个 dist 会带 ?panel=<id> 打开：
+// 这些窗口只渲染那一块面板，数据由主窗口推送（见 battle/panelBridge.ts）。
+const panelKind = panelKindFromLocation();
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    <App />
+    {panelKind ? <PanelWindow kind={panelKind} /> : isFlowLab ? <FlowLab /> : <App />}
   </StrictMode>,
 );

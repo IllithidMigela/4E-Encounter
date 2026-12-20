@@ -1,8 +1,10 @@
-// 遭遇视图：先攻轮顶栏 + 中心地图（日志已移至左栏回合栏）+ 左栏(布置桌面/回合栏/回合阶段，可收起) + 右栏棋子栏；工具条(地图尺寸+开关)位于顶部操作栏
-import { useEffect, useMemo, useState } from "react";
+// 遭遇视图：地图铺满内容区，先攻栏 / 左栏(布置桌面·回合栏) / 右栏棋子栏 / 底部战斗数据四块改为可拖拽悬浮窗（位置与尺寸会记忆）；
+// 工具条(地图尺寸+开关)位于顶部操作栏，顶部四个开关继续控制各浮窗显隐。
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AttackOption, BattleActionKind, Combatant, CombatantStats, ConditionKey, FogLevel, MovePreview, ObjectTarget, OngoingDamage, Party, PartyMember, TerrainTool, Zone, ZoneBuild } from "../types";
 import type { LogEntry } from "../types";
-import type { MonsterTeam } from "../uiPrefs";
+import type { MonsterTeam, PanelKey, PanelLayout } from "../uiPrefs";
+import { SETUP_TABS } from "../uiPrefs";
 import MapGrid from "../MapGrid";
 import ManageCards from "./ManageCards";
 import InitiativeBar from "./InitiativeBar";
@@ -12,6 +14,10 @@ import TurnPanel from "./TurnPanel";
 import SetupPanel from "./SetupPanel";
 import TokenSidePanel from "./TokenSidePanel";
 import RosterPanel from "./RosterPanel";
+import RosterCopyButtons from "./RosterCopyButtons";
+import FloatingPanel, { FLOAT_PILL_H } from "./FloatingPanel";
+import { loadFloatLayout } from "./floatLayout";
+import { getPanelBridge, publishPanelSnapshot, type PanelCommand, type PanelKind, type PanelSnapshot } from "./panelBridge";
 import { isDead } from "../engine";
 import type { Point } from "../engine";
 import { freshActionBudget } from "./resolve";
@@ -38,7 +44,7 @@ export interface BattleViewProps {
   onCalibRect: (rect: { x: number; y: number; width: number; height: number }) => void;
   /** 遭遇存档库（管理阶段卡片 + 存档库共用） */
   encLib: EncounterMeta[];
-  onSetEncLib: React.Dispatch<React.SetStateAction<EncounterMeta[]>>;
+  onDeleteEncounter: (id: string) => void;
   /** 点击卡片：加载该遭遇并进入进行阶段 */
   onOpenEncounter: (meta: EncounterMeta) => void;
   combatants: Combatant[];
@@ -95,6 +101,9 @@ export interface BattleViewProps {
   forcedMove: { moverCid: string; maxDist: number; moved: string[] } | null;
 
   onCellClick: (x: number, y: number) => void;
+  /** 场景绘制手势：按下开始 / 抬起结束（一次手势=一个撤回单元；D-059） */
+  onSceneStrokeStart: () => void;
+  onSceneStrokeEnd: () => void;
   onConfirmMove: () => void;
   onCancelMove: () => void;
   onMoveTokenTo: (cid: string, end: Point, path?: Point[], shift?: boolean) => void;
@@ -119,6 +128,8 @@ export interface BattleViewProps {
   onPatch: (patch: Partial<Combatant>) => void;
   /** 按 cid 打补丁（棋子栏速览写回：不依赖当前选中） */
   onPatchCid: (cid: string, patch: Partial<Combatant>) => void;
+  /** 战斗数据栏右键修改先攻总值（已掷先攻时同步重排轮序） */
+  onSetInitiative: (cid: string, total: number) => void;
   onApplyDamage: (n: number) => void;
   onApplyHeal: (n: number) => void;
   /** 数据栏 HP 微调：按指定棋子扣血/治疗（批 1-9） */
@@ -129,6 +140,8 @@ export interface BattleViewProps {
   onSetAttacks: (attacks: AttackOption[]) => void;
   onSetSceneTool: (tool: TerrainTool) => void;
   onRollInitiative: () => void;
+  /** 手动录入先攻总值 */
+  onManualInitiative: () => void;
   onEndTurn: () => void;
   /** 批 3-3b：基础动作（动作预算开关 + 动作派发） */
   autoActionBudget: boolean;
@@ -137,6 +150,8 @@ export interface BattleViewProps {
   onRemoveOngoing: (cid: string, index: number) => void;
   onAddOngoing: (cid: string, od: OngoingDamage) => void;
   onRemoveEffect: (cid: string, index: number) => void;
+  /** 右键菜单「插入备注」：把 DM 手写文本挂到棋子的效果列表 */
+  onAddNote: (cid: string, text: string) => void;
   /** 批 3-3c：手动死亡豁免 / 行动点 */
   onDeathSave: () => void;
   onSpendActionPoint: () => void;
@@ -157,12 +172,38 @@ export interface BattleViewProps {
   onOpenCharacter: (c: Combatant) => void;
   onOpenRules: (keyword: string) => void;
   leftTab: "setup" | "turn";
+  turnOpen:boolean;
+  closeTurn:()=>void;
   leftOpen: boolean;
   sideOpen: boolean;
+  /** 先攻轮浮窗开关（顶部「先攻轮」按钮与浮窗关闭按钮共用） */
+  initiativeOpen: boolean;
+  onSetInitiativeOpen: (open: boolean) => void;
+  /** 悬浮窗关闭按钮：与顶部「布置桌面 / 回合栏」开关同步 */
+  onSetLeftOpen: (open: boolean) => void;
+  /** 悬浮窗关闭按钮：与顶部「棋子栏」开关同步 */
+  onSetSideOpen: (open: boolean) => void;
+  /** 悬浮窗关闭按钮：与顶部「战斗数据」开关同步 */
+  onToggleRoster: () => void;
+  /** 顺时针旋转整张地图 90°（网格、地形、棋子、背景图一起转） */
+  onRotateMap: () => void;
+  /** 逆时针旋转整张地图 90°（网格、地形、棋子、背景图一起转） */
+  onRotateMapCCW: () => void;
+  /** 左栏布置区的当前标签 */
+  leftSetupTab: PanelKey;
+  onSetLeftSetupTab: (t: PanelKey) => void;
+  /** 右栏当前标签 */
+  sideTab: PanelKey;
+  onSetSideTab: (t: PanelKey) => void;
+  /** 各面板的停靠边栏 */
+  panelLayout: PanelLayout;
   /** 底部「全员数据」数据栏是否显示 */
   rosterOpen: boolean;
   /** 棋子底部 2px 血条（批 1-10） */
   showHpBar: boolean;
+  /** 地形工具在地图上的显示不透明度（0~1） */
+  terrainOpacity: number;
+  onSetTerrainOpacity: (v: number) => void;
   notify: (text: string, tone?: LogEntry["tone"]) => void;
 }
 
@@ -175,81 +216,130 @@ export default function BattleView(props: BattleViewProps) {
     stage, onCreateMap, onExportEncounter, onImportEncounter,
     onImportMapBg, mapBg, mapBgAlign, mapBgDlg, mapBgCalib, onOpenMapBg, onCloseMapBg, onRemoveMapBg, onMapBgAlign,
     onStartCalib, onCancelCalib, onCalibRect,
-    encLib, onSetEncLib, onOpenEncounter,
-    onCellClick, onConfirmMove, onCancelMove, onMoveTokenTo, onToggleCondition, onConfirmAim,
+    encLib, onDeleteEncounter, onOpenEncounter,
+    onCellClick, onSceneStrokeStart, onSceneStrokeEnd, onConfirmMove, onCancelMove, onMoveTokenTo, onToggleCondition, onConfirmAim,
     bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon,
     bindMaster, onSetMaster, onClearMaster,
-    onCancelAim, onRemoveAimSel, onForcedMoveDir, onSelectCombatant, onPickAttack, onPatch, onPatchCid, onApplyDamage, onApplyHeal, onUseSurge,
+    onCancelAim, onRemoveAimSel, onForcedMoveDir, onSelectCombatant, onPickAttack, onPatch, onPatchCid, onSetInitiative, onApplyDamage, onApplyHeal, onUseSurge,
     onApplyDamageTo, onApplyHealTo,
-    onRemove, onSetAttacks, onSetSceneTool, onRollInitiative, onEndTurn,
-    autoActionBudget, onAction, onRemoveOngoing, onAddOngoing, onRemoveEffect, onDeathSave, onSpendActionPoint,
+    onRemove, onSetAttacks, onSetSceneTool, onRollInitiative, onManualInitiative, onEndTurn,
+    autoActionBudget, onAction, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onDeathSave, onSpendActionPoint,
     onUndoUnit, onUndoTurn, onSurprise, onAddCombatant, onPlacePartyMember, onImportD4e, onCreateParty,
     onRenameParty, onDeleteParty, onAddPartyMember, onRemovePartyMember, onMemberColor, onOpenCharacter, onOpenRules, notify,
-    leftTab, leftOpen, sideOpen, rosterOpen, onCancelPendingPlace,
-    showHpBar,
+    leftTab, turnOpen, closeTurn, leftOpen, sideOpen, initiativeOpen, onSetInitiativeOpen, leftSetupTab, onSetLeftSetupTab, sideTab, onSetSideTab, panelLayout, rosterOpen, onCancelPendingPlace,
+    onSetLeftOpen, onSetSideOpen, onToggleRoster, onRotateMap, onRotateMapCCW,
+    showHpBar, terrainOpacity, onSetTerrainOpacity,
   } = props;
 
-  /** 全员数据栏是否展开填满中间内容栏（不覆盖左右栏） */
+  /** 全员数据栏是否展开填满地图区（展开后浮窗隐藏，覆盖地图） */
   const [rosterExpanded, setRosterExpanded] = useState(false);
-  /** 左栏宽度（null = 默认 260px） */
-  const [leftW, setLeftW] = useState<number | null>(null);
-  /** 右栏宽度（null = 默认 336px） */
-  const [rightW, setRightW] = useState<number | null>(null);
+  /** 怪物 / 角色详情各自记住最近查看的棋子：分处两侧时可同时展示，互不覆盖 */
+  const [lastMonsterCid, setLastMonsterCid] = useState<string | null>(null);
+  const [lastPcCid, setLastPcCid] = useState<string | null>(null);
 
-  /** 把当前左右栏宽度同步为全局 CSS 变量，供悬浮结算条（攻击/借机等）按实际栏宽定位 */
+  /** 浮窗舞台尺寸：四个边栏以悬浮窗覆盖在地图上，默认位置按舞台实际大小计算 */
+  const stageRef = useRef<HTMLDivElement>(null);
+  const [stageSize, setStageSize] = useState({ w: 0, h: 0 });
+  useEffect(() => {
+    if (stage !== "run") return;
+    const el = stageRef.current;
+    if (!el) return;
+    const sync = () => setStageSize({ w: el.clientWidth, h: el.clientHeight });
+    sync();
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [stage]);
+
+  /** 左右栏改为浮窗覆盖：攻击结算条与全屏详情不再按栏宽避让 */
   useEffect(() => {
     const root = document.documentElement;
-    root.style.setProperty("--es-left-w", `${leftW ?? 260}px`);
-    root.style.setProperty("--es-right-w", `${rightW ?? 336}px`);
+    root.style.setProperty("--es-left-w", "0px");
+    root.style.setProperty("--es-right-w", "0px");
     return () => {
       root.style.removeProperty("--es-left-w");
       root.style.removeProperty("--es-right-w");
     };
-  }, [leftW, rightW]);
+  }, []);
 
-  /** 拖动左右栏交界手柄调整栏宽（左栏：拖右变宽；右栏：拖左变宽）；双击恢复默认宽度 */
-  const startSideResize = (side: "left" | "right") => (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    const el = e.currentTarget;
-    try {
-      el.setPointerCapture(e.pointerId);
-    } catch {
-      /* 忽略：部分环境不支持手动捕获 */
-    }
-    const startX = e.clientX;
-    const startW = side === "left" ? (leftW ?? 260) : (rightW ?? 336);
-    const [minW, maxW] = side === "left" ? [160, 480] : [240, 640];
-    let dragged = false;
-    const move = (ev: PointerEvent) => {
-      if (Math.abs(ev.clientX - startX) > 3) dragged = true;
-      const dx = side === "left" ? ev.clientX - startX : startX - ev.clientX;
-      const w = Math.min(maxW, Math.max(minW, startW + dx));
-      if (side === "left") setLeftW(w);
-      else setRightW(w);
+  /** 四个浮窗的默认位置：先攻栏居中置顶，左 / 右栏分列两侧，战斗数据居中靠下 */
+  const viewW = stageSize.w || (typeof window !== "undefined" ? window.innerWidth - 76 : 1200);
+  const viewH = stageSize.h || (typeof window !== "undefined" ? window.innerHeight - 48 : 800);
+  const floatDefaults = useMemo(() => {
+    const initW = Math.min(520, Math.max(440, Math.round(viewW - 24)));
+    const leftW = Math.min(340, Math.max(250, Math.round(viewW * 0.24)));
+    const rightW = Math.min(400, Math.max(300, Math.round(viewW * 0.27)));
+    const rosterW = Math.min(940, Math.max(520, Math.round(viewW * 0.56)));
+    // 左右栏默认贴舞台顶部（与先攻栏同高，见用户 12-19 截图）；横向放不下先攻栏时回落到它下方
+    const topRowFits = viewW >= 12 + leftW + 12 + initW + 12 + rightW + 12;
+    const sideTop = topRowFits ? 12 : 204;
+    // 高度沿用原默认（底部给「战斗数据」栏留出空间，避免默认高度铺满整屏）
+    const sideH = Math.max(320, viewH - 216);
+    return {
+      initiative: { x: Math.round((viewW - initW) / 2), y: 12, w: initW, h: 76 },
+      left: { x: 12, y: sideTop, w: leftW, h: sideH },
+      turn: { x: 12, y: 12, w: 300, h: 320 },
+      right: { x: viewW - rightW - 12, y: sideTop, w: rightW, h: sideH },
+      roster: { x: Math.round((viewW - rosterW) / 2), y: Math.max(12, viewH - 232), w: rosterW, h: 220 },
     };
-    const up = () => {
-      el.removeEventListener("pointermove", move);
-      el.removeEventListener("pointerup", up);
-      document.body.style.cursor = "";
-      // 仅当确实拖拽过才吞掉紧随其后的那一次 click，避免误触栏内交互
-      if (dragged) {
-        const swallow = (ev: MouseEvent) => {
-          ev.preventDefault();
-          ev.stopPropagation();
-          ev.stopImmediatePropagation();
-          document.removeEventListener("click", swallow, true);
-        };
-        requestAnimationFrame(() => document.addEventListener("click", swallow, true));
-        window.setTimeout(() => document.removeEventListener("click", swallow, true), 300);
-      }
-    };
-    el.addEventListener("pointermove", move);
-    el.addEventListener("pointerup", up);
-    el.addEventListener("pointercancel", up);
-    document.body.style.cursor = "col-resize";
-  };
+  }, [viewW, viewH]);
+
+  /** 布置桌面浮窗的实时矩形：回合栏收起时自动排在它下方；布置桌面关闭 / 收起时按槽位自动上移 */
+  const [leftLive, setLeftLive] = useState<{ x: number; y: number; w: number; h: number; collapsed: boolean } | null>(null);
+  const turnDockY = !leftOpen
+    ? 8
+    : leftLive
+      ? leftLive.collapsed
+        ? 8 + FLOAT_PILL_H + 8
+        : leftLive.y + leftLive.h + 8
+      : 8 + FLOAT_PILL_H + 8;
+  const turnDefaultRect = useMemo(() => {
+    const wantY = Math.max(12, turnDockY);
+    // 期望高度固定 320：可用空间不足时由浮窗临时压缩显示（保持槽位跟随，不把小高度记成期望值）
+    return { ...floatDefaults.turn, x: 12, y: wantY, h: 320 };
+  }, [floatDefaults, turnDockY]);
 
   const selected = combatants.find((c) => c.cid === selectedId) ?? null;
+
+  /** 按面板设置分到左/右栏的布置 tab */
+  const leftSetupTabs = useMemo(
+    () => SETUP_TABS.filter((t) => panelLayout[t.key] === "left").map((t) => t.key),
+    [panelLayout],
+  );
+  const rightSetupTabs = useMemo(
+    () => SETUP_TABS.filter((t) => panelLayout[t.key] === "right").map((t) => t.key),
+    [panelLayout],
+  );
+  /** 详情面板（怪物 / 角色）各自所在的栏 */
+  const detailKeysBySide = useMemo(() => {
+    const left = (["monsterDetail", "characterDetail"] as const).filter((k) => panelLayout[k] === "left");
+    const right = (["monsterDetail", "characterDetail"] as const).filter((k) => panelLayout[k] === "right");
+    return { left, right };
+  }, [panelLayout]);
+  const leftDockTabs: PanelKey[] = [...leftSetupTabs, ...detailKeysBySide.left];
+  const rightDockTabs: PanelKey[] = [...rightSetupTabs, ...detailKeysBySide.right];
+
+  // 左栏当前标签被移走后回落到第一个可用标签
+  useEffect(() => {
+    if (!leftDockTabs.includes(leftSetupTab)) onSetLeftSetupTab(leftDockTabs[0] ?? "scene");
+  }, [leftSetupTab, leftDockTabs, onSetLeftSetupTab]);
+
+  // 右栏当前标签被移走后回落
+  useEffect(() => {
+    if (!rightDockTabs.includes(sideTab)) onSetSideTab(rightDockTabs[0] ?? "monsterDetail");
+  }, [sideTab, rightDockTabs, onSetSideTab]);
+
+  // 选中 / 待放置棋子时记录到对应详情，并自动切到该详情所在的侧栏
+  useEffect(() => {
+    const t = pendingCombatant ?? selected;
+    if (!t) return;
+    if (t.kind === "pc") setLastPcCid(t.cid);
+    else setLastMonsterCid(t.cid);
+    const key: PanelKey = t.kind === "pc" ? "characterDetail" : "monsterDetail";
+    if (panelLayout[key] === "right" && sideTab !== key) onSetSideTab(key);
+    if (panelLayout[key] === "left" && leftTab === "setup" && leftSetupTab !== key) onSetLeftSetupTab(key);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId, pendingCombatant?.cid]);
 
   // 场上已放置棋子的计数（按 阵营|名称 分组；pos 非 null 才算在场上），
   // 供布置栏把「已在场上 / 多只已放置」的队伍与角色成员标记为“已有”，并要求走显式按钮才能再放。
@@ -257,7 +347,8 @@ export default function BattleView(props: BattleViewProps) {
     const counts = new Map<string, number>();
     for (const c of combatants) {
       if (!c.pos) continue;
-      const k = c.kind + "|" + c.name;
+      // 怪物按条目 id 计数（同名不同书是不同单位）；角色仍按 阵营|名称
+      const k = c.kind === "monster" ? "monster|" + (c.id ?? c.name) : c.kind + "|" + c.name;
       counts.set(k, (counts.get(k) ?? 0) + 1);
     }
     return counts;
@@ -312,71 +403,302 @@ export default function BattleView(props: BattleViewProps) {
     return "从左侧加入角色/怪物，或创建队伍后点击成员放上地图";
   })();
 
+  /** 怪物 / 角色详情各自解析最近查看的棋子（放置模式优先，其它棋子移除后自然回落空态） */
+  const placeMonster = pendingCombatant?.kind === "monster" ? pendingCombatant : null;
+  const placePc = pendingCombatant?.kind === "pc" ? pendingCombatant : null;
+  const monsterToken = placeMonster ?? combatants.find((c) => c.cid === lastMonsterCid) ?? null;
+  const characterToken = placePc ?? combatants.find((c) => c.cid === lastPcCid) ?? null;
+  /** 怪物 / 角色详情面板（按面板设置渲染到左栏或右栏的标签页） */
+  const detailPaneProps = {
+    onPatch,
+    onPatchCid,
+    onApplyDamage,
+    onApplyHeal,
+    onUseSurge,
+    onRemove,
+    onSetAttacks,
+    onSelectAttack: onPickAttack,
+    onOpenCharacter,
+    onOpenRules,
+  };
+  const monsterDetailPane = (
+    <TokenSidePanel
+      c={monsterToken}
+      sceneTool={monsterToken ? null : sceneTool}
+      emptyText="点击地图上的怪物查看详情与操作"
+      {...detailPaneProps}
+    />
+  );
+  const characterDetailPane = (
+    <TokenSidePanel
+      c={characterToken}
+      sceneTool={characterToken ? null : sceneTool}
+      emptyText="点击地图上的角色查看详情与操作"
+      {...detailPaneProps}
+    />
+  );
+  /** 分别组装左/右栏可用的详情标签 */
+  const makeDetailTabs = (keys: ("monsterDetail" | "characterDetail")[]) =>
+    keys.map((k) => ({
+      key: k,
+      label: k === "monsterDetail" ? "怪物详情" : "角色详情",
+      pane: k === "monsterDetail" ? monsterDetailPane : characterDetailPane,
+    }));
+
+  // ---------- 桌面版：把悬浮面板拖出成独立窗口（可放到其它显示器） ----------
+  /** 桌面桥：浏览器形态为 null，下面的逻辑全部自动失效（退回内嵌浮窗） */
+  const bridge = getPanelBridge();
+  /** 已拖出的面板：true = 主窗口不再渲染对应的内嵌浮窗 */
+  const [detached, setDetached] = useState<Partial<Record<PanelKind, boolean>>>({});
+  const detachedRef = useRef(detached);
+  detachedRef.current = detached;
+  /** 只能作用于「当前选中棋子」的动作（回气 / 改威能）：先选中，等选中状态生效后再执行 */
+  const pendingSelAct = useRef<{ cid: string; kind: "surge" | "setAttacks"; attacks?: AttackOption[] } | null>(null);
+
+  /** 收回一个已拖出的面板：关掉它的窗口，主窗口把内嵌浮窗放回来 */
+  const closeDetached = useCallback(
+    (id: PanelKind) => {
+      bridge?.closePanel(id);
+      setDetached((prev) => (prev[id] ? { ...prev, [id]: false } : prev));
+    },
+    [bridge],
+  );
+
+  /** 拖出成独立窗口：初始尺寸沿用浮窗现在的位置尺寸 */
+  const detachPanel = useCallback(
+    (id: PanelKind) => {
+      if (!bridge) return;
+      const rect = loadFloatLayout()[id] ?? (id === "turn" ? turnDefaultRect : floatDefaults[id]);
+      void bridge.openPanel(id, { x: rect.x, y: rect.y, w: rect.w, h: rect.h }).then((ok) => {
+        if (ok) setDetached((prev) => ({ ...prev, [id]: true }));
+      });
+    },
+    [bridge, floatDefaults, turnDefaultRect],
+  );
+
+  /** 面板窗口回传的命令一律落到本组件已有的处理函数上，战斗逻辑与存档不外流 */
+  const runSelectedAction = (cid: string, kind: "surge" | "setAttacks", attacks?: AttackOption[]) => {
+    if (!combatants.some((c) => c.cid === cid)) return;
+    if (cid === selectedId) {
+      if (kind === "surge") onUseSurge();
+      else if (attacks) onSetAttacks(attacks);
+      return;
+    }
+    pendingSelAct.current = { cid, kind, attacks };
+    onSelectCombatant(cid);
+  };
+
+  const panelCommandRef = useRef<(cmd: PanelCommand) => void>(() => undefined);
+  panelCommandRef.current = (cmd) => {
+    switch (cmd.type) {
+      case "select":
+        onSelectCombatant(cmd.cid);
+        break;
+      case "rollInitiative":
+        onRollInitiative();
+        break;
+      case "manualInitiative":
+        onManualInitiative();
+        break;
+      case "surprise":
+        onSurprise();
+        break;
+      case "endTurn":
+        onEndTurn();
+        break;
+      case "deathSave":
+        onDeathSave();
+        break;
+      case "spendActionPoint":
+        onSpendActionPoint();
+        break;
+      case "setSceneTool":
+        onSetSceneTool(cmd.tool);
+        break;
+      case "setMapSize":
+        onSetMapSize(cmd.cols, cmd.rows);
+        break;
+      case "setMapColor":
+        onSetMapColor(cmd.color);
+        break;
+      case "setTerrainOpacity":
+        onSetTerrainOpacity(cmd.v);
+        break;
+      case "addCombatant":
+        onAddCombatant(cmd.stats, cmd.team);
+        break;
+      case "placePartyMember":
+        onPlacePartyMember(cmd.partyId, cmd.stats, cmd.color);
+        break;
+      case "importD4e":
+        // 面板窗口只能传文本，这里还原成 File 交给原来的导入流程
+        onImportD4e(cmd.files.map((f) => new File([f.text], f.name, { type: "application/json" })));
+        break;
+      case "createParty":
+        onCreateParty();
+        break;
+      case "renameParty":
+        onRenameParty(cmd.id, cmd.name);
+        break;
+      case "deleteParty":
+        onDeleteParty(cmd.id);
+        break;
+      case "addPartyMember":
+        onAddPartyMember(cmd.partyId, cmd.member);
+        break;
+      case "removePartyMember":
+        onRemovePartyMember(cmd.partyId, cmd.memberId);
+        break;
+      case "memberColor":
+        onMemberColor(cmd.partyId, cmd.memberId, cmd.color);
+        break;
+      case "notify":
+        notify(cmd.text, cmd.tone);
+        break;
+      case "undoUnit":
+        onUndoUnit(cmd.unitId);
+        break;
+      case "undoTurn":
+        onUndoTurn(cmd.cid, cmd.round);
+        break;
+      case "damageTo":
+        onApplyDamageTo(cmd.cid, cmd.n);
+        break;
+      case "healTo":
+        onApplyHealTo(cmd.cid, cmd.n);
+        break;
+      case "toggleCondition":
+        onToggleCondition(cmd.cid, cmd.k);
+        break;
+      case "patchCid":
+        onPatchCid(cmd.cid, cmd.patch);
+        break;
+      case "setInitiative":
+        onSetInitiative(cmd.cid, cmd.total);
+        break;
+      case "remove":
+        onRemove(cmd.cid);
+        break;
+      case "openCharacter":
+        onOpenCharacter(cmd.c);
+        break;
+      case "openRules":
+        onOpenRules(cmd.keyword);
+        break;
+      case "selectTab":
+        if (cmd.surface === "left") onSetLeftSetupTab(cmd.key);
+        else onSetSideTab(cmd.key);
+        break;
+      case "selectAttack":
+        onPickAttack(cmd.cid, cmd.attack);
+        break;
+      case "useSurge":
+        runSelectedAction(cmd.cid, "surge");
+        break;
+      case "setAttacks":
+        runSelectedAction(cmd.cid, "setAttacks", cmd.attacks);
+        break;
+    }
+  };
+
+  // 订阅面板窗口的命令：只装一次，处理函数始终用最新一次渲染里的 props
+  useEffect(() => {
+    if (!bridge) return;
+    return bridge.onCommand((cmd) => panelCommandRef.current(cmd));
+  }, [bridge]);
+
+  // 选中生效后补做「只能作用于选中棋子」的动作
+  useEffect(() => {
+    const p = pendingSelAct.current;
+    if (!p || p.cid !== selectedId) return;
+    pendingSelAct.current = null;
+    if (p.kind === "surge") onUseSurge();
+    else if (p.attacks) onSetAttacks(p.attacks);
+  }, [selectedId, onUseSurge, onSetAttacks]);
+
+  // 渲染层刷新（F5 / 热重载）后，按主进程里仍开着的面板窗口恢复「已拖出」状态
+  useEffect(() => {
+    if (!bridge) return;
+    void bridge.openPanels().then((ids) => {
+      if (!ids.length) return;
+      setDetached(Object.fromEntries(ids.map((id) => [id, true])) as Partial<Record<PanelKind, boolean>>);
+    });
+    return bridge.onPanelClosed((id) => setDetached((prev) => (prev[id] ? { ...prev, [id]: false } : prev)));
+  }, [bridge]);
+
+  // 顶部开关关掉 / 切回管理阶段：对应的独立窗口一并收回，不留悬空窗口
+  useEffect(() => {
+    if (!bridge) return;
+    const wanted: Record<PanelKind, boolean> = {
+      initiative: stage === "run" && initiativeOpen,
+      left: stage === "run" && leftOpen,
+      turn: stage === "run" && turnOpen,
+      right: stage === "run" && sideOpen,
+      roster: stage === "run" && rosterOpen && !rosterExpanded,
+    };
+    for (const id of Object.keys(detachedRef.current) as PanelKind[]) {
+      if (detachedRef.current[id] && !wanted[id]) closeDetached(id);
+    }
+  }, [bridge, stage, initiativeOpen, leftOpen, turnOpen, sideOpen, rosterOpen, rosterExpanded, closeDetached]);
+
+  // 离开遭遇视图时收回全部独立窗口（组件卸载后没人回命令，窗口会僵住）
+  useEffect(() => {
+    if (!bridge) return;
+    return () => {
+      for (const id of Object.keys(detachedRef.current) as PanelKind[]) {
+        if (detachedRef.current[id]) bridge.closePanel(id);
+      }
+    };
+  }, [bridge]);
+
+  /** 推给面板窗口的状态快照：能在这里算好的都算好，面板窗口只负责画 */
+  const panelSnapshot: PanelSnapshot = useMemo(
+    () => ({
+      stage,
+      combatants,
+      selectedId,
+      turnOrder,
+      turnIndex,
+      round,
+      autoActionBudget,
+      hint,
+      log: log.slice(-300),
+      leftTab,
+      leftSetupTab,
+      sideTab,
+      leftSetupTabs,
+      rightSetupTabs,
+      detailKeysBySide,
+      onFieldCount: Object.fromEntries(onFieldCount),
+      sceneTool,
+      mapCols,
+      mapRows,
+      mapColor,
+      colorHistory,
+      terrainOpacity,
+      monsters,
+      teams,
+      parties,
+      charPool,
+      monsterToken,
+      characterToken,
+    }),
+    [stage, combatants, selectedId, turnOrder, turnIndex, round, autoActionBudget, hint, log, leftTab, leftSetupTab, sideTab, leftSetupTabs, rightSetupTabs, detailKeysBySide, onFieldCount, sceneTool, mapCols, mapRows, mapColor, colorHistory, terrainOpacity, monsters, teams, parties, charPool, monsterToken, characterToken],
+  );
+
+  // 有面板在外面才推快照（publishPanelSnapshot 内部限流，约 8 次/秒）
+  useEffect(() => {
+    if (!bridge || stage !== "run") return;
+    if (!Object.values(detached).some(Boolean)) return;
+    publishPanelSnapshot(panelSnapshot);
+  }, [bridge, stage, detached, panelSnapshot]);
+
+
   return (
     <div className="es-body">
-      <div className="es-battle-row">
-        {/* ===== 左栏（管理遭遇阶段不显示左右边栏） ===== */}
-        {stage !== "manage" && leftOpen && (
-          <aside className="es-left" style={leftW !== null ? { width: leftW, flex: "none" } : undefined}>
-            {/* Tab 切换已并入顶部操作栏（布置桌面 / 回合栏） */}
-            <div className="es-left-body">
-              {leftTab === "setup" && (
-                <SetupPanel
-                  sceneTool={sceneTool}
-                  onSetSceneTool={onSetSceneTool}
-                  mapCols={mapCols}
-                  mapRows={mapRows}
-                  onSetMapSize={onSetMapSize}
-                  mapColor={mapColor}
-                  onSetMapColor={onSetMapColor}
-                  colorHistory={colorHistory}
-                  monsters={monsters}
-                  teams={teams}
-                  onAdd={onAddCombatant}
-                  onFieldCount={onFieldCount}
-                  parties={parties}
-                  charPool={charPool}
-                  onImportD4e={onImportD4e}
-                  onCreateParty={onCreateParty}
-                  onRenameParty={onRenameParty}
-                  onDeleteParty={onDeleteParty}
-                  onAddPartyMember={onAddPartyMember}
-                  onRemovePartyMember={onRemovePartyMember}
-                  onMemberColor={onMemberColor}
-                  onPlacePartyMember={onPlacePartyMember}
-                  notify={notify}
-                />
-              )}
-              {leftTab === "turn" && (
-                <TurnPanel
-                  round={round}
-                  turnOrder={turnOrder}
-                  turnIndex={turnIndex}
-                  combatants={combatants}
-                  log={log}
-                  onUndoUnit={onUndoUnit}
-                  onUndoTurn={onUndoTurn}
-                />
-              )}
-            </div>
-          </aside>
-        )}
-        {/* 左栏拖拽手柄：置于左栏与中心之间，横向拖动调整宽度；双击恢复默认 */}
-        {stage !== "manage" && leftOpen && (
-          <div
-            className="es-resize-v"
-            title="拖动调整宽度，双击恢复"
-            onPointerDown={startSideResize("left")}
-            onDoubleClick={() => setLeftW(null)}
-          >
-            <span className="material-symbols-outlined">drag_handle</span>
-          </div>
-        )}
-
-        {/* ===== 中心 ===== */}
-        <main className="es-center">
-          {/* 二层顶栏：管理阶段为遭遇管理按钮，进行阶段为先攻轮 */}
-          {stage === "manage" ? (
+      {stage === "manage" ? (
+        <div className="es-battle-row">
+          <main className="es-center">
             <div className="es-manage-bar">
               <div className="es-manage-bar-title">管理遭遇</div>
               <button className="md-btn" onClick={onCreateMap} title="新建空地图并进入进行阶段">
@@ -393,182 +715,316 @@ export default function BattleView(props: BattleViewProps) {
                 <span className="material-symbols-outlined">upload_file</span> 导入遭遇
               </button>
             </div>
-          ) : (
-            <InitiativeBar
-              turnOrder={turnOrder}
-              turnIndex={turnIndex}
-              round={round}
-              combatants={combatants}
-              canRoll={combatants.filter((c) => c.pos).length >= 2}
-              onRollInitiative={onRollInitiative}
-              onSurprise={onSurprise}
-              onSelectCombatant={onSelectCombatant}
-              onEndTurn={onEndTurn}
-              autoActionBudget={autoActionBudget}
-              onDeathSave={onDeathSave}
-              onSpendActionPoint={onSpendActionPoint}
-            />
-          )}
-
-          {stage === "manage" ? (
-            /* 管理遭遇：中间内容区显示存档库遭遇卡片网格（点击卡片进入进行阶段） */
             <ManageCards
               lib={encLib}
               onOpen={onOpenEncounter}
-              onDelete={(id) => onSetEncLib((prev) => prev.filter((e) => e.id !== id))}
+              onDelete={onDeleteEncounter}
               onCreateMap={onCreateMap}
             />
-          ) : (
-            <>
-              <div className="es-map-area">
-                <MapGrid
-                  cols={mapCols}
-                  rows={mapRows}
-                  mapBg={mapBg}
-                  mapBgAlign={mapBgAlign}
-                  calib={mapBgCalib}
-                  onCalibRect={onCalibRect}
-                  onCancelCalib={onCancelCalib}
-                  onOpenMapBg={onOpenMapBg}
-                  combatants={combatants}
-                  selectedId={selectedId}
-                  movePreview={movePreview}
-                  pendingName={pendingPlaceName}
-                  obstacles={obstacles}
-                  difficult={difficult}
-                  fog={fog}
-                  water={water}
-                  chasm={chasm}
-                  traps={traps}
-                  cellColors={cellColors}
-                  objects={objects}
-                  onCancelSceneTool={() => onSetSceneTool(null)}
-                  onCancelPendingPlace={onCancelPendingPlace}
-                  sceneTool={sceneTool}
-                  aim={aim}
-                  aimOrigin={aimOrigin}
-                  aimSel={aimSel}
-                  aimArea={aimArea}
-                  auraView={auraView}
-                  forcedMove={forcedMove}
-                  zones={zones}
-                  zoneBuild={zoneBuild}
-                  invalidZoneCell={invalidZoneCell}
-                  onConfirmZoneBuild={onConfirmZoneBuild}
-                  onCancelZoneBuild={onCancelZoneBuild}
-                  currentCid={turnOrder[turnIndex] ?? null}
-                  showHpBar={showHpBar}
-                  onConfirmAim={onConfirmAim}
-                  onCellClick={onCellClick}
-                  onConfirmMove={onConfirmMove}
-                  onCancelMove={onCancelMove}
-                  onCancelAim={onCancelAim}
-                  onRemoveAimSel={onRemoveAimSel}
-                  onForcedMoveDir={onForcedMoveDir}
-                  onMoveTokenTo={onMoveTokenTo}
-                  onToggleCondition={onToggleCondition}
-                  bindTarget={bindTarget}
-                  onBindSummoner={onBindSummoner}
-                  onUnbindSummoner={onUnbindSummoner}
-                  onDismissSummon={onDismissSummon}
-                  bindMaster={bindMaster}
-                  onSetMaster={onSetMaster}
-                  onClearMaster={onClearMaster}
-                  onAction={onAction}
-                  onSelectCombatant={onSelectCombatant}
-                  onRemoveOngoing={onRemoveOngoing}
-                  onAddOngoing={onAddOngoing}
-                  onRemoveEffect={onRemoveEffect}
-                  onOpenRules={onOpenRules}
-                />
-                {/* 地图背景对齐面板（进行阶段；浮层不阻塞地图，滑块实时生效） */}
-                {mapBg && mapBgDlg && (
-                  <MapBgDialog
-                    align={mapBgAlign}
-                    onAlign={onMapBgAlign}
-                    cols={mapCols}
-                    rows={mapRows}
+          </main>
+        </div>
+      ) : (
+        /* 进行阶段：地图铺满，四个边栏作为悬浮窗覆盖其上 */
+        <div className="es-float-stage" ref={stageRef}>
+          <div className="es-map-area es-map-area--float">
+            <MapGrid
+              cols={mapCols}
+              rows={mapRows}
+              mapBg={mapBg}
+              mapBgAlign={mapBgAlign}
+              calib={mapBgCalib}
+              onCalibRect={onCalibRect}
+              onCancelCalib={onCancelCalib}
+              onOpenMapBg={!mapBg ? onImportMapBg : mapBgDlg ? onCloseMapBg : onOpenMapBg}
+              onRotateMap={onRotateMap}
+              onRotateMapCCW={onRotateMapCCW}
+              combatants={combatants}
+              selectedId={selectedId}
+              movePreview={movePreview}
+              pendingName={pendingPlaceName}
+              obstacles={obstacles}
+              difficult={difficult}
+              fog={fog}
+              water={water}
+              chasm={chasm}
+              traps={traps}
+              cellColors={cellColors}
+              objects={objects}
+              onCancelSceneTool={() => onSetSceneTool(null)}
+              onCancelPendingPlace={onCancelPendingPlace}
+              sceneTool={sceneTool}
+              aim={aim}
+              aimOrigin={aimOrigin}
+              aimSel={aimSel}
+              aimArea={aimArea}
+              auraView={auraView}
+              forcedMove={forcedMove}
+              zones={zones}
+              zoneBuild={zoneBuild}
+              invalidZoneCell={invalidZoneCell}
+              onConfirmZoneBuild={onConfirmZoneBuild}
+              onCancelZoneBuild={onCancelZoneBuild}
+              currentCid={turnOrder[turnIndex] ?? null}
+              showHpBar={showHpBar}
+              terrainOpacity={terrainOpacity}
+              onConfirmAim={onConfirmAim}
+              onCellClick={onCellClick}
+              onSceneStrokeStart={onSceneStrokeStart}
+              onSceneStrokeEnd={onSceneStrokeEnd}
+              onConfirmMove={onConfirmMove}
+              onCancelMove={onCancelMove}
+              onCancelAim={onCancelAim}
+              onRemoveAimSel={onRemoveAimSel}
+              onForcedMoveDir={onForcedMoveDir}
+              onMoveTokenTo={onMoveTokenTo}
+              onToggleCondition={onToggleCondition}
+              bindTarget={bindTarget}
+              onBindSummoner={onBindSummoner}
+              onUnbindSummoner={onUnbindSummoner}
+              onDismissSummon={onDismissSummon}
+              bindMaster={bindMaster}
+              onSetMaster={onSetMaster}
+              onClearMaster={onClearMaster}
+              onAction={onAction}
+              onSelectCombatant={onSelectCombatant}
+              onRemoveOngoing={onRemoveOngoing}
+              onAddOngoing={onAddOngoing}
+              onRemoveEffect={onRemoveEffect}
+              onAddNote={onAddNote}
+              onOpenRules={onOpenRules}
+            />
+            {/* 地图背景对齐面板（浮层不阻塞地图，滑块实时生效） */}
+            {mapBg && mapBgDlg && (
+              <MapBgDialog
+                align={mapBgAlign}
+                onAlign={onMapBgAlign}
+                cols={mapCols}
+                rows={mapRows}
+                onSetMapSize={onSetMapSize}
+                calib={mapBgCalib}
+                onStartCalib={onStartCalib}
+                onCancelCalib={onCancelCalib}
+                onRemove={onRemoveMapBg}
+                onClose={onCloseMapBg}
+              />
+            )}
+          </div>
+
+          {/* 浮窗一·先攻栏：默认顶部居中，可关闭并从顶部「先攻轮」按钮重新打开 */}
+          {initiativeOpen && !detached.initiative && (
+            <FloatingPanel
+              id="initiative"
+              title={turnOrder.length > 0 ? `先攻轮 · 第 ${round} 轮` : "先攻轮"}
+              icon="swords"
+              defaultRect={floatDefaults.initiative}
+              bounds={stageSize}
+              minW={420}
+              autoHeight
+              baseZ={30}
+              dock="top"
+              className="es-float-win--initiative"
+              onClose={() => onSetInitiativeOpen(false)}
+              onDetach={bridge ? () => detachPanel("initiative") : undefined}
+            >
+              <InitiativeBar
+                turnOrder={turnOrder}
+                turnIndex={turnIndex}
+                round={round}
+                combatants={combatants}
+                canRoll={combatants.filter((c) => c.pos).length >= 2}
+                onRollInitiative={onRollInitiative}
+                onManualInitiative={onManualInitiative}
+                onSurprise={onSurprise}
+                onSelectCombatant={onSelectCombatant}
+                onEndTurn={onEndTurn}
+                autoActionBudget={autoActionBudget}
+                onDeathSave={onDeathSave}
+                onSpendActionPoint={onSpendActionPoint}
+              />
+              {/* 当前此刻的操作提示：跟在先攻栏下方，避免被其他浮窗遮挡 */}
+              <div className="es-float-hint">{hint}</div>
+            </FloatingPanel>
+          )}
+
+          {/* 浮窗二·左栏：布置桌面 / 回合栏 */}
+          {leftOpen && !detached.left && (
+            <FloatingPanel
+              id="left"
+              title="布置桌面"
+              icon="dashboard"
+              defaultRect={floatDefaults.left}
+              bounds={stageSize}
+              minW={240}
+              minH={240}
+              baseZ={31}
+              dock="left"
+              onRect={(r, c) => setLeftLive({ x: r.x, y: r.y, w: r.w, h: r.h, collapsed: c })}
+              className="es-float-win--left"
+              onClose={() => onSetLeftOpen(false)}
+              onDetach={bridge ? () => detachPanel("left") : undefined}
+            >
+              <div className="es-left-body">
+                {leftTab === "setup" && (
+                  <SetupPanel
+                    tabs={leftSetupTabs}
+                    extraTabs={makeDetailTabs(detailKeysBySide.left)}
+                    activeTab={leftSetupTab}
+                    onActiveTab={onSetLeftSetupTab}
+                    sceneTool={sceneTool}
+                    onSetSceneTool={onSetSceneTool}
+                    mapCols={mapCols}
+                    mapRows={mapRows}
                     onSetMapSize={onSetMapSize}
-                    calib={mapBgCalib}
-                    onStartCalib={onStartCalib}
-                    onCancelCalib={onCancelCalib}
-                    onRemove={onRemoveMapBg}
-                    onClose={onCloseMapBg}
+                    mapColor={mapColor}
+                    onSetMapColor={onSetMapColor}
+                    colorHistory={colorHistory}
+                    terrainOpacity={terrainOpacity}
+                    onSetTerrainOpacity={onSetTerrainOpacity}
+                    monsters={monsters}
+                    teams={teams}
+                    onAdd={onAddCombatant}
+                    onFieldCount={onFieldCount}
+                    parties={parties}
+                    charPool={charPool}
+                    onImportD4e={onImportD4e}
+                    onCreateParty={onCreateParty}
+                    onRenameParty={onRenameParty}
+                    onDeleteParty={onDeleteParty}
+                    onAddPartyMember={onAddPartyMember}
+                    onRemovePartyMember={onRemovePartyMember}
+                    onMemberColor={onMemberColor}
+                    onPlacePartyMember={onPlacePartyMember}
+                    notify={notify}
                   />
                 )}
               </div>
-              <div className="es-hint">{hint}</div>
-              {/* 底栏·全员数据（进行阶段常驻，与顶栏一样夹在左右栏之间）：遭遇中所有棋子的速查表格 */}
-              {!rosterExpanded && rosterOpen && combatants.length > 0 && (
-                <div className="es-bottom">
-                  <RosterPanel
-                    combatants={combatants}
-                    turnOrder={turnOrder}
-                    turnIndex={turnIndex}
-                    onSelect={onSelectCombatant}
-                    onApplyDamageTo={onApplyDamageTo}
-                    onApplyHealTo={onApplyHealTo}
-                    onToggleCondition={onToggleCondition}
-                    onPatchCid={onPatchCid}
-                    expanded={false}
-                    onToggleExpanded={() => setRosterExpanded(true)}
-                    onRemove={onRemove}
-                  />
-                </div>
-              )}
-              {/* 展开态·全员数据：填满中间内容栏（覆盖地图与底栏，不覆盖左右栏） */}
-              {rosterExpanded && rosterOpen && combatants.length > 0 && (
-                <div className="es-roster-expand">
-                  <RosterPanel
-                    combatants={combatants}
-                    turnOrder={turnOrder}
-                    turnIndex={turnIndex}
-                    onSelect={onSelectCombatant}
-                    onApplyDamageTo={onApplyDamageTo}
-                    onApplyHealTo={onApplyHealTo}
-                    onToggleCondition={onToggleCondition}
-                    onPatchCid={onPatchCid}
-                    expanded
-                    onToggleExpanded={() => setRosterExpanded(false)}
-                    onRemove={onRemove}
-                  />
-                </div>
-              )}
-            </>
+            </FloatingPanel>
           )}
-        </main>
+          {turnOpen && !detached.turn && (
+            <FloatingPanel id="turn" title="回合栏" icon="history"
+              defaultRect={turnDefaultRect}
+              bounds={stageSize} minW={240} minH={180} baseZ={32}
+              dock="left" dockY={turnDockY}
+              className="es-float-win--left" onClose={closeTurn}
+              onDetach={bridge ? ()=>detachPanel("turn"):undefined}>
+              <div className="es-left-body">
+                  <TurnPanel
+                    round={round}
+                    turnOrder={turnOrder}
+                    turnIndex={turnIndex}
+                    combatants={combatants}
+                    log={log}
+                    onUndoUnit={onUndoUnit}
+                    onUndoTurn={onUndoTurn}
+                  />
+              </div>
+            </FloatingPanel>
+          )}
 
-        {/* 右栏拖拽手柄：置于中心与右栏之间，横向拖动调整宽度；双击恢复默认 */}
-        {stage !== "manage" && sideOpen && (
-          <div
-            className="es-resize-v"
-            title="拖动调整宽度，双击恢复"
-            onPointerDown={startSideResize("right")}
-            onDoubleClick={() => setRightW(null)}
-          >
-            <span className="material-symbols-outlined">drag_handle</span>
-          </div>
-        )}
-        {/* ===== 右栏棋子栏（管理遭遇阶段不显示） ===== */}
-        {stage !== "manage" && sideOpen && (
-          <aside className="es-right" style={rightW !== null ? { width: rightW, flex: "none" } : undefined}>
-            <TokenSidePanel
-              c={pendingCombatant ?? selected}
-              sceneTool={sceneTool}
-              onPatch={onPatch}
-              onPatchCid={onPatchCid}
-              onApplyDamage={onApplyDamage}
-              onApplyHeal={onApplyHeal}
-              onUseSurge={onUseSurge}
-              onRemove={onRemove}
-              onSetAttacks={onSetAttacks}
-              onSelectAttack={onPickAttack}
-              onOpenCharacter={onOpenCharacter}
-              onOpenRules={onOpenRules}
-            />
-          </aside>
-        )}
-      </div>
+          {/* 浮窗三·棋子栏：按面板设置停靠的布置 / 详情面板 */}
+          {sideOpen && rightDockTabs.length > 0 && !detached.right && (
+            <FloatingPanel
+              id="right"
+              title="棋子栏"
+              icon="view_sidebar"
+              defaultRect={floatDefaults.right}
+              bounds={stageSize}
+              minW={280}
+              minH={260}
+              baseZ={32}
+              dock="right"
+              className="es-float-win--right"
+              onClose={() => onSetSideOpen(false)}
+              onDetach={bridge ? () => detachPanel("right") : undefined}
+            >
+              <SetupPanel
+                tabs={rightSetupTabs}
+                extraTabs={makeDetailTabs(detailKeysBySide.right)}
+                activeTab={sideTab}
+                onActiveTab={onSetSideTab}
+                sceneTool={sceneTool}
+                onSetSceneTool={onSetSceneTool}
+                mapCols={mapCols}
+                mapRows={mapRows}
+                onSetMapSize={onSetMapSize}
+                mapColor={mapColor}
+                onSetMapColor={onSetMapColor}
+                colorHistory={colorHistory}
+                terrainOpacity={terrainOpacity}
+                onSetTerrainOpacity={onSetTerrainOpacity}
+                monsters={monsters}
+                teams={teams}
+                onAdd={onAddCombatant}
+                onFieldCount={onFieldCount}
+                parties={parties}
+                charPool={charPool}
+                onImportD4e={onImportD4e}
+                onCreateParty={onCreateParty}
+                onRenameParty={onRenameParty}
+                onDeleteParty={onDeleteParty}
+                onAddPartyMember={onAddPartyMember}
+                onRemovePartyMember={onRemovePartyMember}
+                onMemberColor={onMemberColor}
+                onPlacePartyMember={onPlacePartyMember}
+                notify={notify}
+              />
+            </FloatingPanel>
+          )}
+
+          {/* 浮窗四·战斗数据：全员速查表；表格内「展开」按钮可铺满地图区 */}
+          {!rosterExpanded && rosterOpen && combatants.length > 0 && !detached.roster && (
+            <FloatingPanel
+              id="roster"
+              title="战斗数据"
+              icon="table_chart"
+              defaultRect={floatDefaults.roster}
+              bounds={stageSize}
+              minW={420}
+              minH={150}
+              baseZ={33}
+              dock="bottom"
+              className="es-float-win--roster"
+              headerActions={<RosterCopyButtons />}
+              onClose={onToggleRoster}
+              onDetach={bridge ? () => detachPanel("roster") : undefined}
+            >
+              <RosterPanel
+                combatants={combatants}
+                turnOrder={turnOrder}
+                turnIndex={turnIndex}
+                onSelect={onSelectCombatant}
+                onApplyDamageTo={onApplyDamageTo}
+                onApplyHealTo={onApplyHealTo}
+                onToggleCondition={onToggleCondition}
+                onPatchCid={onPatchCid}
+                onSetInitiative={onSetInitiative}
+                expanded={false}
+                onToggleExpanded={() => setRosterExpanded(true)}
+                onRemove={onRemove}
+              />
+            </FloatingPanel>
+          )}
+          {/* 展开态·全员数据：填满地图区（浮窗临时隐藏） */}
+          {rosterExpanded && rosterOpen && combatants.length > 0 && (
+            <div className="es-roster-expand">
+              <RosterPanel
+                combatants={combatants}
+                turnOrder={turnOrder}
+                turnIndex={turnIndex}
+                onSelect={onSelectCombatant}
+                onApplyDamageTo={onApplyDamageTo}
+                onApplyHealTo={onApplyHealTo}
+                onToggleCondition={onToggleCondition}
+                onPatchCid={onPatchCid}
+                onSetInitiative={onSetInitiative}
+                expanded
+                onToggleExpanded={() => setRosterExpanded(false)}
+                onRemove={onRemove}
+              />
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

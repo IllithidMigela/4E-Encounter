@@ -5,16 +5,12 @@ import { useIncremental } from "../lib/incremental";
 import { cleanDisplayName, zhName } from "./character";
 import type { Entry } from "../data/types";
 import { DeepSearchField, matchByName, matchDeep } from "./DeepSearch";
+import { featTierOf } from "./candidates";
+import { checkPrereq, type PrereqCtx } from "./prereq";
 
 const TIERS = ["英雄", "典范", "传奇"];
 const FEAT_TYPES = ["种族", "职业", "技能", "流派", "通用"];
 const SKILL_NAMES = ["运动", "坚韧", "杂技", "隐秘", "盗术", "神秘", "历史", "宗教", "地城", "医疗", "洞察", "自然", "侦查", "唬骗", "交涉", "威吓", "市井"];
-
-function defaultTier(level: number): string {
-  if (level <= 10) return "英雄";
-  if (level <= 20) return "典范";
-  return "传奇";
-}
 
 // 专长前置条件中的种族/职业名：需作为独立词出现（前后不是中文字符），避免「半精灵」误匹配「精灵」
 function containsWord(text: string, word: string): boolean {
@@ -30,6 +26,7 @@ function containsWord(text: string, word: string): boolean {
 }
 
 interface Props {
+  prereq?: PrereqCtx;
   entries: Entry[];
   loading?: boolean;
   allRaces: Entry[];
@@ -42,8 +39,8 @@ interface Props {
   onClose: () => void;
 }
 
-export default function FeatSlotPicker({ entries, loading, allRaces, allClasses, currentLevel, currentId, lookup, onSelect, onClear, onClose }: Props) {
-  const [tier, setTier] = useState<string>(defaultTier(currentLevel));
+export default function FeatSlotPicker({ entries, loading, allRaces, allClasses, currentLevel, currentId, lookup, onSelect, onClear, onClose, prereq }: Props) {
+  const [tier, setTier] = useState<string>(featTierOf(currentLevel)); // 同源实现，见 sheet/candidates.ts
   const [type, setType] = useState("");
   const [query, setQuery] = useState("");
   const [deep, setDeep] = useState(false); // 全文搜索开关
@@ -111,11 +108,16 @@ export default function FeatSlotPicker({ entries, loading, allRaces, allClasses,
         <div className="meta">显示 {filtered.length} 条</div>
         <div className="picker-cards">
           {loading && entries.length === 0 && <p className="hint">正在加载专长数据…</p>}
-          {!loading && visible.map((f) => (
+          {!loading && visible.map((f) => {
+            const verdict = prereq && checkPrereq(f.prerequisite ?? "", prereq);
+            return (
             <button key={f.id} type="button" className={f.id === currentId ? "picker-card selected" : "picker-card"} onClick={() => { onSelect(f.id); onClose(); }}>
+              {verdict === "blocked" && <span className="hint">当前未满足前提，仍可选择</span>}
+              {verdict === "confirm" && <span className="hint">请手动核对前提</span>}
               <EntryCard entry={f} lookup={lookup} />
             </button>
-          ))}
+            );
+          })}
           {!loading && filtered.length === 0 && <p className="hint">无匹配专长。</p>}
           {!done && !loading && <div ref={sentinelRef} className="incremental-sentinel">滚动加载更多…</div>}
         </div>

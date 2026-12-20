@@ -1,39 +1,80 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { platform } from "@platform";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { FilledTextField, FilledSelect, SelectOption, TextButton, IconButton, Switch } from "../components/md";
+import { FilledTextField, FilledSelect, SelectOption, TextButton, IconButton, FilledTonalButton, Switch, Tabs, PrimaryTab, Menu, MenuItem } from "../components/md";
 import { loadCategory, loadRelations } from "../data/loaders";
 import type { Entry } from "../data/types";
-import { type AbilityKey, type Character, ABILITY_LABELS, deriveStats, isHeavyArmor, parseClassStats, parseRaceAbilities, racialBonus, applyAbilityBonus, parseTrainedSkillCount, parseClassSkills, parseBuiltinTrainedSkills, cleanDisplayName, setPowerSlot, clearPowerSlot, setFeatSlot, clearFeatSlot, setEquipmentSlot, clearEquipmentSlot, EQUIPMENT_SLOTS, buyPointsUsed, BUY_POINTS, DEFENSE_BONUS_SOURCES, parseRaceDefenses, baseClassName, SKILL_TABLE, ARMOR_PENALTY_SKILLS, armorPenaltyFor, zhName, type DefenseKey, type DefenseBonusSource, type SpeedMods, type InitMods, type SkillMods, type PowerSlots, grantedPowerCategory, grantedPowerSlot, type SlotLevel, ENCOUNTER_SLOT_LEVELS, DAILY_SLOT_LEVELS, UTILITY_SLOT_LEVELS, PARAGON_SLOT_LEVELS, LEGENDARY_SLOT_LEVEL, type ClassStats, type RaceDefenseBonus, type DerivedStats, setRitualSlot, clearRitualSlot } from "./character";
-import { LEVELS, levelFromXp, xpForLevel } from "./leveling";
+import { FreeMarkToggle } from "./FreeMarkToggle";
+import { type AbilityKey, type Character, ABILITY_LABELS, deriveStats, isHeavyArmor, resolveClassStats, parseClassDefenseSpec, CLASS_DEFENSE_ZH, type ClassDefenseKey, applyAbilityBonus, parseTrainedSkillCount, parseClassSkills, parseBuiltinTrainedSkills, cleanDisplayName, setPowerSlot, clearPowerSlot, setFeatSlot, clearFeatSlot, setEquipmentSlot, clearEquipmentSlot, EQUIPMENT_SLOTS, equipUsedKey, type EquipSlotKind, buyPointsUsed, BUY_POINTS, DEFENSE_BONUS_SOURCES, parseRaceDefenses, SKILL_TABLE, ARMOR_PENALTY_SKILLS, armorPenaltyFor, zhName, type DefenseKey, type DefenseBonusSource, type SpeedMods, type SkillMods, type PowerSlots, grantedPowerCategory, grantedPowerSlot, type SlotLevel, type ClassStats, type RaceDefenseBonus, type DerivedStats, setRitualSlot, clearRitualSlot, customSum, emptyCustomBonuses, type CustomBonuses, type CustomEntry, isItemFree, toggleItemFree, isRitualFree, toggleRitualFreeId, PARAGON_SLOT_LEVELS, LEGENDARY_SLOT_LEVEL, type MoneyEntry, applyCharacterLevel, purchaseAbilities, syncAbilityScores } from "./character";
+import { uid } from "../lib/storage";
+import { LEVELS, levelFromXp, xpForLevel, clampAbilityScore, clampLevel, deriveAbilityScores, growthSummary, type AbilityGrowth } from "./leveling";
+import { powerSlotLevels, paragonPowerIds } from "./candidates";
+import { applyParagonPick, syncParagonPowers, forgetParagonGrant } from "./transitions";
+import { buildPrereqCtx, checkPrereq } from "./prereq";
+import { raceAdjustments } from "./subrace";
+import { featGrantedPowers, featGrantedPowerSlot, featReplacementInfo } from "./featEffects";
 import PowerSlotPicker from "./PowerSlotPicker";
 import FeatSlotPicker from "./FeatSlotPicker";
 import FeatChoiceDialog from "./FeatChoiceDialog";
+import AbilityBoostDialog from "./AbilityBoostDialog";
+import AbilityGrowthDialog from "./AbilityGrowthDialog";
 import PowerReplacementDialog, { type ReplSlotGroup } from "./PowerReplacementDialog";
 import WeaponPalette, { type WeapInfo, implGroup } from "./WeaponPalette";
 import ItemSlotPicker from "./ItemSlotPicker";
-import EntryCard from "./EntryCard";
+import CompanionBeastPicker from "./CompanionBeastPicker";
+import { companionBeastKind } from "./companionBeast";
+import { standardWealthGp, STANDARD_SHOPPING_MIN_LEVEL, STANDARD_SHOPPING_MAX_LEVEL } from "./standardWealth";
+import EntryCard, { formatPriceCp } from "./EntryCard";
 import PortraitFrame from "./PortraitFrame";
 import CombatPanels from "./CombatPanel";
 import { collectProficiencyTokens, collectProficiencySources, isProficient, featChoiceInfo, collectArmorTokens, collectShieldTokens, collectImplementGroups, armorProficient, type FeatOption, type ProfGroup } from "./proficiency";
 import { SmartHover } from "./SmartHover";
+import { WikiBody as WikiBodyBase } from "./WikiBody";
 import { collectClassSources, collectFeatSources } from "./combat-source";
 import { stripWiki } from "../lib/text";
+import { safeHtml } from "../lib/sanitize";
+import { panelMeta, useSheetLayout, panelsInGroup, defaultPanelGroup, SHEET_PANEL_GROUPS, type SheetPanelId } from "../lib/sheetLayout";
 import { hybridTalentGroups, resolveHybridOption, isHybridTalentFeat, mergedClassTraitText, originalFeatureInfo, type HybridTalentGroup } from "../lib/hybrid";
-import { wikiToHtml, classTraitHtml, classFeaturesHtml, classSummary, raceTraitHtml, raceBodyHtml, splitRaceLore, splitClassLore, splitAuxPowers, parseSubraceInfo, parseFeatureSections, parseClassFeatureOptions, parseReplacementPairs, tokenizeWikiBody, parseRaceTraitLines, type FeatureSection } from "../lib/wikirender";
+import { wikiToHtml, classTraitHtml, classFeaturesHtml, classSummary, raceTraitHtml, raceBodyHtml, splitRaceLore, splitClassLore, splitAuxPowers, parseSubraceInfo, parseFeatureSections, parseClassFeatureOptions, parseReplacementPairs, parseRaceTraitLines, RACE_HEADER_NAMES, creatureBlockFields, type FeatureSection } from "../lib/wikirender";
 import { BASE_WEAPONS, BASE_ARMORS, BASE_IMPLEMENTS, BASE_SHIELDS, findBaseItem, baseItemId, traitsText, type BaseWeapon, type BaseImplement } from "../lib/baseitems";
+import { damageDieStepRange, formatDieStep, shiftDamageDie } from "../lib/damageDice";
 import { priceForLevel, itemLevels, enhancementBonusForLevel } from "../lib/levelprices";
+import { ritualMarketPrice } from "../lib/ritual";
 import { POWER_CATEGORIES, POWER_COLORS, ITEM_COLOR, FEAT_COLOR } from "../lib/colors";
 import PickerModal from "./PickerModal";
 import ClassPickerModal from "./ClassPickerModal";
 import SheetDialog from "../components/SheetDialog";
-import RitualPicker, { ritualMarketPrice } from "./RitualPicker";
+import RitualPicker from "./RitualPicker";
 import { themeStarting, themeStartingPowers, themeExtraPowers, themeOptionalPowers, tierLevel, splitThemeSections, THEME_MECH_START, type ThemeSection } from "./theme";
+import { CustomBonusEditor, OtherLink } from "../components/CustomBonusEditor";
+// 备注胶囊：与速览页最底部的「备注」是同一块组件、同一份数据（Character.glanceNotes）
+import NoteChips from "../components/NoteChips";
 // 灵能点推导：与速览页共用（速览页长休需按同一规则恢复灵能点）
 import { psionicPowerPoints, hybridPowerPoints } from "./powerpoints";
 // 防御推导（装备/职业特性自动加值、AC 属性替换）：与速览页共用同一实现
-import { deriveDefenses, hybridTalentProf, resolvePrimalAspect, runicArtistry } from "./defense";
+import { deriveDefenses, hybridTalentProf, resolvePrimalAspect, runicArtistry, speedInfo } from "./defense";
 
 const ABILITIES: AbilityKey[] = ["str", "con", "dex", "int", "wis", "cha"];
+
+// 元素裔「元素显能」的 13 个可选之魂（单选互斥，仅授予所选之魂的遭遇威能）
+const GENASI_SOULS = ["大地之魂", "烈火之魂", "风暴之魂", "流水之魂", "狂风之魂", "腐蚀之魂", "焦炭之魂", "瘟疫之魂", "虚空之魂", "灰烬之魂", "岩浆之魂", "流砂之魂", "皓日之魂"];
+
+// 种族类型的「单选」特性（仅交互记录，不联动数值）：特性名 → 可选选项
+const RACE_SINGLE_CHOICE: Record<string, string[]> = {
+  "野生构造": ["强韧", "反射", "意志"], // 野精灵：所选项防御 +1（见 defense.ts）
+  "动物形态": ["獾", "鲤鱼", "猫", "螃蟹", "鹤", "狗", "狐狸", "兔子", "猴子", "貉", "老鼠", "麻雀"], // 变化妖：12 种形态
+};
+
+// 种族·威能单选互斥组（A 形：父 intro 行 + 子选项行，各子行正文含 [[威能]]）：父特性名 → 子选项行名
+const RACE_POWER_GROUP: Record<string, string[]> = {
+  "自然形态": ["先祖形态", "驱逐形态", "狩猎形态"], // 野精灵
+  "人类威能选择": ["奖励随意威能", "勇者之力"], // 人类
+  "半精灵威能选择": ["多才多艺", "成功诀窍"], // 半精灵
+};
+// 种族·威能单选互斥组（B 形：单行正文「获得[[A]]或[[B]]威能」，无子行）：特性名 → 选项（中文名）
+const RACE_POWER_GROUP_OR: Record<string, string[]> = {
+  "罗丝之民": ["黑暗之云", "黑暗之火"], // 卓尔
+};
 
 // 种族出处 → 系列分组排序：系列属主键，同一系列内按规则书优先级排序（仅用于种族选择弹窗展示顺序）。
 // [系列序, 书内序]；核心系列优先，其次精华、扩展、世设、补充，纯参考书垫底。未知出处归入末尾。
@@ -135,6 +176,24 @@ const SLOT_CATS: { key: keyof PowerSlots; label: string; color: string }[] = [
   { key: "special", label: "种族/职业威能", color: POWER_CATEGORIES[4].color },
 ];
 
+// 双栏顶部区立绘列的排版基准（dp）：
+//   DIVIDER_MIN_GAP ——「经验」底边与「行动资源」分隔线之间至少留的空隙：左列两格往下贴右侧两行时，
+//                      只能吃这段空隙，见 CharacterSheet 里立绘列的对齐 effect。
+//   STACK_MIN_GAP ——「等级」与「经验」之间的最小空隙：两者各自去贴右侧那两行，但绝不许叠在一起。
+const DIVIDER_MIN_GAP = 16;
+const STACK_MIN_GAP = 6;
+
+/** 语言快选的常见语言（玩家仍可在输入框里自由输入别的） */
+const LANGUAGE_OPTIONS = ["通用语", "地底语", "龙语", "矮人语", "精灵语", "巨人语", "地精语", "原始语", "天界语", "深渊语"];
+
+/** 顶部信息区一格的标签文案：渲染态取纯文本标签，编辑态取 MD 填充字段的 label 属性。 */
+function infoCellLabel(cell: Element | null): string {
+  if (!cell) return "";
+  const rendered = cell.querySelector(".render-name");
+  if (rendered) return (rendered.textContent ?? "").trim();
+  return (cell.querySelector("md-filled-text-field")?.getAttribute("label") ?? "").trim();
+}
+
 function resizeSlots(arr: (string | undefined)[], n: number): (string | undefined)[] {
   const out = [...arr];
   const capped = Math.max(0, Math.min(20, n));
@@ -162,22 +221,8 @@ function padEmpty<T extends string | undefined>(arr: T[], n: number): T[] {
   return out;
 }
 
-// 由升级表推导各「等级槽位」应填充的威能等级。
-// 遭遇/每日最多 3 个不同等级（取 3 个最近获得的等级）+ 1 个典范槽位；辅助逐个递增（2/6/10/…）再加典范/传奇；
-// 返回数组第 i 项 = 第 i 个该类别威能空位的标签等级（"paragon"/"legendary" 为无等级数字的典范/传奇槽位）。
-function powerSlotLevels(cat: "atWill" | "encounter" | "daily" | "utility", level: number): SlotLevel[] {
-  if (cat === "atWill") return [1, 1];
-  const points = cat === "encounter" ? ENCOUNTER_SLOT_LEVELS : cat === "daily" ? DAILY_SLOT_LEVELS : UTILITY_SLOT_LEVELS;
-  const leveled = points.filter((p) => p <= level).reverse(); // 从高到低
-  let arr: SlotLevel[] = cat === "utility" ? leveled : leveled.slice(0, 3); // 遭遇/每日最多 3 个不同等级
-  if (cat === "encounter" && level >= PARAGON_SLOT_LEVELS.encounter) arr = ["paragon", ...arr];
-  if (cat === "daily" && level >= PARAGON_SLOT_LEVELS.daily) arr = ["paragon", ...arr];
-  if (cat === "utility") {
-    if (level >= PARAGON_SLOT_LEVELS.utility) arr = ["paragon", ...arr];
-    if (level >= LEGENDARY_SLOT_LEVEL) arr = ["legendary", ...arr];
-  }
-  return arr;
-}
+// powerSlotLevels（槽位等级推导）已移到 sheet/candidates.ts —— AI 车卡要用同一份规则，
+// 放在这里会变成私有实现，两边各写一份迟早分叉。
 
 // 空位按钮文字：典范/传奇槽位标注为「选择典范/传奇遭遇威能」；普通等级槽位一律「选择遭遇威能」
 // （高等级兼容低等级，无需在按钮上标注具体等级，点击后可选 ≤ 当前等级的威能）。
@@ -309,12 +354,8 @@ function grantedRitualLinks(text?: string, lookup?: (t: string) => Entry | undef
   return out;
 }
 
-// —— 专长赠送威能 / 威能替换 ——
-
-// 专长正文（前提 + 增益 + 特殊）拼接，用于扫描其中赠送/替换威能的表述
-function featBodyText(f: Entry): string {
-  return [f.prerequisite, f.benefit, (f as { fields?: { special?: string } }).fields?.special].filter(Boolean).join("\n");
-}
+// —— 专长正文展示 ——
+// 赠送/替换威能的解析已移到 sheet/featEffects.ts（AI 代选专长要用同一份判断，避免两边分叉）。
 
 // 专长简洁模式正文：专长名后的增益文字（去 wiki 标记与 HTML 标签；[[链接]] 只留中文名）
 function compactFeatText(f: Entry): string {
@@ -327,75 +368,25 @@ function compactFeatText(f: Entry): string {
     .trim();
 }
 
-// 专长赠送的威能：正文「获得[[威能]]威能」的明确赠送句。
-// 排除否定语境（不/不会/不再/没有/未曾获得）与被动引用（「获得[[X]]的通常效果」），
-// 也不把替换型专长（单独用 featReplacementInfo 处理）算作普通赠送。
-function featGrantedPowers(f: Entry, lookup: (t: string) => Entry | undefined): Entry[] {
-  const out: Entry[] = [];
-  const text = featBodyText(f);
-  const re = /获得\[\[([^\]|]+)(?:\|[^\]]+)?\]\](?:威能)?(?![^。！？!?.,，、\n])/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(text)) !== null) {
-    const before = text.slice(Math.max(0, m.index - 3), m.index);
-    if (/(不|不会|不再|没有|未曾|并非)$/.test(before)) continue;
-    const e = lookup(m[1].trim());
-    if (e && e.category === "power" && !out.some((x) => x.id === e.id)) out.push(e);
-  }
-  return out;
+
+
+
+// 冒险装备行内价格：优先用铜币精度字段（1cp 的蜡烛不会被显示成 0gp）
+function advCostText(a: { cost: number; costCp?: number }): string | undefined {
+  if (typeof a.costCp === "number") return formatPriceCp(a.costCp);
+  return a.cost > 0 ? a.cost + " gp" : undefined;
 }
 
-// 专长前提是否与「职业特性」相关：前提中出现「」引用的职业特性名或「职业特性」字样（如「引导神力」职业特性）。
-// 相关时，该专长赠送的威能应送入「种族/职业威能」（special），而非标准攻击/辅助空位。
-function featPrereqClassFeature(f: Entry): boolean {
-  const p = f.prerequisite ?? "";
-  if (!p) return false;
-  return /「[^」]+」/.test(p) || /职业特性/.test(p);
-}
-
-// 专长将旧威能替换为新威能：识别三类替换表述，返回新威能与目标说明（供选择后弹面板询问填入哪个格子）。
-//  - 「获得[[新]]专长威能，它会替换你的N级辅助威能」
-//  - 「[[新]]专长威能替换你的一个N级或更高级的辅助威能」
-//  - 「将你的[[旧]]种族威能替换成[[新]]威能」
-export interface FeatReplacement {
-  newPower: Entry;
-  hint: string; // 目标说明文字（如「替换你的一个16级或更高级的辅助威能」）
-  targetCat?: keyof PowerSlots; // 被替换威能所在的槽位类别（供替换弹窗只显示相关槽位）
-}
-// 从目标说明片段解析被替换威能的槽位类别
-function replTargetCat(fragment: string): keyof PowerSlots | undefined {
-  if (/辅助/.test(fragment)) return "utility";
-  if (/遭遇攻击|遭遇/.test(fragment)) return "encounter";
-  if (/每日攻击|每日/.test(fragment)) return "daily";
-  if (/种族威能/.test(fragment)) return "special";
-  return undefined;
-}
-function featReplacementInfo(f: Entry, lookup: (t: string) => Entry | undefined): FeatReplacement | undefined {
-  const text = featBodyText(f);
-  const resolve = (t: string): Entry | undefined => {
-    const e = lookup(t.trim());
-    return e && e.category === "power" ? e : undefined;
-  };
-  let m: RegExpMatchArray | null;
-  // 「将一个N级或更高级的X威能替换成[[新]]威能」/「你将一个N级或更高级的X威能替换成[[新]]威能」
-  m = text.match(/(?:你可以)?将一个(\d+)级或更高级的(辅助|遭遇攻击|每日攻击)威能替换成\[\[([^\]]+)\]\](?:威能)?/);
-  if (m) {
-    const np = resolve(m[3]);
-    if (np) {
-      const cat = m[2] === "辅助" ? "utility" : m[2] === "遭遇攻击" ? "encounter" : "daily";
-      return { newPower: np, hint: "替换你的" + m[1] + "级或更高级的" + m[2] + "威能", targetCat: cat };
-    }
-  }
-  // 「获得[[新]]专长威能，它会替换你的N级辅助威能」
-  m = text.match(/获得\[\[([^\]]+)\]\](?:专长威能)?，?\s*它会替换你的([^。！？\n]+)/);
-  if (m) { const np = resolve(m[1]); if (np) return { newPower: np, hint: "替换你的" + m[2].trim(), targetCat: replTargetCat(m[2]) }; }
-  m = text.match(/\[\[([^\]]+)\]\](?:专长威能)?替换你的([^。！？\n]+)/);
-  if (m) { const np = resolve(m[1]); if (np) return { newPower: np, hint: "替换你的" + m[2].trim(), targetCat: replTargetCat(m[2]) }; }
-  m = text.match(/将你的\[\[([^\]]+)\]\][^。！？\n]{0,12}?替换成\[\[([^\]]+)\]\][^。！？\n]{0,8}?威能/);
-  if (m) { const np = resolve(m[2]); if (np) return { newPower: np, hint: "替换你的" + m[1].trim() + "威能", targetCat: "special" }; }
-  // 「你失去该威能，且获得[[新]]威能」（如游荡者专长「背刺」）
-  m = text.match(/你失去该威能，?\s*且获得\[\[([^\]]+)\]\](?:威能)?/);
-  if (m) { const np = resolve(m[1]); if (np) return { newPower: np, hint: "替换一个你已有的相关攻击威能", targetCat: replTargetCat(text) }; }
-  return undefined;
+// 冒险装备价格解析：把「15gp」「2gp」「5sp」「可变」等文本压成 gp 数值（旧存档没有 costCp 时兜底）
+function parseGearCost(cost?: string): number {
+  if (!cost) return 0;
+  const m = cost.match(/([\d.]+)\s*(gp|sp|cp|银币|铜币)?/i);
+  if (!m) return 0;
+  const n = parseFloat(m[1]);
+  const unit = (m[2] || "gp").toLowerCase();
+  if (unit === "sp" || unit === "银币") return Math.round(n / 10);
+  if (unit === "cp" || unit === "铜币") return Math.round(n / 100);
+  return n;
 }
 
 // 装备栏位分组（下标对应 EQUIPMENT_SLOTS），按部位各自单独成组
@@ -412,8 +403,50 @@ const EQUIP_GROUPS: { label: string; kind?: "weapon" | "armor" | "shield"; slots
   { label: "戒指", slots: [{ index: 9, name: "戒指 1" }, { index: 10, name: "戒指 2" }] },
 ];
 
-// 基础物品块：名称 + 大字伤害骰/AC + 简名特性；特性完整定义悬浮显示（同威能简洁模式）
-function BaseItemBlock(props: { id?: string; kind: "weapon" | "armor" | "shield"; label?: string; onClick: () => void }) {
+/**
+ * 装备面板左侧「分类快速抵达」导航的条目。
+ * 顺序必须与 equip-groups 里分组的 DOM 顺序一致（先 EQUIP_GROUPS，再可增减槽位的四组），
+ * 否则点击后的高亮会与页面上下顺序对不上。
+ * short：只给竖排窄条用的两字写法（「魔宠与坐骑」在 40px 宽的栏里放不下），
+ *        全名交给 title / aria-label，鼠标悬停与读屏都能拿到。
+ * sep：在该项之前画一条分组分隔线——前 10 项是穿戴部位，后面是其余类别。
+ */
+const EQUIP_NAV_TARGETS: { id: string; label: string; short: string; sep?: boolean }[] = [
+  ...EQUIP_GROUPS.map((g) => ({ id: "equip-g-" + g.label, label: g.label, short: g.label })),
+  { id: "equip-g-奇物", label: "奇物", short: "奇物", sep: true },
+  { id: "equip-g-其他", label: "其他", short: "其他" },
+  { id: "equip-g-消耗品", label: "消耗品", short: "消耗" },
+  { id: "equip-g-冒险装备", label: "冒险装备", short: "冒险" },
+  { id: "equip-g-魔宠与坐骑", label: "魔宠与坐骑", short: "魔宠" },
+];
+
+// 槽位组标识 → 面板标题（固定 13 格用 EQUIPMENT_SLOTS 的部位名，其余用组名）
+const EQUIP_KIND_LABEL: Record<Exclude<EquipSlotKind, "fixed">, string> = {
+  other: "其他", consumable: "消耗品", wondrous: "奇物", companion: "魔宠与坐骑",
+};
+
+// 槽位组 → 人物卡字段。新增一组可增减槽位时，只需要动这两个映射：
+//   equipSlotsOf   读当前数组；
+//   equipKindPatch 生成「只改这一组」的补丁（其余字段原样保留）。
+function equipSlotsOf(c: Character, kind: EquipSlotKind): (string | undefined)[] {
+  return kind === "fixed" ? c.equipmentSlots : kind === "other" ? c.otherSlots : kind === "consumable" ? c.consumableSlots : kind === "wondrous" ? c.wondrousSlots : c.companionSlots;
+}
+
+function equipKindPatch(kind: EquipSlotKind, arr: (string | undefined)[]): Partial<Character> {
+  return kind === "fixed" ? { equipmentSlots: arr } : kind === "other" ? { otherSlots: arr } : kind === "consumable" ? { consumableSlots: arr } : kind === "wondrous" ? { wondrousSlots: arr } : { companionSlots: arr };
+}
+
+// 装备槽当前物品 id（魔法物品优先，基础件兜底）——「免费获得」标记就按这个 id 记
+function slotItemId(c: Character, index: number): string {
+  return c.equipmentSlots[index] ?? c.baseItems[index] ?? "";
+}
+
+// 基础物品块：名称 + 大字伤害骰/AC + 简名特性；特性完整定义悬浮显示（同威能简洁模式）。
+// 走 SmartHover：桌面上悬停出浮层，触屏上长按出底部卡片 —— 原来写死 :hover 的话，
+// 手机上不仅看不到完整特性，轻点还会直接跳去「更换基础物品」。
+// dice：伤害骰的显示值（已含「伤害骰等级」调整）；缺省用基础物品原骰。
+// diceStep：调整为非 0 时在大字骰后补一颗角标（收起「伤害骰」板块后仍能看出这一项被动过）。
+function BaseItemBlock(props: { id?: string; kind: "weapon" | "armor" | "shield"; label?: string; dice?: string; diceStep?: number; onClick: () => void }) {
   const item = props.id ? findBaseItem(props.id) : undefined;
   const weapon = item?.kind === "weapon" ? item.weapon : undefined;
   const armor = item?.kind === "armor" ? item.armor : undefined;
@@ -422,7 +455,14 @@ function BaseItemBlock(props: { id?: string; kind: "weapon" | "armor" | "shield"
   const traitNames = weapon && weapon.traits && weapon.traits !== "—" ? weapon.traits : "";
   const traitFull = weapon ? traitsText(weapon.traits) : "";
   return (
-    <button type="button" className="base-item" onClick={props.onClick} title="点击更换基础物品">
+    <SmartHover
+      as="button"
+      className="base-item"
+      popClass="base-pop"
+      onClick={props.onClick}
+      title="点击更换基础物品"
+      pop={traitFull ? traitFull.split("\n").map((l, i) => <span key={i} className="base-pop-line">{l}</span>) : undefined}
+    >
       {shield ? (
         <>
           <span className="bi-name">{shield.name}</span>
@@ -438,13 +478,11 @@ function BaseItemBlock(props: { id?: string; kind: "weapon" | "armor" | "shield"
       ) : props.kind === "weapon" ? (
         <>
           <span className="bi-name">{weapon ? weapon.name : (props.label ?? "基础武器")}</span>
-          <span className="bi-dice">{weapon ? weapon.dice : "—"}</span>
+          <span className="bi-dice">
+            {props.dice || (weapon ? weapon.dice : "—")}
+            {props.diceStep ? <span className="bi-dice-step" title={"伤害骰等级 " + formatDieStep(props.diceStep) + " 级（体型/专长调整，展开「伤害骰」可修改）"}>{formatDieStep(props.diceStep)}</span> : null}
+          </span>
           <span className="bi-traits">{traitNames || "点击选择"}</span>
-          {traitFull && (
-            <span className="base-pop">
-              {traitFull.split("\n").map((l, i) => <span key={i} className="base-pop-line">{l}</span>)}
-            </span>
-          )}
         </>
       ) : props.kind === "shield" ? (
         <>
@@ -459,7 +497,7 @@ function BaseItemBlock(props: { id?: string; kind: "weapon" | "armor" | "shield"
           <span className="bi-traits">{armor ? (armor.masterwork ? "最小增强 +" + armor.minEnhance : armor.category) : "点击选择"}</span>
         </>
       )}
-    </button>
+    </SmartHover>
   );
 }
 // 基础物品选择弹窗：左侧导航 + 分组卡片
@@ -593,6 +631,32 @@ function BasePickerDialog(props: { kind: "weapon" | "armor" | "shield"; index: n
     document.body
   );
 }
+// 武器槽的伤害骰等级视图：当前有效骰、相对基础骰的级数、± 的可用边界
+export interface WeaponDieView {
+  dice: string;     // 调整后的伤害骰（如 1d10）
+  baseDice: string; // 基础物品原骰（如 1d8）
+  step: number;     // 相对基础骰的级数（正=提升，负=降低，0=未调整）
+  min: number;
+  max: number;
+}
+
+// 伤害骰等级步进（武器组第一行，与下方两把武器的列对齐）：
+// 体型每放大/缩小一级，或专长/职业特性写明「伤害骰提升/降低一级」时，用 −/+ 沿 4E 官方阶梯换骰。
+// 收起时不在槽位里占行；展开后作为武器组的第一行出现（控制在上、内容在下）。
+function WeaponDieStepper(props: { view: WeaponDieView; onChange?: (step: number) => void }) {
+  const { view } = props;
+  return (
+    <div className="enhance-stepper die-stepper">
+      <button type="button" className="sg-step" disabled={view.step <= view.min} title={"降低伤害骰一级（当前 " + view.dice + "，基础 " + view.baseDice + "）"} onClick={() => props.onChange?.(view.step - 1)}>−</button>
+      <span className="enhance-info">
+        <span className="enhance-sub">伤害骰{view.step !== 0 ? " " + formatDieStep(view.step) + " 级" : "等级"}</span>
+        <span className="enhance-main">{view.dice}</span>
+      </span>
+      <button type="button" className="sg-step" disabled={view.step >= view.max} title={"提升伤害骰一级（当前 " + view.dice + "，基础 " + view.baseDice + "）"} onClick={() => props.onChange?.(view.step + 1)}>+</button>
+      {view.step !== 0 && <button type="button" className="die-reset" title={"恢复基础伤害骰 " + view.baseDice} onClick={() => props.onChange?.(0)}>↺</button>}
+    </div>
+  );
+}
 function EquipGroupSlots(props: {
   slots: (string | undefined)[];
   detail: boolean;
@@ -607,12 +671,28 @@ function EquipGroupSlots(props: {
   levelsOf?: (i: number) => number[];
   enhanceOf?: (i: number) => number;
   onEnhance?: (i: number, tier: number) => void;
+  // 档位选择器的语义：enchant = 固定槽位的「附魔/增强」（默认）；level = 奇物等补充槽位的「物品等级」，
+  // 只在多等级时显示，且第二条不再显示「增强+N」（奇物没有附魔加值这回事）。
+  enhanceKind?: "enchant" | "level";
+  // 主手/副手基础武器的伤害骰等级（体型/专长/特性调整）：用于槽位里的当前骰 + 简洁模式角标
+  weaponDieOf?: (i: number) => WeaponDieView | undefined;
+  // 第一行的步进条已展开时，槽位大字骰旁不再重复挂调整角标
+  dieExpanded?: boolean;
+  // 简洁模式下副标题的替代文案（物品默认显示稀有度+等级，生物没有这两项）
+  subOf?: (i: number, item: Entry) => string;
+  // 数量步进（消耗品一次买多份）：提供时详细模式在卡片下方显示「数量 − ×N +」；简洁模式名称旁显示 ×N（只读）
+  qtyOf?: (i: number) => number;
+  onQty?: (i: number, qty: number) => void;
+  // 花销标记（只给真正计入「自动花销」的槽位组传：穿戴部位 + 冒险装备）
+  freeOf?: (i: number) => boolean;
+  onToggleFree?: (i: number) => void;
 }) {
   if (!props.detail) {
     return (
       <div className="compact-list">
         {props.slots.map((_, i) => {
           const item = props.items(i);
+          const die = props.weaponDieOf?.(i);
           const baseName = props.baseKind && props.baseOf ? (() => {
             const b = props.baseOf(i);
             const f = b ? findBaseItem(b) : undefined;
@@ -621,14 +701,16 @@ function EquipGroupSlots(props: {
           if (item) {
             const used = !!props.usedOf?.(i);
             return (
-              <div key={i} className={"compact-row" + (used ? " slot-used" : "")} onClick={() => props.picker(i)} title={used ? "已标记使用（锁定）" : "点击更换"}>
+              <SmartHover key={i} className={"compact-row" + (used ? " slot-used" : "")} popClass="compact-pop" onClick={() => props.picker(i)} title={used ? "已标记使用（锁定）" : "点击更换"} pop={<EntryCard entry={item} />}>
                 <span className="cr-dot" style={{ background: ITEM_COLOR }} />
                 {baseName && <span className="compact-base" onClick={(e) => { e.stopPropagation(); props.onBaseClick?.(i); }}>{baseName}</span>}
+                {die && die.step !== 0 && <span className="compact-die" title={"伤害骰 " + formatDieStep(die.step) + " 级（基础 " + die.baseDice + "）"}>{die.dice}</span>}
                 <span className="cr-name">{item.name}{item.nameEn ? " " + item.nameEn : ""}</span>
-                <span className="cr-sub">{item.rarity}{item.itemLevel ? " · L" + item.itemLevel : ""}</span>
+                <span className="cr-sub">{props.subOf ? props.subOf(i, item) : <>{item.rarity}{item.itemLevel ? " · L" + item.itemLevel : ""}</>}</span>
+                {props.qtyOf && Math.max(1, props.qtyOf(i)) > 1 && <span className="cr-qty">×{Math.max(1, props.qtyOf(i))}</span>}
+                {props.freeOf && <FreeMarkToggle free={!!props.freeOf(i)} onToggle={() => props.onToggleFree?.(i)} />}
                 <IconButton className="slot-x" title={used ? "已标记使用（锁定）" : "清空槽位"} aria-label="清空槽位" onClick={(e) => { e.stopPropagation(); if (used) return; props.clear(i); }}><span className="material-symbols-outlined">close</span></IconButton>
-                <div className="compact-pop"><EntryCard entry={item} /></div>
-              </div>
+              </SmartHover>
             );
           }
           return (
@@ -642,34 +724,50 @@ function EquipGroupSlots(props: {
     <div className="power-grid">
       {props.slots.map((_, i) => {
         const item = props.items(i);
+        const die = props.weaponDieOf?.(i);
         const base = props.baseKind && props.baseOf ? (
-          <BaseItemBlock id={props.baseOf(i)} kind={props.baseKind} label={props.baseKind === "weapon" ? props.names(i) : undefined} onClick={() => props.onBaseClick?.(i)} />
+          <BaseItemBlock id={props.baseOf(i)} kind={props.baseKind} label={props.baseKind === "weapon" ? props.names(i) : undefined} dice={props.baseKind === "weapon" ? die?.dice : undefined} diceStep={props.baseKind === "weapon" && !props.dieExpanded ? die?.step : undefined} onClick={() => props.onBaseClick?.(i)} />
         ) : null;
         if (item) {
+          // 等级/附魔步进条（level 模式仅多等级时出现）
+          const levelNode = props.levelsOf ? (() => {
+            const levels = props.levelsOf!(i);
+            const levelMode = props.enhanceKind === "level";
+            if (!levels.length || (levelMode && levels.length <= 1)) return null;
+            const tier = props.enhanceOf ? Math.max(1, Math.min(levels.length, props.enhanceOf(i))) : 1;
+            const lv = levels[tier - 1];
+            const hasMore = levels.length > 1;
+            return (
+              <div className="enhance-stepper" onClick={(e) => e.stopPropagation()}>
+                <button type="button" className="sg-step" disabled={!hasMore || tier <= 1} title={levelMode ? "降低等级" : "降低增强"} onClick={() => props.onEnhance?.(i, Math.max(1, tier - 1))}>−</button>
+                <span className="enhance-info">
+                  <span className="enhance-sub">{levelMode ? "等级：L" + lv : "附魔：L" + lv}{!levelMode && hasMore ? " · " + priceForLevel(lv).toLocaleString("zh-CN") + " gp" : ""}</span>
+                  <span className="enhance-main">{levelMode ? priceForLevel(lv).toLocaleString("zh-CN") + " gp" : "增强+" + enhancementBonusForLevel(lv)}</span>
+                </span>
+                <button type="button" className="sg-step" disabled={!hasMore || tier >= levels.length} title={levelMode ? "提高等级" : "提高增强"} onClick={() => props.onEnhance?.(i, Math.min(levels.length, tier + 1))}>+</button>
+              </div>
+            );
+          })() : null;
+          // 数量步进条（消耗品）：与等级条同处一行，两条等分宽度，避免上下两条占高度
+          const qtyNode = props.qtyOf && props.onQty ? (() => {
+            const qty = Math.max(1, props.qtyOf!(i));
+            return (
+              <div className="enhance-stepper" onClick={(e) => e.stopPropagation()}>
+                <button type="button" className="sg-step" disabled={qty <= 1} title="减少数量" onClick={() => props.onQty?.(i, qty - 1)}>−</button>
+                <span className="enhance-info">
+                  <span className="enhance-sub">数量</span>
+                  <span className="enhance-main">×{qty}</span>
+                </span>
+                <button type="button" className="sg-step" disabled={qty >= 999} title="增加数量" onClick={() => props.onQty?.(i, qty + 1)}>+</button>
+              </div>
+            );
+          })() : null;
           return (
             <div key={i} className="slot-col">
               {base}
-              {props.levelsOf && (() => {
-                const levels = props.levelsOf(i);
-                if (levels.length) {
-                  const tier = props.enhanceOf ? Math.max(1, Math.min(levels.length, props.enhanceOf(i))) : 1;
-                  const lv = levels[tier - 1];
-                  const hasMore = levels.length > 1;
-                  return (
-                    <div className="enhance-stepper" onClick={(e) => e.stopPropagation()}>
-                      <button type="button" className="sg-step" disabled={!hasMore || tier <= 1} title="降低增强" onClick={() => props.onEnhance?.(i, Math.max(1, tier - 1))}>−</button>
-                      <span className="enhance-info">
-                        <span className="enhance-sub">附魔：L{lv}{hasMore ? " · " + priceForLevel(lv).toLocaleString("zh-CN") + " gp" : ""}</span>
-                        <span className="enhance-main">增强+{enhancementBonusForLevel(lv)}</span>
-                      </span>
-                      <button type="button" className="sg-step" disabled={!hasMore || tier >= levels.length} title="提高增强" onClick={() => props.onEnhance?.(i, Math.min(levels.length, tier + 1))}>+</button>
-                    </div>
-                  );
-                }
-                return null;
-              })()}
+              {(levelNode || qtyNode) && <div className="slot-steppers">{levelNode}{qtyNode}</div>}
               <div className={"slot-filled" + (props.usedOf?.(i) ? " slot-used" : "")} onClick={() => props.picker(i)} title={props.usedOf?.(i) ? "已标记使用（锁定）" : "点击更换"}>
-                <EntryCard entry={item} />
+                <EntryCard entry={item} action={props.freeOf ? <FreeMarkToggle free={!!props.freeOf(i)} onToggle={() => props.onToggleFree?.(i)} /> : undefined} />
               </div>
             </div>
           );
@@ -693,25 +791,12 @@ const DEF_BONUS_LABELS: Record<DefenseBonusSource, string> = {
   enhance: "增强",
   armor: "防具",
   shield: "盾牌",
-  other: "其他",
 };
 
 // 职业特性正文渲染：保留换行/表格，并把 [[威能]]、[[专长]] 等超链接转为悬浮卡片预览
-function WikiBody({ body, fields, lookup, indent }: { body: string; fields: Record<string, string>; lookup: (target: string) => Entry | undefined; indent?: boolean }) {
-  const tokens = useMemo(() => tokenizeWikiBody(body, fields, indent), [body, fields, indent]);
-  return (
-    <>
-      {tokens.map((t, i) => {
-        if (t.kind === "link") {
-          const entry = lookup(t.target);
-          if (!entry) return <span key={i} className="wiki-ref-plain">{t.alias}</span>;
-          return <SmartHover key={i} className="wiki-ref" popClass="wiki-ref-pop" pop={<EntryCard entry={entry} />}>{t.alias}</SmartHover>;
-        }
-        if (t.kind === "html") return <div key={i} className="wiki-html" dangerouslySetInnerHTML={{ __html: enBreak(t.html) }} />;
-        return <span key={i} dangerouslySetInnerHTML={{ __html: enBreak(t.html) }} />;
-      })}
-    </>
-  );
+// 实现已抽到 ./WikiBody；此处仅注入悬浮卡内容（WikiBody ↔ EntryCard 的循环依赖由此规避）。
+function WikiBody(props: Omit<Parameters<typeof WikiBodyBase>[0], "pop">) {
+  return <WikiBodyBase {...props} pop={(e) => <EntryCard entry={e} />} />;
 }
 
 // 单个职业特性条目：普通特性渲染标题+正文；选择型特性渲染「选择一个」选项（阵营面板样式）
@@ -946,7 +1031,7 @@ function OptionOrSubChoice({ label, desc, innerKey, innerChosen, onChoose, field
           <summary>魔宠数据</summary>
           <div className="beast-sub-body">
             <div className="pf-body">
-              <div className="pf-rest gen-creature-card" dangerouslySetInnerHTML={{ __html: wikiToHtml(creature.sourceText, fields) }} />
+              <div className="pf-rest gen-creature-card" dangerouslySetInnerHTML={safeHtml(wikiToHtml(creature.sourceText, creatureBlockFields(creature.name, fields)))} />
             </div>
           </div>
         </details>
@@ -1020,18 +1105,6 @@ function cnTitle(title: string): string {
 const FEAT_TITLE_RENAME: Record<string, string> = { "魔能爆 Eldritch Blast": "使用魔能", "神圣制裁": "神圣制裁（Divine Sanction）" };
 function featTitle(title: string): string {
   return FEAT_TITLE_RENAME[title.trim()] ?? title;
-}
-
-// 正文中的「中文 English」名称对（如「大气精魂 Air Spirit」「召唤自然盟友 Summon Natural Ally」）：
-// 在中文与英文之间插入 <br/>，使英文排在中文下方，且中间无空行。
-// 仅当英文直接后接中文/中文标点/行尾时触发，避免把「力量 Strength 调整值」这类句中英文术语误切。
-function enBreak(html: string): string {
-  return html.replace(
-    // 中文短语 + 空格 + 英文词（1~4 词）。仅在英文直接后接中文/中文标点或行尾时换行，
-    // 避免把「力量 Strength 调整值」这类英文后带空格的句中术语误切。
-    /([\u4e00-\u9fff·、]{1,}) ([A-Za-z][A-Za-z'’\-]{1,}(?: [A-Za-z'’\-]{1,}){0,3})(?=[\u4e00-\u9fff]|[\u3000-\u303f，。；！？、：“”‘’]|$)/g,
-    "$1<br/>$2",
-  );
 }
 
 // 特性正文下方补充的「获得XX威能」提示（正文无 [[威能]] 链接时，明确告知玩家获得该威能，如保护者「自然生长」）
@@ -1606,7 +1679,7 @@ function SummonedSteedData({ section, detail, fields, lookup }: {
       <summary>{cleanDisplayName(creature.name)}数据</summary>
       <div className="beast-sub-body">
         <div className="pf-body">
-          <div className="pf-rest gen-creature-card" dangerouslySetInnerHTML={{ __html: wikiToHtml(creature.sourceText, fields) }} />
+          <div className="pf-rest gen-creature-card" dangerouslySetInnerHTML={safeHtml(wikiToHtml(creature.sourceText, creatureBlockFields(creature.name, fields)))} />
         </div>
       </div>
     </details>
@@ -1636,7 +1709,7 @@ function AnimalCompanionData({ creature, detail, fields }: {
       <summary>{cleanDisplayName(creature.name)}数据</summary>
       <div className="beast-sub-body">
         <div className="pf-body">
-          <div className="pf-rest gen-creature-card" dangerouslySetInnerHTML={{ __html: wikiToHtml(creature.sourceText, fields) }} />
+          <div className="pf-rest gen-creature-card" dangerouslySetInnerHTML={safeHtml(wikiToHtml(creature.sourceText, creatureBlockFields(creature.name, fields)))} />
         </div>
       </div>
     </details>
@@ -1985,7 +2058,7 @@ function BeastCard({ label, detail }: { label: string; detail: string }) {
   return (
     <div className="beast-card">
       <div className="beast-card-title">{label}</div>
-      <div className="beast-card-body" dangerouslySetInnerHTML={{ __html: wikiToHtml(detail, {}).replace(/\n/g, "<br/>") }} />
+      <div className="beast-card-body" dangerouslySetInnerHTML={safeHtml(wikiToHtml(detail, {}).replace(/\n/g, "<br/>"))} />
     </div>
   );
 }
@@ -2038,7 +2111,7 @@ function BeastMasterBlock({ section, detail, fields, on, chosen, toggleKey, beas
             <div className="cls-feat-opt-wrap">
               <SmartHover className="cls-feat-opt" popClass="cls-option-pop" pop={b ? <BeastCard label={b.label} detail={b.detail} /> : undefined}>{chosen}</SmartHover>
             </div>
-            {b && <div className="beast-card-body compact-beast-card" dangerouslySetInnerHTML={{ __html: wikiToHtml(b.detail, {}).replace(/\n/g, "<br/>") }} />}
+            {b && <div className="beast-card-body compact-beast-card" dangerouslySetInnerHTML={safeHtml(wikiToHtml(b.detail, {}).replace(/\n/g, "<br/>"))} />}
           </>
         ) : (
           <div className="cls-feat-sub">未选择</div>
@@ -2769,7 +2842,33 @@ function mageMaMaster(optA: MageSchool | undefined, optB: MageSchool | undefined
 }
 
 // 单个职业的能力块（classTrait + 职业特性以条目展示 / 简略擅长行）
-function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, classes, magicSchools, panelIds, onAddPowers, onTrackClassPowers, onRemovePowers, onTrackClassFeats, onRemoveFeats, onTrackClassRituals, onRemoveClassRituals, featureOnly, domains }: {
+// 只补充职业详细视图。特性判定和自动授予继续读取原始正文。
+function classDisplaySections(src: string) {
+  const marked = src.replace(/<div>(?=\s*!!![ \t])/g, '<div class="sidebar">');
+  const lore = splitClassLore(marked);
+  const flavor = src.match(/^\s*\/\/([^\n]+?)\/\/\s*(?=@@\.classTrait)/)?.[1];
+  const extra: FeatureSection[] = [];
+  const start = marked.match(/^! [^\n]*职业特性[^\n]*\n/m);
+  if (start && start.index !== undefined) {
+    const rest = marked.slice(start.index + start[0].length);
+    // 旧版转换包把独立说明接在最后一个选择型特性后面。
+    const last = rest.split(/^! /m)[0].split(/^!! /m).pop() ?? "";
+    if (parseClassFeatureOptions(last).selectable) {
+      const rule = last.match(/^---\s*<div class="sidebar">\s*!!![ \t]+([^\n]+)\n([\s\S]*?)<\/div>\s*(?:---)?\s*$/m);
+      if (rule) extra.push({ title:rule[1].trim(), body:prose(rule[2]) });
+    }
+    for (const block of rest.split(/^! /m).slice(1)) {
+      const [title,...lines] = block.split("\n");
+      const body = lines.join("\n").replace(/<div class="sidebar">[\s\S]*?<\/div>/g,"")
+        .replace(/^(?:---+|@@(?:\.\w+)?)\s*$/gm,"").trim();
+      if (body && title.trim() && !/^!! /m.test(body) && !/<\/?\$/.test(body))
+        extra.push({ title:title.trim(), body });
+    }
+  }
+  return {lore,flavor,extra};
+}
+
+export function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, classes, magicSchools, panelIds, onAddPowers, onTrackClassPowers, onRemovePowers, onTrackClassFeats, onRemoveFeats, onTrackClassRituals, onRemoveClassRituals, featureOnly, domains }: {
   entry: Entry;
   detail: boolean;
   level: number;
@@ -2822,7 +2921,7 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
   const trait = classTraitHtml(classSrc);
   const features = classFeaturesHtml(classSrc);
   const summary = classSummary(classSrc);
-  const classLore = useMemo(() => splitClassLore(classSrc), [classSrc]);
+  const {lore:classLore,flavor,extra} = useMemo(() => classDisplaySections(classSrc), [classSrc]);
   // 黑暗卫士：支配 / 暴怒 败德二选一（具体效果在败德条目中，选中后用其填充占位特性）
   const vice = useMemo(() => blackguardVices(entry, lookup), [entry, lookup]);
   const viceKey = vice ? entry.id + "::败德" : undefined;
@@ -3108,6 +3207,13 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
 
   // 计算某职业特性在当前 choices 状态下授予的威能/赠送专长/赠送仪式（供自动加入 + 手动按钮）
   const grantedOf = (s: FeatureSection): { powers: Entry[]; feats: Entry[]; rituals: Entry[] } => {
+    // 混职特性的正文常常只写「这职业特性跟X的职业特性一样」，真正的规则、选项与赠送威能
+    // 都在原版职业特性里（如混职剑法师「剑法庇护（混职）」、混职机关术士「治疗注射（混职）」）。
+    // 这里用原版小节参与规则计算，但选择键仍沿用混职小节标题，保证面板里的选项与读取路径一致。
+    // 混职正文自身已带 [[威能]]/{{模板}} 时说明它有自己的机械内容，不拿原版覆盖。
+    const inheritOriginal = featureOnly && !/\[\[|\{\{/.test(s.body ?? "");
+    const rule = inheritOriginal ? (originalFeatureInfo(s.body ?? "", s.title, classes)?.section ?? s) : s;
+    const body = rule.body ?? "";
     const powers: Entry[] = [];
     const feats: Entry[] = [];
     const rituals: Entry[] = [];
@@ -3166,22 +3272,22 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
     if (altSet.has(s.title)) {
       const outerSel = typeof choices[key] === "string" ? choices[key] : "";
       if (outerSel === cleanDisplayName(s.title)) {
-        for (const e of optionGrantedPowers(s.body ?? "", undefined, lookup)) add(e);
-        addGrantedText(s.body);
+        for (const e of optionGrantedPowers(body, undefined, lookup)) add(e);
+        addGrantedText(body);
       }
       return { powers, feats, rituals };
     }
     // 开关型特性：开启后正文内的威能
     if (toggleSet.has(s.title)) {
       if (choices[key] === "on") {
-        for (const e of optionGrantedPowers(s.body ?? "", undefined, lookup)) add(e);
-        addGrantedText(s.body);
+        for (const e of optionGrantedPowers(body, undefined, lookup)) add(e);
+        addGrantedText(body);
       }
       return { powers, feats, rituals };
     }
     // 多替换组：每组当前生效项 = 已选 ?? 默认被替代项
     if (multiSet.has(s.title)) {
-      const p = parseReplacementPairs(s.body ?? "");
+      const p = parseReplacementPairs(body);
       if (p) for (const [gi, g] of p.groups.entries()) {
         const raw = choices[key + "::g" + gi];
         const cur = typeof raw === "string" ? raw : "";
@@ -3197,7 +3303,7 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
       return { powers, feats, rituals };
     }
     // 「选择一个额外专长：[[X]]或[[Y]]」二选一专长（如行刑者「多才防御」）：按所选授予对应专长
-    const fc = featChoiceData(s.body ?? "");
+    const fc = featChoiceData(body);
     if (fc) {
       const v = typeof choices[key] === "string" ? choices[key] : "";
       if (v) {
@@ -3214,11 +3320,11 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
       const specEl = cnTitle(spec).replace(/元素使$/, "").trim(); // 气/土/火/水
       const EN: Record<string, string> = { "气": "Air", "土": "Earth", "火": "Fire", "水": "Water" };
       if (EN[specEl]) add(lookup("元素提升（" + specEl + "） Elemental Escalation (" + EN[specEl] + ")"));
-      else if (s.powerRef) add(lookup(s.powerRef)); // 未选专精时回退到默认（正文第一个模板）
+      else if (rule.powerRef) add(lookup(rule.powerRef)); // 未选专精时回退到默认（正文第一个模板）
       return { powers, feats, rituals };
     }
     // 普通 / 选择型特性
-    const parsedOpt = parseClassFeatureOptions(s.body);
+    const parsedOpt = parseClassFeatureOptions(body);
     if (parsedOpt.selectable) {
       const chosenVals = choiceVals(choices[key]);
       // 选择型特性引言中可能明确「获得[[专长]]作为…额外专长」（如元素法师的奥术魔宠），
@@ -3259,9 +3365,9 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
       // 哨兵季节变体特性（13级自然循环典范 / 17级动物伙伴威能）：只对所选季节的小节生效，
       // 只授予该季节小节内的 [[威能]]（如17级仅授予暴狼扑击/巨熊耐力/微风携运中的对应一个），
       // 随季节切换自动增删。
-      const seasonSub = seasonSubOf(s.body ?? "", companionSeason);
+      const seasonSub = seasonSubOf(body, companionSeason);
       if (seasonSub) {
-        const { intro } = splitSeasonVariant(s.body ?? "");
+        const { intro } = splitSeasonVariant(body);
         const filtered = (intro + "\n" + seasonSub.body).replace(/^\s*$/gm, "").trim();
         const gates = levelGatedWikiLinks(filtered);
         for (const t of wikiLinkTargets(filtered)) {
@@ -3274,9 +3380,9 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
       }
       // 普通特性：正文内所有 [[威能]] 链接均授予；但「N级时，你获得[[X]]」的威能需达到对应等级才加入（如野蛮人「狂暴打击」5级）；
       // 「如果你有[[X]]」等条件句中的链接只是前提说明，不授予（如法师（学派法师）19级「每日威能」的[[召唤暗影仆从]]）。
-      const gates = levelGatedWikiLinks(s.body);
-      const cond = conditionalGrantLinks(s.body);
-      for (const t of wikiLinkTargets(s.body)) {
+      const gates = levelGatedWikiLinks(body);
+      const cond = conditionalGrantLinks(body);
+      for (const t of wikiLinkTargets(body)) {
         if (cond.has(t)) continue;
         const g = gates.get(t);
         if (g !== undefined && level < g) continue;
@@ -3285,10 +3391,10 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
       // 特性正文以 {{威能}} 模板引用自身威能（如保护者「自然生长」）时直接授予对应威能；
       // 仅当正文明确「获得下列…威能」（如专业射手「获得下列3个威能」）时，才同时授予全部模板引用，
       // 避免把剑法术「获得3个…威能」、召唤自然盟友等「选项池/示例召唤生物」误判为全部授予。
-      const explicitGrantAll = /获得(下列|以下|这些)[^。！？\n]{0,20}?(威能|能力|奥义)/.test(s.body ?? "");
-      const refs = explicitGrantAll ? (s.powerRefs && s.powerRefs.length ? s.powerRefs : s.powerRef ? [s.powerRef] : []) : s.powerRef ? [s.powerRef] : [];
+      const explicitGrantAll = /获得(下列|以下|这些)[^。！？\n]{0,20}?(威能|能力|奥义)/.test(body);
+      const refs = explicitGrantAll ? (rule.powerRefs && rule.powerRefs.length ? rule.powerRefs : rule.powerRef ? [rule.powerRef] : []) : rule.powerRef ? [rule.powerRef] : [];
       for (const ref of refs) add(lookup(ref));
-      addGrantedText(s.body);
+      addGrantedText(body);
     }
     return { powers, feats, rituals };
   };
@@ -3445,9 +3551,10 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
 
   if (detail) {
     return (
-      <div className="class-detail">
-        <div className="pf-entry-title">{cleanDisplayName(entry.name)}</div>
-        {trait && !featureOnly && <div className="class-trait" dangerouslySetInnerHTML={{ __html: wikiToHtml(splitTraitLabels(trait), entry.fields).replace(/\n{2,}/g, "\n").replace(/\n/g, "<br/>") }} />}
+      <div className="class-detail class-ability-detail">
+        <div className="pf-entry-title">{cleanDisplayName(entry.name)} {entry.nameEn}</div>
+        {!featureOnly && flavor && <em><WikiBody body={flavor} fields={entry.fields} lookup={lookup}/></em>}
+        {trait && !featureOnly && <div className="class-trait" dangerouslySetInnerHTML={safeHtml(wikiToHtml(splitTraitLabels(trait), entry.fields).replace(/\n{2,}/g, "\n").replace(/\n/g, "<br/>"))} />}
         {!featureOnly && classLore.length > 0 && (
           <div className="race-lore cls-lore">
             {classLore.map((sec, i) => (
@@ -3524,7 +3631,7 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
                 </button>
               ))}
             </div>
-            {exe.table && <div className="exe-table" dangerouslySetInnerHTML={{ __html: exe.table }} />}
+            {exe.table && <div className="exe-table" dangerouslySetInnerHTML={safeHtml(exe.table)} />}
           </div>
         )}
         {parsed && parsed.sections.length > 0 ? (
@@ -3573,14 +3680,14 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
                     ) : (
                       <ClassFeatureItem section={s} fields={entry.fields} choiceKey={entry.id + "::" + s.title} chosen={effSectionChosen(s.title)} innerChosen={choices[entry.id + "::" + s.title + "::inner"]} onChoose={onChoose} lookup={lookup} />
                     )}
-                    {featureOnly && !grp && !isExtra && (() => { const oi = originalFeatureInfo(s.body ?? "", s.title, classes); return oi ? (
-                      <details className="hy-orig-fold">
-                        <summary>原版职业特性</summary>
+                    {featureOnly && !grp && !isExtra && (() => { const oi = originalFeatureInfo(s.body ?? "", s.title, classes); if (!oi) return null; const hasChoice = parseClassFeatureOptions(oi.section.body).selectable; return (
+                      <details className="hy-orig-fold" open={hasChoice}>
+                        <summary>{hasChoice ? "原版职业特性（含选项）" : "原版职业特性"}</summary>
                         <div className="hy-orig-fold-body">
-                          <ClassFeatureItem section={oi.section} fields={oi.entry.fields} choiceKey={entry.id + "::orig::" + oi.section.title} chosen={choices[entry.id + "::orig::" + oi.section.title]} innerChosen={choices[entry.id + "::orig::" + oi.section.title + "::inner"]} onChoose={onChoose} lookup={lookup} />
+                          <ClassFeatureItem section={oi.section} fields={oi.entry.fields} choiceKey={entry.id + "::" + s.title} chosen={choices[entry.id + "::" + s.title]} innerChosen={choices[entry.id + "::" + s.title + "::inner"]} onChoose={onChoose} lookup={lookup} />
                         </div>
                       </details>
-                    ) : null; })()}
+                    ); })()}
                     {(() => { const st = mageStageOf(s.title); return st && !grp && !isExtra ? (
                       <MageSchoolStage stage={st} options={mageSchoolOpts} s1Key={mage1Key} s2Key={mage2Key} exKey={mageExKey} maKey={mageMaKey} s1={mage1} s2={mage2} exSel={mageExSel} maSel={mageMaSel} fields={entry.fields} lookup={lookup} onChoose={onChoose} />
                     ) : null; })()}
@@ -3634,8 +3741,8 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
                 </>
               </FeatureFold>
             ))}
-            {sidebarRules.map((s) => (
-              <details className="beast-sub" key={s.title}>
+            {[...sidebarRules,...extra].map((s,i) => (
+              <details className="beast-sub" key={s.title+i}>
                 <summary>{featTitle(s.title).trim()}</summary>
                 {s.body && <div className="beast-sub-body"><div className="pf-body"><WikiBody body={prose(s.body)} fields={entry.fields} lookup={lookup} indent /></div></div>}
               </details>
@@ -3717,7 +3824,7 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
                   </button>
                 ))}
               </div>
-              {exe.table && <div className="exe-table" dangerouslySetInnerHTML={{ __html: exe.table }} />}
+              {exe.table && <div className="exe-table" dangerouslySetInnerHTML={safeHtml(exe.table)} />}
             </div>
           )}
           {(() => {
@@ -3835,9 +3942,10 @@ function ClassFeatureBlock({ entry, detail, level, choices, onChoose, lookup, cl
 }
 
 // 典范/天命特性段列表：详细=特性块+完整威能卡；简洁=特性标题+威能compact行（威能仅供查看，不做管理）
-function FeatureSectionList({ sections, detail, fields, powerOf, panelIds, onAddPowers }: { sections: FeatureSection[]; detail: boolean; fields: Record<string, string>; powerOf: (id: string) => Entry | undefined; panelIds: Set<string>; onAddPowers: (powers: Entry[]) => void }) {
-  // 自动加入：选定典范/天命后其授予威能自动进面板（无需手动按钮）；待 powerMap 加载完成后亦会触发补入
-  const missing = sections.filter((s) => s.powerRef).map((s) => powerOf(s.powerRef!)).filter((p): p is Entry => !!p && !panelIds.has(p.id));
+function FeatureSectionList({ sections, detail, fields, powerOf, panelIds, onAddPowers, level }: { sections: FeatureSection[]; detail: boolean; fields: Record<string, string>; powerOf: (id: string) => Entry | undefined; panelIds: Set<string>; onAddPowers: (powers: Entry[]) => void; level: number }) {
+  // 自动加入：选定典范/天命后其授予威能自动进面板（无需手动按钮）；待 powerMap 加载完成后亦会触发补入。
+  // 仅加入当前等级已达标的小节威能（如典范 20 级每日威能在 20 级前不自动加入，避免提前拿到并无法移除）。
+  const missing = sections.filter((s) => s.powerRef && featureReachable(s.title, level)).map((s) => powerOf(s.powerRef!)).filter((p): p is Entry => !!p && !panelIds.has(p.id));
   const missingKey = missing.map((p) => p.id).sort().join("|");
   const prevMissing = useRef(missingKey);
   useEffect(() => {
@@ -3860,7 +3968,7 @@ function FeatureSectionList({ sections, detail, fields, powerOf, panelIds, onAdd
           return (
             <div key={i} className="pf-item">
               <div className="pf-title">{s.title}</div>
-              {s.body && <div className="pf-body" dangerouslySetInnerHTML={{ __html: wikiToHtml(s.body, fields) }} />}
+              {s.body && <div className="pf-body" dangerouslySetInnerHTML={safeHtml(wikiToHtml(s.body, fields))} />}
             </div>
           );
         }
@@ -4007,6 +4115,8 @@ function DefenseCell(props: {
   mods: Record<DefenseBonusSource, number>;
   mode: "edit" | "render";
   onChange: (src: DefenseBonusSource, v: string) => void;
+  other: number; // 详情右栏自定义列合计（面板「其他」）
+  onOtherClick: () => void;
 }) {
   const total = DEFENSE_BONUS_SOURCES.reduce((s, k) => s + (props.mods[k] ?? 0), 0);
   return (
@@ -4014,16 +4124,25 @@ function DefenseCell(props: {
       <span>{props.label}</span>
       <span className="defense-value">{props.value}</span>
       {props.mode === "edit" ? (
-        <div className="def-bonus">
-          {DEFENSE_BONUS_SOURCES.map((s) => (
-            <label key={s} className="def-bonus-item">
-              <span>{DEF_BONUS_LABELS[s]}</span>
-              <input type="number" min={-20} max={50} value={props.mods[s] ?? 0} onChange={(e) => props.onChange(s, e.target.value)} />
+        <>
+          <div className="def-bonus">
+            {DEFENSE_BONUS_SOURCES.map((s) => (
+              <label key={s} className="def-bonus-item">
+                <span>{DEF_BONUS_LABELS[s]}</span>
+                <input type="number" min={-20} max={50} value={props.mods[s] ?? 0} onChange={(e) => props.onChange(s, e.target.value)} />
+              </label>
+            ))}
+            <label className="def-bonus-item def-other-item" title="其他自定义加值（点击进入详情界面编辑）">
+              <span>其他</span>
+              <input type="number" readOnly value={props.other} onClick={props.onOtherClick} />
             </label>
-          ))}
-        </div>
+          </div>
+        </>
       ) : (
-        total !== 0 && <div className="def-bonus-total">{total > 0 ? "+" + total : String(total)}</div>
+        <>
+          {total !== 0 && <div className="def-bonus-total">{total > 0 ? "+" + total : String(total)}</div>}
+          <OtherLink value={props.other} onClick={props.onOtherClick} mode="render" />
+        </>
       )}
     </div>
   );
@@ -4078,42 +4197,87 @@ function subraceProfLine(b: { title: string; body: string }): string | null {
 }
 
 // 种族威能授予所需上下文：基础内部替代(raceSwaps) + 亚种增益(subraceBenefits)
+// + 元素裔元素显能(raceElementalSoul) + 单选型威能组(raceChoices)
 interface RacePowerCtx {
   swaps?: Record<string, boolean>;
   subBenefits?: Record<string, boolean>;
   subByBase: Map<string, { title: string; body: string }>; // 被替代的基础特性名 → 亚种增益
+  soul?: string; // 元素裔「元素显能」所选之魂（如「大地之魂」）
+  choices?: Record<string, string>; // 单选型威能组的选择：键=父特性名（如「自然形态」「罗丝之民」），值=所选子选项名
+}
+
+// 解析种族 trait 正文中可能以「名称」而非 [[链路]] 引用的威能（如半精灵「成功诀窍」）：返回中文名候选
+function raceRefName(body: string): string[] {
+  return [...new Set([...body.matchAll(/「([^」]+)」/g)].map((m) => m[1]))];
 }
 
 // 计算种族应授予威能：基础种族内部的可替代特性（如「龙惧」替代「龙息」）互斥，
-// 且亚种增益（如「腐蚀传统」替代「龙息」并授予威能）优先于基础/替代，按对应选择取舍。
+// 且亚种增益（如「腐蚀传统」替代「龙息」并授予威能）优先于基础/替代，按对应选择取舍；
+// 元素裔「元素显能」的 13 个之魂单选互斥，仅授予当前选中之魂的遭遇威能。
+// 单选型威能组（A 形「自然形态/人类威能选择/半精灵威能选择」父行+子行、B 形「罗丝之民」单行或选）：
+//   均只授予 ctx.choices 中当前选中项对应的威能，未选则该组不授予任何威能。
 function raceGrantedPowerEntries(
   ct: string,
   ctx: RacePowerCtx,
-  lookup: (t: string) => Entry | undefined
+  lookup: (t: string) => Entry | undefined,
+  zhLookup?: (zh: string) => Entry | undefined // 按中文名查威能（半精灵「成功诀窍」等「」引用）
 ): Entry[] {
   const traits = parseRaceTraitLines(ct);
-  const altForBase = new Map<string, (typeof traits)[number]>();
-  for (const t of traits) if (t.replaces && t.replaces !== t.name) altForBase.set(t.replaces, t);
+  const altForBase = new Map<string, (typeof traits)>();
+  for (const t of traits) if (t.replaces && t.replaces !== t.name) {
+    const arr = altForBase.get(t.replaces) ?? [];
+    arr.push(t);
+    altForBase.set(t.replaces, arr);
+  }
   const out: Entry[] = [];
   const seen = new Set<string>();
+  const push = (e?: Entry) => { if (e && e.category === "power" && !seen.has(e.id)) { seen.add(e.id); out.push(e); } };
   const addPowers = (body: string) => {
-    for (const n of wikiLinkTargets(body)) {
-      const e = lookup(n);
-      if (e && e.category === "power" && !seen.has(e.id)) { seen.add(e.id); out.push(e); }
-    }
+    for (const n of wikiLinkTargets(body)) push(lookup(n));
+    if (zhLookup) for (const zh of raceRefName(body)) push(zhLookup(zh)); // 兜底「」引用的威能
   };
+  // A 形威能互斥组的子选项行名：这些行不独立授予，由其父行按选择授予
+  const powerGroupChildren = new Set<string>();
+  for (const children of Object.values(RACE_POWER_GROUP)) children.forEach((c) => powerGroupChildren.add(c));
   for (const t of traits) {
     if (t.replaces) continue; // 可替代特性不独立授予，由其基础特性按选择授予
+    if (GENASI_SOULS.includes(t.name)) continue; // 元素裔之魂：不逐项授予，仅按选中之魂（下方）授予
+    if (powerGroupChildren.has(t.name)) continue; // A 形威能互斥组的子选项行：由其父行按选择授予
+    if (t.name in RACE_POWER_GROUP_OR) continue; // B 形威能互斥组（罗丝之民）：仅按选择授予，见下方
     const sub = ctx.subByBase.get(t.name);
     if (sub && ctx.subBenefits?.[sub.title]) { addPowers(sub.body); continue; } // 亚种增益已应用
-    const alt = altForBase.get(t.name);
-    if (alt && ctx.swaps?.[alt.name]) addPowers(alt.body);
+    const alts = altForBase.get(t.name);
+    const activeAlt = alts?.find((a) => ctx.swaps?.[a.name]);
+    if (activeAlt) addPowers(activeAlt.body);
     else addPowers(t.body);
+  }
+  // A 形威能互斥组：仅授予选中的子行威能（未选则不授予）
+  for (const [parent, children] of Object.entries(RACE_POWER_GROUP)) {
+    const chosen = ctx.choices?.[parent];
+    if (!chosen || !children.includes(chosen)) continue;
+    const t = traits.find((x) => x.name === chosen);
+    if (t) addPowers(t.body);
+  }
+  // B 形威能互斥组（罗丝之民）：仅授予选中的威能（未选则不授予）
+  for (const [parent, options] of Object.entries(RACE_POWER_GROUP_OR)) {
+    const chosen = ctx.choices?.[parent];
+    if (!chosen || !options.includes(chosen)) continue;
+    const t = traits.find((x) => x.name === parent);
+    if (!t) continue;
+    // 超链接文本中以选项中文名开头的那一项才授予（如「黑暗之云 Cloud of Darkness」）
+    for (const n of wikiLinkTargets(t.body)) if (n.split(" ")[0] === chosen) push(lookup(n));
+    // 「」引用的威能（若存在）也按选项授予
+    if (zhLookup && raceRefName(t.body).includes(chosen)) push(zhLookup(chosen));
+  }
+  // 元素裔「元素显能」：仅授予当前选中之魂的遭遇威能（未选则不授予）
+  if (ctx.soul) {
+    const soul = traits.find((t) => t.name === ctx.soul);
+    if (soul) addPowers(soul.body);
   }
   return out;
 }
 
-// 抵御详情弹窗：逐项展示 AC/强韧/反射/意志的完整计算过程
+// 抵御详情弹窗：双栏结构——左栏逐项展示 AC/强韧/反射/意志的完整计算过程，右栏是各防御的「自定义」编辑器
 function DefenseDetailDialog(props: {
   stats: DerivedStats;
   acMods: Record<DefenseBonusSource, number>;
@@ -4121,6 +4285,8 @@ function DefenseDetailDialog(props: {
   refMods: Record<DefenseBonusSource, number>;
   willMods: Record<DefenseBonusSource, number>;
   classDefSources: Record<DefenseKey, { value: number; source: string }[]>;
+  customDefense: Record<DefenseKey, CustomEntry[]>;
+  onChangeDefense: (k: DefenseKey, entries: CustomEntry[]) => void;
   cls?: ClassStats;
   raceDefs?: RaceDefenseBonus;
   acKey?: AbilityKey;
@@ -4129,7 +4295,7 @@ function DefenseDetailDialog(props: {
   raceName?: string;
   onClose: () => void;
 }) {
-  const { stats, acMods, fortMods, refMods, willMods, classDefSources, cls, raceDefs, acKey, heavyArmor, className, raceName, onClose } = props;
+  const { stats, acMods, fortMods, refMods, willMods, classDefSources, customDefense, onChangeDefense, cls, raceDefs, acKey, heavyArmor, className, raceName, onClose } = props;
   const abilityLabel = (k: AbilityKey) => ABILITY_LABELS[k].zh;
   // 每一项防御的明细行：[标签, 数值文本]；数值为 0 的加值行不展示
   type Row = { label: string; value: string; auto?: boolean };
@@ -4149,6 +4315,10 @@ function DefenseDetailDialog(props: {
     // 职业特性自动加值：逐项标注来源
     for (const s of classDefSources[def] ?? []) {
       if (s.value !== 0) rows.push({ label: s.source, value: fmtMod(s.value), auto: true });
+    }
+    // 自定义条目（详情右栏编辑，合计即面板「其他」）
+    for (const e of customDefense[def] ?? []) {
+      if (e.value !== 0) rows.push({ label: e.label || "其他", value: fmtMod(e.value) });
     }
     return rows;
   };
@@ -4189,27 +4359,33 @@ function DefenseDetailDialog(props: {
   ];
   return createPortal(
     <div className="picker-overlay" onClick={onClose}>
-      <div className="picker-dialog def-detail-dialog" onClick={(e) => e.stopPropagation()}>
+      <div className="picker-dialog def-detail-dialog def-detail-cols-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="picker-head">
-          <span className="picker-title">防御计算详情</span>
+          <span className="picker-title">防御详情</span>
           <div className="picker-head-btns">
             <button type="button" className="crop-btn" onClick={onClose}>关闭</button>
           </div>
         </div>
-        <div className="def-detail-grid">
-          {blocks.map((b) => (
-            <div key={b.label} className="def-detail-block">
-              <div className="def-detail-title">{b.label} <span className="def-detail-total">{b.value}</span></div>
-              <div className="def-detail-rows">
-                {b.rows.map((r, i) => (
-                  <div key={i} className={"def-detail-row" + (r.auto ? " auto" : "")}>
-                    <span className="ddr-label">{r.label}</span>
-                    <span className="ddr-value">{r.value}</span>
+        <div className="def-detail-cols">
+          {blocks.map((b, i) => {
+            const k = (["ac", "fort", "ref", "will"] as DefenseKey[])[i];
+            return (
+              <div key={b.label} className="def-detail-col">
+                <div className="def-detail-block">
+                  <div className="def-detail-title">{b.label} <span className="def-detail-total">{b.value}</span></div>
+                  <div className="def-detail-rows">
+                    {b.rows.map((r, j) => (
+                      <div key={j} className={"def-detail-row" + (r.auto ? " auto" : "")}>
+                        <span className="ddr-label">{r.label}</span>
+                        <span className="ddr-value">{r.value}</span>
+                      </div>
+                    ))}
                   </div>
-                ))}
+                </div>
+                <CustomBonusEditor title="其他" entries={customDefense[k] ?? []} onChange={(entries) => onChangeDefense(k, entries)} />
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </div>
     </div>,
@@ -4220,16 +4396,20 @@ function DefenseDetailDialog(props: {
 // 属性详情弹窗：逐项展示每项属性的构成（基础值 + 种族加成）与调整值，风格仿照「抵御」详情弹窗
 function AbilityDetailDialog(props: {
   abilities: Record<AbilityKey, number>;
+  /** 购点基础值（不含升级成长） */
+  purchase: Record<AbilityKey, number>;
   bonus: Partial<Record<AbilityKey, number>>;
   effective: Record<AbilityKey, number>;
   mods: Record<AbilityKey, number>;
   raceName?: string;
   onClose: () => void;
 }) {
-  const { abilities, bonus, effective, mods, raceName, onClose } = props;
+  const { abilities, purchase, bonus, effective, mods, raceName, onClose } = props;
   type Row = { label: string; value: string; auto?: boolean };
   const blocks: { key: AbilityKey; score: number; mod: string; rows: Row[] }[] = ABILITIES.map((k) => {
-    const rows: Row[] = [{ label: "基础", value: String(abilities[k]), auto: true }];
+    const rows: Row[] = [{ label: "购点基础", value: String(purchase[k]), auto: true }];
+    const growth = abilities[k] - purchase[k];
+    if (growth > 0) rows.push({ label: "升级成长", value: "+" + growth });
     const b = bonus[k];
     if (b) rows.push({ label: `种族加成（${raceName ?? "种族"}）`, value: "+" + b });
     rows.push({ label: "调整值", value: fmtMod(mods[k]), auto: true });
@@ -4237,9 +4417,9 @@ function AbilityDetailDialog(props: {
   });
   return createPortal(
     <div className="picker-overlay" onClick={onClose}>
-      <div className="picker-dialog def-detail-dialog" onClick={(e) => e.stopPropagation()}>
+      <div className="picker-dialog def-detail-dialog def-detail-attr" onClick={(e) => e.stopPropagation()}>
         <div className="picker-head">
-          <span className="picker-title">属性计算详情</span>
+          <span className="picker-title">属性详情</span>
           <div className="picker-head-btns">
             <button type="button" className="crop-btn" onClick={onClose}>关闭</button>
           </div>
@@ -4282,12 +4462,14 @@ function LifeDetailDialog(props: {
   level: number;
   conMod: number;
   baseSurges: number;
+  /** 回复力为固定次数（混职吸血鬼「你都只有2次恢复力」）：不再加体质调整值 */
+  surgesFixed?: boolean;
   hpBonus: number;
   surgeBonus: number;
   surgeValueBonus: number;
   onClose: () => void;
 }) {
-  const { className, maxHpTotal, bloodiedTotal, surgeValueTotal, surgesTotal, baseHp, conScore, hpPerLevel, level, conMod, baseSurges, hpBonus, surgeBonus, surgeValueBonus, onClose } = props;
+  const { className, maxHpTotal, bloodiedTotal, surgeValueTotal, surgesTotal, baseHp, conScore, hpPerLevel, level, conMod, baseSurges, surgesFixed, hpBonus, surgeBonus, surgeValueBonus, onClose } = props;
   type Row = { label: string; value: string; auto?: boolean };
   const perLevel = hpPerLevel * Math.max(0, level - 1);
   const hpRows: Row[] = [{ label: "职业起始生命" + (className ? "（" + className + "）" : ""), value: "+" + baseHp, auto: true }];
@@ -4298,7 +4480,8 @@ function LifeDetailDialog(props: {
   const surgeValueRows: Row[] = [{ label: "生命值四分之一", value: String(Math.floor(maxHpTotal / 4)), auto: true }];
   if (surgeValueBonus !== 0) surgeValueRows.push({ label: "额外回复值", value: "+" + surgeValueBonus });
   const surgeRows: Row[] = [{ label: "职业基础回复力" + (className ? "（" + className + "）" : ""), value: String(baseSurges), auto: true }];
-  if (conMod !== 0) surgeRows.push({ label: "体质调整", value: fmtMod(conMod), auto: true });
+  if (surgesFixed) surgeRows.push({ label: "体质调整", value: "不适用（固定次数）", auto: true });
+  else if (conMod !== 0) surgeRows.push({ label: "体质调整", value: fmtMod(conMod), auto: true });
   if (surgeBonus !== 0) surgeRows.push({ label: "额外回复力", value: "+" + surgeBonus });
   const blocks: { label: string; value: number; rows: Row[] }[] = [
     { label: "生命值", value: maxHpTotal, rows: hpRows },
@@ -4310,7 +4493,7 @@ function LifeDetailDialog(props: {
     <div className="picker-overlay" onClick={onClose}>
       <div className="picker-dialog def-detail-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="picker-head">
-          <span className="picker-title">生命计算详情</span>
+          <span className="picker-title">生命详情</span>
           <div className="picker-head-btns">
             <button type="button" className="crop-btn" onClick={onClose}>关闭</button>
           </div>
@@ -4336,45 +4519,52 @@ function LifeDetailDialog(props: {
   );
 }
 
-// 移动力详情弹窗：逐项展示基础速度与各类加成的构成
+// 移动力详情弹窗：双栏结构——左栏逐项展示基础速度与各类加成的构成，右栏是「自定义」编辑器
 function SpeedDetailDialog(props: {
   display: string;
   baseSpeed: string;
   speedMods: SpeedMods;
   primalSpeed: number;
   armorSpeed: number;
+  custom: CustomEntry[];
+  onChangeCustom: (entries: CustomEntry[]) => void;
   onClose: () => void;
 }) {
-  const { display, baseSpeed, speedMods, primalSpeed, armorSpeed, onClose } = props;
+  const { display, baseSpeed, speedMods, primalSpeed, armorSpeed, custom, onChangeCustom, onClose } = props;
   type Row = { label: string; value: string; auto?: boolean };
   const sm = speedMods;
-  const rows: Row[] = [{ label: "种族基础速度", value: baseSpeed + " 格", auto: true }];
+  // baseSpeed 可能已带「格」单位（如「5格」）或仅为数字，统一只保留一个「格」并补空格
+  const baseVal = /格/.test(baseSpeed) ? baseSpeed.replace(/格$/, "") + " 格" : baseSpeed + " 格";
+  const rows: Row[] = [{ label: "种族基础速度", value: baseVal, auto: true }];
   if (sm.power !== 0) rows.push({ label: "威能", value: "+" + sm.power });
   if (sm.feat !== 0) rows.push({ label: "专长", value: "+" + sm.feat });
   if (armorSpeed < 0) rows.push({ label: "防具减值（重甲）", value: String(armorSpeed), auto: true });
   if (sm.item !== 0) rows.push({ label: "物品", value: "+" + sm.item });
-  if (sm.other !== 0) rows.push({ label: "其他", value: "+" + sm.other });
+  for (const e of custom) if (e.value !== 0) rows.push({ label: e.label || "其他", value: "+" + e.value });
   if (primalSpeed !== 0) rows.push({ label: "原力掠食者", value: "+" + primalSpeed });
   return createPortal(
     <div className="picker-overlay" onClick={onClose}>
       <div className="picker-dialog def-detail-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="picker-head">
-          <span className="picker-title">移动力计算详情</span>
+          <span className="picker-title">移动力详情</span>
           <div className="picker-head-btns">
             <button type="button" className="crop-btn" onClick={onClose}>关闭</button>
           </div>
         </div>
-        <div className="def-detail-grid">
-          <div className="def-detail-block">
-            <div className="def-detail-title">速度 <span className="def-detail-total">{display}</span></div>
-            <div className="def-detail-rows">
-              {rows.map((r, i) => (
-                <div key={i} className={"def-detail-row" + (r.auto ? " auto" : "")}>
-                  <span className="ddr-label">{r.label}</span>
-                  <span className="ddr-value">{r.value}</span>
-                </div>
-              ))}
+        <div className="def-detail-cols def-detail-cols-1">
+          <div className="def-detail-col">
+            <div className="def-detail-block">
+              <div className="def-detail-title">速度 <span className="def-detail-total">{display}</span></div>
+              <div className="def-detail-rows">
+                {rows.map((r, i) => (
+                  <div key={i} className={"def-detail-row" + (r.auto ? " auto" : "")}>
+                    <span className="ddr-label">{r.label}</span>
+                    <span className="ddr-value">{r.value}</span>
+                  </div>
+                ))}
+              </div>
             </div>
+            <CustomBonusEditor title="其他" entries={custom} onChange={onChangeCustom} />
           </div>
         </div>
       </div>
@@ -4383,39 +4573,87 @@ function SpeedDetailDialog(props: {
   );
 }
 
-// 先攻详情弹窗：逐项展示先攻加值的构成
-function InitiativeDetailDialog(props: {
-  dexMod: number;
-  halfLevel: number;
-  other: number;
-  total: number;
+// 单技能「其他」自定义弹窗：点击技能面板该技能的「其他」合计输入框时打开，上方展示该技能的加值构成，下方编辑当前技能的条目
+function SkillEditDialog(props: {
+  name: string;
+  block?: { label: string; trained: boolean; value: number; rows: { label: string; value: string }[] };
+  entries: CustomEntry[];
+  onChange: (entries: CustomEntry[]) => void;
   onClose: () => void;
 }) {
-  const { dexMod, halfLevel, other, total, onClose } = props;
-  type Row = { label: string; value: string; auto?: boolean };
-  const rows: Row[] = [{ label: "敏捷调整", value: fmtMod(dexMod), auto: true }];
-  if (halfLevel !== 0) rows.push({ label: "½等级", value: "+" + halfLevel, auto: true });
-  if (other !== 0) rows.push({ label: "其他", value: "+" + other });
+  const { name, block, entries, onChange, onClose } = props;
   return createPortal(
     <div className="picker-overlay" onClick={onClose}>
       <div className="picker-dialog def-detail-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="picker-head">
-          <span className="picker-title">先攻计算详情</span>
+          <span className="picker-title">{name} · 其他</span>
           <div className="picker-head-btns">
             <button type="button" className="crop-btn" onClick={onClose}>关闭</button>
           </div>
         </div>
-        <div className="def-detail-grid">
-          <div className="def-detail-block">
-            <div className="def-detail-title">先攻 <span className="def-detail-total">{total}</span></div>
-            <div className="def-detail-rows">
-              {rows.map((r, i) => (
-                <div key={i} className={"def-detail-row" + (r.auto ? " auto" : "")}>
-                  <span className="ddr-label">{r.label}</span>
-                  <span className="ddr-value">{r.value}</span>
+        <div className="def-detail-cols def-detail-cols-1">
+          <div className="def-detail-col">
+            {block && (
+              <div className="def-detail-block">
+                <div className="def-detail-title">
+                  {block.label} <span className="def-detail-total">{fmtMod(block.value)}</span>
                 </div>
-              ))}
+                <div className="def-detail-rows">
+                  {block.rows.map((r, i) => (
+                    <div className="def-detail-row auto" key={i}>
+                      <span className="ddr-label">{r.label}</span>
+                      <span className="ddr-value">{r.value}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+            <CustomBonusEditor title="其他" entries={entries} onChange={onChange} />
+          </div>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+// 先攻详情弹窗：双栏结构——左栏逐项展示先攻加值的构成，右栏是「自定义」编辑器
+function InitiativeDetailDialog(props: {
+  dexMod: number;
+  halfLevel: number;
+  custom: CustomEntry[];
+  onChangeCustom: (entries: CustomEntry[]) => void;
+  onClose: () => void;
+}) {
+  const { dexMod, halfLevel, custom, onChangeCustom, onClose } = props;
+  const total = dexMod + halfLevel + customSum(custom);
+  type Row = { label: string; value: string; auto?: boolean };
+  const rows: Row[] = [{ label: "敏捷调整", value: fmtMod(dexMod), auto: true }];
+  if (halfLevel !== 0) rows.push({ label: "½等级", value: "+" + halfLevel, auto: true });
+  for (const e of custom) if (e.value !== 0) rows.push({ label: e.label || "其他", value: "+" + e.value });
+  return createPortal(
+    <div className="picker-overlay" onClick={onClose}>
+      <div className="picker-dialog def-detail-dialog" onClick={(e) => e.stopPropagation()}>
+        <div className="picker-head">
+          <span className="picker-title">先攻详情</span>
+          <div className="picker-head-btns">
+            <button type="button" className="crop-btn" onClick={onClose}>关闭</button>
+          </div>
+        </div>
+        <div className="def-detail-cols def-detail-cols-1">
+          <div className="def-detail-col">
+            <div className="def-detail-block">
+              <div className="def-detail-title">先攻 <span className="def-detail-total">{total}</span></div>
+              <div className="def-detail-rows">
+                {rows.map((r, i) => (
+                  <div key={i} className={"def-detail-row" + (r.auto ? " auto" : "")}>
+                    <span className="ddr-label">{r.label}</span>
+                    <span className="ddr-value">{r.value}</span>
+                  </div>
+                ))}
+              </div>
             </div>
+            <CustomBonusEditor title="其他" entries={custom} onChange={onChangeCustom} />
           </div>
         </div>
       </div>
@@ -4440,30 +4678,94 @@ function SkillDetailDialog(props: {
   const { blocks, onClose } = props;
   return createPortal(
     <div className="picker-overlay" onClick={onClose}>
-      <div className="picker-dialog def-detail-dialog" onClick={(e) => e.stopPropagation()}>
+      <div className="picker-dialog def-detail-dialog def-detail-cols-dialog def-detail-skill-dialog" onClick={(e) => e.stopPropagation()}>
         <div className="picker-head">
-          <span className="picker-title">技能计算详情</span>
+          <span className="picker-title">技能详情</span>
           <div className="picker-head-btns">
             <button type="button" className="crop-btn" onClick={onClose}>关闭</button>
           </div>
         </div>
-        <div className="def-detail-grid">
+        <div className="def-detail-cols def-detail-cols-skill">
           {blocks.map((b) => (
-            <div key={b.label} className="def-detail-block">
-              <div className="def-detail-title">
-                {b.label}{b.trained ? <span className="skill-detail-trained">受训</span> : ""} <span className="def-detail-total">{b.value}</span>
-              </div>
-              <div className="def-detail-rows">
-                {b.rows.map((r, i) => (
-                  <div key={i} className="def-detail-row auto">
-                    <span className="ddr-label">{r.label}</span>
-                    <span className="ddr-value">{r.value}</span>
-                  </div>
-                ))}
+            <div key={b.label} className="def-detail-col">
+              <div className="def-detail-block">
+                <div className="def-detail-title">
+                  {b.label}{b.trained ? <span className="skill-detail-trained">受训</span> : ""} <span className="def-detail-total">{b.value}</span>
+                </div>
+                <div className="def-detail-rows">
+                  {b.rows.map((r, i) => (
+                    <div key={i} className="def-detail-row auto">
+                      <span className="ddr-label">{r.label}</span>
+                      <span className="ddr-value">{r.value}</span>
+                    </div>
+                  ))}
+                </div>
               </div>
             </div>
           ))}
         </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+// 感知详情弹窗：双栏结构——左栏逐项展示被动侦查、被动洞察的构成（基础 10 + 感知调整 + ½等级 + 自定义），
+// 右栏是「自定义」编辑器（合计同时计入被动侦查与被动洞察）
+function PerceptionDetailDialog(props: {
+  passiveInsight: number;
+  passivePerception: number;
+  perceptionSkill: number; // 侦查技能加值
+  insightSkill: number;    // 洞察技能加值
+  custom: { passivePerception: CustomEntry[]; passiveInsight: CustomEntry[] };
+  onChangeCustom: (field: "passivePerception" | "passiveInsight", entries: CustomEntry[]) => void;
+  onClose: () => void;
+}) {
+  const { passiveInsight, passivePerception, perceptionSkill, insightSkill, custom, onChangeCustom, onClose } = props;
+  type Row = { label: string; value: string; auto?: boolean };
+  const block = (label: string, total: number, skill: number, entries: CustomEntry[]): { label: string; value: number; rows: Row[] } => {
+    const rows: Row[] = [
+      { label: "基础（取10）", value: "10", auto: true },
+      { label: label === "被动侦查" ? "侦查技能加值" : "洞察技能加值", value: fmtMod(skill), auto: true },
+    ];
+    for (const e of entries) if (e.value !== 0) rows.push({ label: e.label || "其他", value: fmtMod(e.value) });
+    return { label, value: total + customSum(entries), rows };
+  };
+  const blocks = [
+    block("被动侦查", passivePerception, perceptionSkill, custom.passivePerception),
+    block("被动洞察", passiveInsight, insightSkill, custom.passiveInsight),
+  ];
+  return createPortal(
+    <div className="picker-overlay" onClick={onClose}>
+      <div className="picker-dialog def-detail-dialog" onClick={(e) => e.stopPropagation()}>
+        <div className="picker-head">
+          <span className="picker-title">感知详情</span>
+          <div className="picker-head-btns">
+            <button type="button" className="crop-btn" onClick={onClose}>关闭</button>
+          </div>
+        </div>
+        <div className="def-detail-cols def-detail-cols-2">
+            {blocks.map((b, i) => (
+              <div key={b.label} className="def-detail-col">
+                <div className="def-detail-block">
+                  <div className="def-detail-title">{b.label} <span className="def-detail-total">{b.value}</span></div>
+                  <div className="def-detail-rows">
+                    {b.rows.map((r, j) => (
+                      <div key={j} className={"def-detail-row" + (r.auto ? " auto" : "")}>
+                        <span className="ddr-label">{r.label}</span>
+                        <span className="ddr-value">{r.value}</span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+                <CustomBonusEditor
+                  title="其他"
+                  entries={i === 0 ? custom.passivePerception : custom.passiveInsight}
+                  onChange={(e) => onChangeCustom(i === 0 ? "passivePerception" : "passiveInsight", e)}
+                />
+              </div>
+            ))}
+          </div>
       </div>
     </div>,
     document.body
@@ -4507,6 +4809,47 @@ function VisionField(props: { value?: string; mode: "edit" | "render"; onChange:
   );
 }
 
+// 小号「值 + ▾」选择器：点开是一张 MD3 菜单。
+// 用在「空间只够一行、又不该塞下 56dp 填充下拉」的位置（语言快选、混职防御加值）。
+// 外观沿用填充字段那套：容器色 + 底部指示线，和语言输入框并排时是同一族控件。
+function MiniPick(props: {
+  id: string;
+  value: string;
+  options: { value: string; label: string }[];
+  onPick: (v: string) => void;
+  title?: string;
+  ariaLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <button
+        type="button"
+        id={props.id}
+        className="mini-pick"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={props.ariaLabel ?? props.title}
+        title={props.title}
+        onClick={() => setOpen(true)}
+      >
+        <span className="mini-pick-value">{props.value}</span>
+        <span className="material-symbols-outlined mini-pick-mark" aria-hidden="true">arrow_drop_down</span>
+      </button>
+      <Menu anchor={props.id} positioning="popover" quick open={open} onClosed={() => setOpen(false)}>
+        {props.options.map((o) => (
+          <MenuItem key={o.value} onClick={() => { props.onPick(o.value); setOpen(false); }}>
+            <span slot="headline">{o.label}</span>
+            {o.value === props.value && (
+              <span slot="trailing-supporting-text" className="material-symbols-outlined attr-menu-check" aria-hidden="true">check</span>
+            )}
+          </MenuItem>
+        ))}
+      </Menu>
+    </>
+  );
+}
+
 function TextField(props: { label: string; value: string; onChange: (v: string) => void; wide?: boolean; type?: string; mode?: "edit" | "render"; big?: boolean }) {
   if (props.mode === "render") {
     const cls = "render-field" + (props.wide ? " render-wide" : "") + (props.big ? " render-big" : "");
@@ -4525,19 +4868,23 @@ function TextField(props: { label: string; value: string; onChange: (v: string) 
   );
 }
 
-function PickField(props: { label: string; displayName?: string; disabled?: boolean; mode: "edit" | "render"; onClick: () => void }) {
+function PickField(props: { label: string; displayName?: string; disabled?: boolean; mode: "edit" | "render"; onClick: () => void; guide?: string; disabledHint?: string; warn?: string }) {
+  // 禁用时把原因挂在 title 上：灰掉一格却不说明为什么，用户会以为是坏了
+  const title = props.disabled && props.disabledHint ? props.disabledHint : props.label;
   if (props.mode === "render") {
     return (
-      <button type="button" className="render-field render-click" onClick={props.onClick} disabled={props.disabled} title={props.label}>
+      <button type="button" className="render-field render-click" data-tour="pick-field" data-guide={props.guide} onClick={props.onClick} disabled={props.disabled} title={title}>
         <span className="render-name">{props.label}</span>
         {props.displayName ? <span className="render-value">{props.displayName}</span> : <span className="render-empty">−</span>}
+        {props.warn && <span className="pf-warn">{props.warn}</span>}
       </button>
     );
   }
   return (
-    <button type="button" className="pick-field" onClick={props.onClick} disabled={props.disabled} title={props.label}>
+    <button type="button" className="pick-field" data-tour="pick-field" data-guide={props.guide} onClick={props.onClick} disabled={props.disabled} title={title}>
       <span className="pf-label">{props.label}</span>
       <span className={props.displayName ? "pf-value" : "pf-placeholder"}>{props.displayName ?? "请选择"}</span>
+      {props.warn && <span className="pf-warn">{props.warn}</span>}
       <span className="material-symbols-outlined pf-icon">expand_more</span>
     </button>
   );
@@ -4550,7 +4897,7 @@ function HybridAbilityBlock({ entry, entry2, detail }: { entry: Entry; entry2: E
   if (!t) return null;
   if (detail) {
     return (
-      <div className="class-trait hybrid-merged" dangerouslySetInnerHTML={{ __html: wikiToHtml(splitTraitLabels(t), entry.fields).replace(/\n{2,}/g, "\n").replace(/\n/g, "<br/>") }} />
+      <div className="class-trait hybrid-merged" dangerouslySetInnerHTML={safeHtml(wikiToHtml(splitTraitLabels(t), entry.fields).replace(/\n{2,}/g, "\n").replace(/\n/g, "<br/>"))} />
     );
   }
   const allow = new Set(["职位", "威能来源", "防具擅长", "武器擅长"]);
@@ -4567,17 +4914,93 @@ function HybridAbilityBlock({ entry, entry2, detail }: { entry: Entry; entry2: E
   );
 }
 
+/** 手机端当前展开的板块分组（顶部胶囊的选择）：本地记住，重开仍停在那一组 */
+const MOBILE_GROUP_KEY = "4enext.sheetMobileGroup";
+
 export default function CharacterSheet({
-  layout = "single",
+  layout: layoutProp = "single",
   mode,
   char,
   setChar,
+  mobile = false,
+  forceAllPanels = false,
+  onlyPanels,
+  lockPickers,
 }: {
   layout: "single" | "double";
   mode: "edit" | "render";
   char: Character;
   setChar: React.Dispatch<React.SetStateAction<Character>>;
+  /** 手机端：板块改为「顶部胶囊分组 + 一屏一组」，不再整页长滚动 */
+  mobile?: boolean;
+  /** 导出进行中：强制铺开全部板块，否则导出的图 / PDF 只含当前分组 */
+  forceAllPanels?: boolean;
+  /**
+   * 导引模式（GuideView）：只渲染列出的板块，按传入顺序排列。
+   * 把板块从车卡页里「彻底拆开」单独交给导引当舞台，一次只讲一块（也可以一次两块，如金钱+装备）。
+   * 传了就强制单栏、并关掉手机端的分组胶囊 —— 导引里同一时刻只需要这几块板块。
+   */
+  onlyPanels?: SheetPanelId[];
+  /** 导引模式：这些「角色信息」栏位暂时灰掉不可点（由导引按步骤逐个解锁，避免新手误操作） */
+  lockPickers?: ("race" | "class")[];
 }) {
+  // 板块摆放（「设置 → 自定义人物板块」可拖动调整）：配置变化时本组件自动重渲染
+  const sheetLayout = useSheetLayout();
+
+  // 导引模式：只渲染被点名的板块（空数组按「没传」处理，免得导引少写一个参数就白屏）
+  const guideIds = onlyPanels && onlyPanels.length > 0 ? onlyPanels : null;
+  // 导引一次只摆一块板块，双栏排版没有意义（也避免顶部锚板块的约束干扰）
+  const layout: "single" | "double" = guideIds ? "single" : layoutProp;
+  // 角色信息里的两个关键选择栏：导引模式下按当前步骤锁住未讲到的那个
+  const lockRace = !!lockPickers?.includes("race");
+  const lockClass = !!lockPickers?.includes("class");
+
+  // 手机端分组切换：一屏只渲染当前分组的板块，解决 15 个板块整页长滚动。
+  // 导出时必须铺开全部板块（forceAllPanels），否则导出的图 / PDF 只含当前那一组。
+  const groupedMobile = mobile && !forceAllPanels && !guideIds;
+  const [panelGroupId, setPanelGroupId] = useState<string>(() => {
+    try {
+      return platform.storage.getItem(MOBILE_GROUP_KEY) ?? "";
+    } catch {
+      return "";
+    }
+  });
+  const activeGroup = groupedMobile
+    ? SHEET_PANEL_GROUPS.find((g) => g.id === panelGroupId) ?? defaultPanelGroup(sheetLayout.single)
+    : null;
+  // 单独取出 id 给胶囊比较用：回调里比较字符串，省得依赖闭包的类型收窄
+  const activeGroupId = activeGroup ? activeGroup.id : "";
+  const pickPanelGroup = (id: string) => {
+    setPanelGroupId(id);
+    try {
+      platform.storage.setItem(MOBILE_GROUP_KEY, id);
+    } catch {
+      /* 存不进就只在本次会话生效，不影响切换 */
+    }
+  };
+  // 组内顺序沿用设置页拖出来的 single 顺序；导引模式则完全按 onlyPanels 给出的顺序
+  const singlePanelIds = guideIds ?? (activeGroup ? panelsInGroup(activeGroup, sheetLayout.single) : sheetLayout.single);
+
+  // md-tabs 自己持有选中态，挂载后要把记住的分组同步过去。
+  // 注意：程序化设置 activeTabIndex 同样会冒泡 change，所以必须先比对当前值，
+  // 否则同步 → change → 同步 会来回触发。
+  const tabsBarRef = useRef<HTMLDivElement>(null);
+  // 角色信息卡：用于把「行动资源」上方那条分隔线对齐到右侧「体重 / 视觉」那一行的底边
+  const topbarRef = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    if (!groupedMobile || !activeGroup) return;
+    const el = tabsBarRef.current?.querySelector("md-tabs") as (HTMLElement & { activeTabIndex?: number }) | null;
+    if (!el) return;
+    const idx = SHEET_PANEL_GROUPS.findIndex((g) => g.id === activeGroupId);
+    if (idx >= 0 && el.activeTabIndex !== idx) el.activeTabIndex = idx;
+  }, [groupedMobile, activeGroup, activeGroupId]);
+
+  // 标签页切换：md-tabs 已完成选中态与指示器动画，这里只把结果同步回分组状态
+  const onTabsChange = (e: Event) => {
+    const el = e.target as HTMLElement & { activeTabIndex?: number };
+    const g = typeof el.activeTabIndex === "number" ? SHEET_PANEL_GROUPS[el.activeTabIndex] : undefined;
+    if (g) pickPanelGroup(g.id);
+  };
   const [races, setRaces] = useState<Entry[]>([]);
   // 种族选择弹窗展示顺序：按出处系列分组排序（不影响数据存储与逻辑查找）
   const sortedRaces = useMemo(() => sortRaces(races), [races]);
@@ -4602,11 +5025,293 @@ export default function CharacterSheet({
   // 替换型专长（如「威能替换你的N级辅助威能」）：选择后弹面板询问将新威能填入哪个格子。
   // targetCat：被替换威能所在的槽位类别，弹窗只显示该类别相关栏位（无关栏位不出现）。
   const [replacementPicker, setReplacementPicker] = useState<null | { index: number; newPowerId: string; hint: string; targetCat?: keyof PowerSlots }>(null);
-  const [equipPicker, setEquipPicker] = useState<null | { kind: "fixed" | "other" | "consumable" | "wondrous"; index: number }>(null);
+  const [equipPicker, setEquipPicker] = useState<null | { kind: EquipSlotKind; index: number }>(null);
+  // 冒险装备槽选择器：从数据库(冒险装备目录)挑选，选中后回填名称 + 价格
+  const [advPicker, setAdvPicker] = useState<number | null>(null);
+  // 魔宠与坐骑「本体」选择器：从生物库挑魔宠/坐骑/伙伴
+  const [beastPicker, setBeastPicker] = useState<number | null>(null);
   const [blockDetail, setBlockDetail] = useState<{ powers: boolean; feats: boolean; equipment: boolean; rituals: boolean }>({ powers: true, feats: true, equipment: true, rituals: true });
+  // 武器「伤害骰」板块展开状态：默认收起，避免主手/副手每个槽位常年多一行控件。
+  // 只管展开与否，调整值本身存在 Character.weaponDieSteps 里。
+  const [weaponDiceOpen, setWeaponDiceOpen] = useState(false);
+  // 装备分类快速导航：当前所在分组（由下面的滚动联动回写）。空串 = 还没滚到装备面板。
+  const [equipSection, setEquipSection] = useState("");
+  // 同步镜像：滚动联动要读「当前高亮」做同行去重，但不能把它放进 effect 依赖，
+  // 否则每次高亮变化都会拆掉重装一次滚动监听。
+  const equipSectionRef = useRef("");
+  // 立绘列的对齐（只在双栏生效）：立绘列与信息区是两条独立的排版流，行高又随模式 / 宽度 / 内容变化，
+  // 固定 margin 对不准，只能实测后写回。左列两格各自对上右侧「性别」那一行的两行：
+  //   ①「等级」—— 这一格与「性别」字段同顶同底：标题「等级」贴字段框顶边、步进器贴字段框底边；
+  //   ②「经验」—— 底边落在「体型」那一行的底边上。体型跟性别排在同一行时这条不成立
+  //      （1001–1280 的四列排布就是这样），此时经验留在自然位置；
+  //   ③「行动资源」的分隔线 —— 钉在「体重 / 视觉」那一行的底边（原有行为）。
+  // 三者互相牵动（等级一动带着经验走，经验又决定分隔线的位置），每轮按 ①→②→③ 校一遍，跑三轮收敛。
+  // 位置都按「绝对量」算：先把当前 margin 减回去得到自然位置，再和目标比对 —— 上一轮量歪了下一轮能自己收回来，
+  // 不会把误差一层层叠进去。① ② 往下贴时都受「经验底边 → 分隔线」这段空隙限制（留够 DIVIDER_MIN_GAP），
+  // 宁可差几个像素，也不让下面的横线和「行动点 / 里程碑 / 灵能点」被挤成一团。
+  useLayoutEffect(() => {
+    const card = topbarRef.current;
+    if (layout !== "double" || !card) {
+      const stalePanel = card?.querySelector<HTMLElement>(".portrait-col > .resource-panel");
+      if (stalePanel) stalePanel.style.marginTop = "";
+      for (const el of card?.querySelectorAll<HTMLElement>('.portrait-col > [data-anchor]') ?? []) {
+        el.style.marginTop = "";
+        el.style.height = "";
+        const ctrl = el.querySelector<HTMLElement>(".stepper, .render-value");
+        if (ctrl) ctrl.style.transform = "";
+      }
+      return;
+    }
+    let raf = 0;
+    const sync = () => {
+      raf = 0;
+      const row3 = card.querySelector<HTMLElement>(".info-row.row-3");
+      const panel = card.querySelector<HTMLElement>(".portrait-col > .resource-panel");
+      const level = card.querySelector<HTMLElement>('.portrait-col > [data-anchor="level"]');
+      const xp = card.querySelector<HTMLElement>('.portrait-col > [data-anchor="xp"]');
+      if (!row3 || !panel) return;
+      // 右侧要对照的两格：性别（左列第一行）、体型（左列第二行）。按标签找，别死记 DOM 顺序。
+      const cells = [...row3.children] as HTMLElement[];
+      const pick = (name: string, fallback: number) =>
+        cells.find((c) => infoCellLabel(c) === name) ?? cells[fallback] ?? null;
+      const gender = pick("性别", 0);
+      const body = pick("体型", 2);
+      // 体型要另起一行才谈得上「左列第二格对行内第二行」；四列排布里它和性别同一行，不做对齐。
+      const bodyOnOwnRow =
+        !!body && !!gender && body.getBoundingClientRect().top > gender.getBoundingClientRect().top + 2;
+      // 内联 margin 就是「已经让出去的位移」，量到的位置减去它才是自然位置。
+      const mtOf = (el: HTMLElement | null) => (el ? parseFloat(el.style.marginTop) || 0 : 0);
+      for (let i = 0; i < 3; i++) {
+        // 分隔线的落点是「体重 / 视觉」行的底边：所有「别压到分隔线」的判断都对着它算，
+        // 「经验底边到分隔线至少留 DIVIDER_MIN_GAP」.
+        const row3Bottom = row3.getBoundingClientRect().bottom;
+        // ① 等级这一格与「性别」字段同顶同底：标题贴字段框的顶边、步进器贴它的底边。
+        //    顶边靠 margin 把整格推过去；底边靠把「步进器」单独下推 —— 用 transform 而不是把格子撑高，
+        //    撑高会多占这一列的纵向空间，窄屏下会把下面的分隔线和行动资源顶下去（还会和预算判定互相打架）。
+        if (level && gender) {
+          const cell = gender.getBoundingClientRect();
+          const l = mtOf(level);
+          const naturalTop = level.getBoundingClientRect().top - l;
+          let want = cell.top - naturalTop;
+          if (xp) {
+            // 预算按「经验的自然底边 + 位移」现算，不看上一轮写进去的旧值 —— 换宽度后能自己收回来。
+            // 夹在 0 以上：空隙本来就紧张时只做到「不再往下让」，不能反过来把整组往上顶。
+            const xpNaturalBottom = xp.getBoundingClientRect().bottom - l - mtOf(xp);
+            want = Math.min(want, Math.max(0, row3Bottom - DIVIDER_MIN_GAP - xpNaturalBottom));
+          }
+          const next = Math.round(want);
+          if (Math.abs(next - l) > 0.5) level.style.marginTop = next + "px";
+          // 步进器下推量 = 字段框底边 - 步进器「未推过」时的底边；只往下推，别把控件往上提。
+          // 已推开多少记在 dataset 上，测的时候先减回去 —— 否则量到的是推过的位置，会来回抖。
+          const ctrl = level.querySelector<HTMLElement>(".stepper, .render-value");
+          if (ctrl) {
+            const applied = parseFloat(ctrl.dataset.dy ?? "0") || 0;
+            const naturalBottom = ctrl.getBoundingClientRect().bottom - applied;
+            let dy = Math.round(Math.max(0, cell.bottom - naturalBottom));
+            if (xp) dy = Math.min(dy, Math.max(0, Math.round(xp.getBoundingClientRect().top - 4 - naturalBottom)));
+            dy = Math.min(dy, 20);
+            if (dy !== applied) {
+              ctrl.dataset.dy = String(dy);
+              ctrl.style.transform = dy > 0 ? `translateY(${dy}px)` : "";
+            }
+          }
+        }
+        // ② 经验底边 ↔ 体型行底边
+        if (xp) {
+          if (bodyOnOwnRow && body) {
+            const l = mtOf(level);
+            const x = mtOf(xp);
+            const box = xp.getBoundingClientRect();
+            const naturalTop = box.top - l - x;
+            const levelBottom = level ? level.getBoundingClientRect().bottom : -1e6;
+            // 目标底边 = 体型行底边；上不压等级、下不压分隔线
+            const wantBottom = Math.min(
+              Math.max(body.getBoundingClientRect().bottom, levelBottom + STACK_MIN_GAP + box.height),
+              row3Bottom - DIVIDER_MIN_GAP
+            );
+            const next = Math.round(wantBottom - box.height - naturalTop - l);
+            if (Math.abs(next - x) > 0.5) xp.style.marginTop = next + "px";
+          } else if (xp.style.marginTop) {
+            // 切到「体型和性别同一行」的布局后，把上一套宽度下留下的补偿清掉
+            xp.style.marginTop = "";
+          }
+        }
+        // ③ 分隔线钉回「体重 / 视觉」行底边
+        const curP = parseFloat(getComputedStyle(panel).marginTop) || 0;
+        const delta = row3Bottom - panel.getBoundingClientRect().top;
+        const nextP = Math.max(0, Math.round(curP + delta));
+        if (Math.abs(nextP - curP) > 0.5) panel.style.marginTop = nextP + "px";
+      }
+    };
+    sync();
+    // 字体还没就位时会再排一次版（行高与折行都可能变），落定后补校一遍；
+    // 组件已经卸载就什么都不做，别对着一堆脱离文档的节点写 margin。
+    let disposed = false;
+    if (document.fonts && document.fonts.status !== "loaded") {
+      document.fonts.ready.then(() => { if (!disposed && !raf) raf = requestAnimationFrame(sync); });
+    }
+    const ro = new ResizeObserver(() => { if (!raf) raf = requestAnimationFrame(sync); });
+    ro.observe(card);
+    return () => { disposed = true; ro.disconnect(); if (raf) cancelAnimationFrame(raf); };
+  });
+  const equipNavRef = useRef<HTMLElement>(null);
+  // 点击导航后有一段平滑滚动，这期间滚动监听读到的都是中间位置；
+  // 记住「目标滚动位置」，等真正滚到位再把高亮交回滚动联动
+  // （只靠固定时长不够：长距离跳转的动画比 650ms 更长，会停在路过的那一组上）。
+  const equipNavJumpRef = useRef<null | { id: string; top: number }>(null);
+  // 落点锁：滚动到位后先让点击项继续亮着。阅读线在内容顶部往下 96px，
+  // 而下一组往往只隔三四十像素，不锁一下会在落地瞬间被下一组顶掉。
+  // 用户自己再滚 24px 以上（或滚轮/触摸/键盘）就立即交回滚动联动。
+  const equipNavLandedRef = useRef<null | { id: string; top: number }>(null);
+
+  // 装备分类导航的滚动联动：以视口顶部往下 96px 当「阅读线」，点亮最后一个越过阅读线的分组。
+  // 依赖 layout / activeGroupId / mode：切单双栏、切手机端标签页、进出渲染态都会换掉装备板块的 DOM。
+  useEffect(() => {
+    let raf = 0;
+    const sync = () => {
+      raf = 0;
+      // 还在飞向点击目标的途中：保持点击项的高亮，别被路过的高亮抢走
+      const jump = equipNavJumpRef.current;
+      if (jump) {
+        if (Math.abs(window.scrollY - jump.top) > 2) return;
+        equipNavJumpRef.current = null;
+        equipNavLandedRef.current = { id: jump.id, top: jump.top };
+        return;
+      }
+      const landed = equipNavLandedRef.current;
+      if (landed) {
+        if (Math.abs(window.scrollY - landed.top) <= 24) return;
+        equipNavLandedRef.current = null;
+      }
+      // 手机上有一层吸顶标签页，阅读线要跟着往下让
+      const stickyH = document.querySelector(".mob-tabsbar")?.getBoundingClientRect().height ?? 0;
+      const line = stickyH + 96;
+      const crossed: { id: string; top: number }[] = [];
+      for (const t of EQUIP_NAV_TARGETS) {
+        const el = document.getElementById(t.id);
+        if (el) crossed.push({ id: t.id, top: el.getBoundingClientRect().top - line });
+      }
+      let current = "";
+      const above = crossed.filter((t) => t.top <= 0.5);
+      if (above.length > 0) {
+        // 只认「刚越过阅读线」的那一行，而不是所有越过阅读线的分组里最后一个
+        const rowTop = Math.max(...above.map((t) => t.top));
+        const row = above.filter((t) => Math.abs(t.top - rowTop) < 1);
+        // 双栏网格里同一行的两组顶边完全相同（护甲｜臂部、奇物｜其他 是并排的）：
+        // 同一行只亮一个——优先保留当前项（含刚点过的那组），否则取左边那组，
+        // 免得光标落在同一行的两组时高亮在左右之间来回跳。
+        const keep = row.find((t) => t.id === equipSectionRef.current);
+        current = (keep ?? row[0]).id;
+      } else {
+        // 还没滚到第一组：只要它已经出现在视口上半部分（用户确实在看装备面板），
+        // 就先点亮它。手机上切到「物品」标签页时装备板块就在第一屏，这里给的就是那条路径；
+        // 桌面端在页面顶部时装备面板还在视口外，不会误亮。
+        const first = crossed.find((t) => t.id === EQUIP_NAV_TARGETS[0].id);
+        if (first && first.top + line < window.innerHeight * 0.75) current = first.id;
+      }
+      // 滚到页面最底：最后一组通常很长，它的顶边可能永远到不了阅读线，直接点亮它
+      const doc = document.scrollingElement;
+      if (current && doc && window.scrollY + window.innerHeight >= doc.scrollHeight - 8) {
+        current = EQUIP_NAV_TARGETS[EQUIP_NAV_TARGETS.length - 1].id;
+      }
+      // 装备板块在视口下方（或手机上根本不在当前标签页）时清掉高亮，不留下过期状态
+      equipSectionRef.current = current;
+      setEquipSection((prev) => (prev === current ? prev : current));
+    };
+    // 用户自己开始滚动（滚轮 / 触摸 / 键盘）就放弃「飞向目标」与「落点锁」：
+    // 点击后的平滑滚动会被用户的滚动打断，此时按真实位置联动才是对的。
+    const dropJump = () => { equipNavJumpRef.current = null; equipNavLandedRef.current = null; };
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(sync); };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    window.addEventListener("wheel", dropJump, { passive: true });
+    window.addEventListener("touchstart", dropJump, { passive: true });
+    window.addEventListener("keydown", dropJump, { passive: true });
+    sync();
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      window.removeEventListener("wheel", dropJump);
+      window.removeEventListener("touchstart", dropJump);
+      window.removeEventListener("keydown", dropJump);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [layout, activeGroupId, mode]);
+
+  // 视口很矮时导航列自身要滚：把当前项带进可视区，否则高亮落在看不见的地方
+  useEffect(() => {
+    const nav = equipNavRef.current;
+    if (!nav || !equipSection) return;
+    const btn = [...nav.querySelectorAll<HTMLButtonElement>(".equip-nav-btn")].find((b) => b.dataset.section === equipSection);
+    if (!btn) return;
+    const top = btn.offsetTop - (btn.offsetParent === nav ? 0 : nav.offsetTop);
+    const bottom = top + btn.offsetHeight;
+    const reduce = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (top < nav.scrollTop) nav.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+    else if (bottom > nav.scrollTop + nav.clientHeight) nav.scrollTo({ top: bottom - nav.clientHeight, behavior: reduce ? "auto" : "smooth" });
+  }, [equipSection]);
+
+  /** 滚到某个装备分组：让出手机端吸顶标签页的高度，别让分组标题贴在视口最上沿 */
+  function jumpToEquipSection(id: string) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const stickyH = document.querySelector(".mob-tabsbar")?.getBoundingClientRect().height ?? 0;
+    const reduce = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    // 目标滚动位置按页面可滚动上限夹一次：底部几组本来就滚不到视口顶端，
+    // 不夹的话「飞向目标」的判定永远等不到落点，高亮会一直卡在点击项上。
+    const maxTop = Math.max(0, (document.scrollingElement?.scrollHeight ?? 0) - window.innerHeight);
+    const top = Math.max(0, Math.min(maxTop, el.getBoundingClientRect().top + window.scrollY - stickyH - 14));
+    equipSectionRef.current = id;
+    setEquipSection(id);
+    // 落点就在当前位置时不用等：直接挂上落点锁，避免下一次滚动把高亮交给相邻分组
+    if (Math.abs(top - window.scrollY) > 2) {
+      equipNavLandedRef.current = null;
+      equipNavJumpRef.current = { id, top };
+      // 兜底：万一浏览器没有按预期触发 scroll（或动画被中断却没有任何输入事件），1.6s 后放手
+      window.setTimeout(() => {
+        if (equipNavJumpRef.current?.id === id) equipNavJumpRef.current = null;
+      }, 1600);
+    } else {
+      equipNavJumpRef.current = null;
+      equipNavLandedRef.current = { id, top };
+    }
+    window.scrollTo({ top, behavior: reduce ? "auto" : "smooth" });
+  }
+
+  /** 导航内的方向键：↑/↓ 在这一列里移动焦点，Home/End 到首尾（MD3 navigation rail 的键盘模型） */
+  function onEquipNavKeyDown(e: React.KeyboardEvent<HTMLElement>) {
+    if (!["ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) return;
+    const btns = [...e.currentTarget.querySelectorAll<HTMLButtonElement>(".equip-nav-btn")];
+    const i = btns.indexOf(document.activeElement as HTMLButtonElement);
+    if (i < 0) return;
+    e.preventDefault();
+    const last = btns.length - 1;
+    const next = e.key === "Home" ? 0 : e.key === "End" ? last
+      : e.key === "ArrowDown" ? (i === last ? 0 : i + 1) : (i === 0 ? last : i - 1);
+    btns[next]?.focus();
+  }
 
   const [abilityMode, setAbilityMode] = useState<"free" | "buy">("free");
-  const [boostUsed, setBoostUsed] = useState(0);
+  // 升级属性成长弹窗（见 AbilityBoostDialog）：只由等级「＋」触发。
+  // before/after 都是**最终基础值**（含成长、不含种族加值），加值由成长记录统一推导。
+  const [boostDialog, setBoostDialog] = useState<null | {
+    kind: "two" | "all";
+    level: number;
+    before: Record<AbilityKey, number>;
+    after: Record<AbilityKey, number>;
+    initialPicks: AbilityKey[];
+  }>(null);
+  // 升级增值管理（见 AbilityGrowthDialog）：属性面板的胶囊按钮 / 升级弹窗都能打开
+  const [growthOpen, setGrowthOpen] = useState(false);
+  // 种族「+2 任选一项」与分配方式的 Material 菜单
+  const [raceChoiceOpen, setRaceChoiceOpen] = useState(false);
+  const [modeMenuOpen, setModeMenuOpen] = useState(false);
+  // 语言快选菜单：记「哪一格」的下拉开着，只挂一张菜单、按需锚到那一格
+  const [langMenuIndex, setLangMenuIndex] = useState<number | null>(null);
+  // 等级框的直接输入草稿：null 表示没有在编辑，显示当前等级
+  const [levelDraft, setLevelDraft] = useState<string | null>(null);
+  // Esc 放弃本次输入：blur 会同步跑提交逻辑，闭包里的 levelDraft 还是旧值，用 ref 明确拦一下
+  const levelEditCancelled = useRef(false);
   const [buyPresetOpen, setBuyPresetOpen] = useState(false);
   const [classFeatDetail, setClassFeatDetail] = useState(true);
   const [hybridDetailOpen, setHybridDetailOpen] = useState(false);
@@ -4615,6 +5320,7 @@ export default function CharacterSheet({
   const [earnInput, setEarnInput] = useState("");
   const [spendInput, setSpendInput] = useState("");
   const [autoCostOpen, setAutoCostOpen] = useState(false);
+  const [spendOpen, setSpendOpen] = useState(false);
   const [ritualPickerSlot, setRitualPickerSlot] = useState<number | null>(null);
   const [ritualKind, setRitualKind] = useState<"ritual" | "practice">("ritual"); // 仪式面板切换：仪式魔法 / 武术奥义
   const [defDetailOpen, setDefDetailOpen] = useState(false);
@@ -4623,8 +5329,10 @@ export default function CharacterSheet({
   const [speedDetailOpen, setSpeedDetailOpen] = useState(false);
   const [initDetailOpen, setInitDetailOpen] = useState(false);
   const [skillDetailOpen, setSkillDetailOpen] = useState(false);
+  const [skillEditName, setSkillEditName] = useState<null | string>(null);
+  const [perceptionDetailOpen, setPerceptionDetailOpen] = useState(false);
   const [slotMode, setSlotMode] = useState<null | "mark" | "swap">(null);
-  const [swapPicker, setSwapPicker] = useState<null | { kind: "power"; cat: keyof PowerSlots; index: number } | { kind: "equip"; ekind: "fixed" | "other" | "consumable" | "wondrous"; index: number }>(null);
+  const [swapPicker, setSwapPicker] = useState<null | { kind: "power"; cat: keyof PowerSlots; index: number } | { kind: "equip"; ekind: EquipSlotKind; index: number }>(null);
   const [basePicker, setBasePicker] = useState<null | { kind: "weapon" | "armor" | "shield"; index: number }>(null);
   const [skillDetail, setSkillDetail] = useState(true);
   const [raceDetail, setRaceDetail] = useState(false);
@@ -4642,7 +5350,13 @@ export default function CharacterSheet({
     void loadCategory("paragon-path").then(setParagonPaths).catch(console.error);
     void loadCategory("epic-destiny").then(setEpicDestinies).catch(console.error);
     void loadCategory("feat").then(setFeats).catch(console.error);
-    void loadCategory("equipment").then(setItems).catch(console.error);
+    // 装备拾取器 = 魔法物品(equipment) + 冒险装备(gear 中 itemCategory=冒险装备 的子集)。
+    // 基础武器/护甲/法器/盾牌由「基础件+增强」双重机制提供，不在此并入以免重复。
+    void loadCategory("equipment").then((magic) =>
+      loadCategory("gear").then((g) =>
+        setItems([...magic, ...g.filter((e) => e.itemCategory === "冒险装备")]),
+      ).catch(() => setItems(magic))
+    ).catch(console.error);
     void loadCategory("power").then(setPowers).catch(console.error);
     void loadCategory("ritual").then(setRituals).catch(console.error);
     void loadCategory("creature").then(setCreatures).catch(console.error);
@@ -4661,14 +5375,13 @@ export default function CharacterSheet({
   function openFeatPicker(index: number) {
     setSlotPicker({ kind: "feat", index });
   }
-  function openEquipPicker(kind: "fixed" | "other" | "consumable" | "wondrous", index: number) {
+  function openEquipPicker(kind: EquipSlotKind, index: number) {
     setEquipPicker({ kind, index });
   }
   // —— 使用标记（斜线遮罩）与储备交换 ——
   const powerUsedKey = (cat: keyof PowerSlots, index: number) => cat + "-" + index;
-  const equipUsedKey = (kind: "fixed" | "other" | "consumable" | "wondrous", index: number) => (kind === "fixed" ? "e" : kind === "other" ? "o" : kind === "consumable" ? "c" : "w") + "-" + index;
   const isPowerUsed = (cat: keyof PowerSlots, index: number) => !!char.powerUsed?.[powerUsedKey(cat, index)];
-  const isEquipUsed = (kind: "fixed" | "other" | "consumable" | "wondrous", index: number) => !!char.equipmentUsed?.[equipUsedKey(kind, index)];
+  const isEquipUsed = (kind: EquipSlotKind, index: number) => !!char.equipmentUsed?.[equipUsedKey(kind, index)];
   function togglePowerUsed(cat: keyof PowerSlots, index: number) {
     const key = powerUsedKey(cat, index);
     setChar((p) => {
@@ -4677,7 +5390,7 @@ export default function CharacterSheet({
       return { ...p, powerUsed: used };
     });
   }
-  function toggleEquipUsed(kind: "fixed" | "other" | "consumable" | "wondrous", index: number) {
+  function toggleEquipUsed(kind: EquipSlotKind, index: number) {
     const key = equipUsedKey(kind, index);
     setChar((p) => {
       const used = { ...(p.equipmentUsed ?? {}) };
@@ -4693,25 +5406,18 @@ export default function CharacterSheet({
       if (!old) return p;
       let slotOld: string | undefined;
       let powerSlots = p.powerSlots;
-      let equipmentSlots = p.equipmentSlots;
-      let otherSlots = p.otherSlots;
-      let consumableSlots = p.consumableSlots;
-      let wondrousSlots = p.wondrousSlots;
+      let equipPatch: Partial<Character> = {};
       if (pick.kind === "power") {
         slotOld = p.powerSlots[pick.cat][pick.index];
         powerSlots = setPowerSlot(powerSlots, pick.cat, pick.index, old);
       } else {
-        const arr = pick.ekind === "fixed" ? p.equipmentSlots : pick.ekind === "other" ? p.otherSlots : pick.ekind === "consumable" ? p.consumableSlots : p.wondrousSlots;
+        const arr = equipSlotsOf(p, pick.ekind);
         slotOld = arr[pick.index];
-        const nextArr = setEquipmentSlot(arr, pick.index, old);
-        if (pick.ekind === "fixed") equipmentSlots = nextArr;
-        else if (pick.ekind === "other") otherSlots = nextArr;
-        else if (pick.ekind === "consumable") consumableSlots = nextArr;
-        else wondrousSlots = nextArr;
+        equipPatch = equipKindPatch(pick.ekind, setEquipmentSlot(arr, pick.index, old));
       }
       const nextReserve = reserve.map((s, i) => (i === reserveIndex ? (slotOld ?? "") : s));
       const ppRec = pick.kind === "power" && pick.cat === "atWill" ? hybridPowerPoints({ classId: p.classId, classId2: p.classId2, powerSlots }, resolveClassId, resolvePowerId) : undefined;
-      return { ...p, spellbook: pick.kind === "power" ? nextReserve : p.spellbook, backpack: pick.kind === "equip" ? nextReserve : p.backpack, powerSlots, equipmentSlots, otherSlots, consumableSlots, wondrousSlots, ...(ppRec !== undefined ? { powerPoints: ppRec } : {}) };
+      return { ...p, ...equipPatch, spellbook: pick.kind === "power" ? nextReserve : p.spellbook, backpack: pick.kind === "equip" ? nextReserve : p.backpack, powerSlots, ...(ppRec !== undefined ? { powerPoints: ppRec } : {}) };
     });
     setSwapPicker(null);
   }
@@ -4720,27 +5426,20 @@ export default function CharacterSheet({
     setChar((p) => {
       let slotOld: string | undefined;
       let powerSlots = p.powerSlots;
-      let equipmentSlots = p.equipmentSlots;
-      let otherSlots = p.otherSlots;
-      let consumableSlots = p.consumableSlots;
-      let wondrousSlots = p.wondrousSlots;
+      let equipPatch: Partial<Character> = {};
       if (pick.kind === "power") {
         slotOld = p.powerSlots[pick.cat][pick.index];
         powerSlots = clearPowerSlot(powerSlots, pick.cat, pick.index);
       } else {
-        const arr = pick.ekind === "fixed" ? p.equipmentSlots : pick.ekind === "other" ? p.otherSlots : pick.ekind === "consumable" ? p.consumableSlots : p.wondrousSlots;
+        const arr = equipSlotsOf(p, pick.ekind);
         slotOld = arr[pick.index];
-        const nextArr = clearEquipmentSlot(arr, pick.index);
-        if (pick.ekind === "fixed") equipmentSlots = nextArr;
-        else if (pick.ekind === "other") otherSlots = nextArr;
-        else if (pick.ekind === "consumable") consumableSlots = nextArr;
-        else wondrousSlots = nextArr;
+        equipPatch = equipKindPatch(pick.ekind, clearEquipmentSlot(arr, pick.index));
       }
       if (!slotOld) return p;
       const reserve = pick.kind === "power" ? p.spellbook : p.backpack;
       const emptyIdx = reserve.findIndex((s) => !s);
       const nextReserve = emptyIdx >= 0 ? reserve.map((s, i) => (i === emptyIdx ? slotOld : s)) : [...reserve, slotOld];
-      return { ...p, spellbook: pick.kind === "power" ? nextReserve : p.spellbook, backpack: pick.kind === "equip" ? nextReserve : p.backpack, powerSlots, equipmentSlots, otherSlots, consumableSlots, wondrousSlots };
+      return { ...p, ...equipPatch, spellbook: pick.kind === "power" ? nextReserve : p.spellbook, backpack: pick.kind === "equip" ? nextReserve : p.backpack, powerSlots };
     });
     setSwapPicker(null);
   }
@@ -4756,8 +5455,8 @@ export default function CharacterSheet({
     if (char.powerUsed?.[powerUsedKey(cat, index)]) return;
     openPowerPicker(cat, index);
   }
-  function onEquipSlotClick(kind: "fixed" | "other" | "consumable" | "wondrous", index: number) {
-    const arr = kind === "fixed" ? char.equipmentSlots : kind === "other" ? char.otherSlots : kind === "consumable" ? char.consumableSlots : char.wondrousSlots;
+  function onEquipSlotClick(kind: EquipSlotKind, index: number) {
+    const arr = equipSlotsOf(char, kind);
     const id = arr[index];
     if (slotMode === "mark") { if (id) toggleEquipUsed(kind, index); return; }
     if (slotMode === "swap") {
@@ -4785,6 +5484,13 @@ export default function CharacterSheet({
     return undefined;
   }, [char.hybrid, char.classId2, classEntry, classes]);
   const classEntry2 = useMemo(() => (char.hybrid ? classes.find((c) => c.id === char.classId2) : undefined), [classes, char.hybrid, char.classId2]);
+  // 防御/生命详情里的职业标签：混职时去掉两个职业名各自的「混职」前缀（详情弹窗列窄，太长会被挤出去）
+  const classDetailLabel = useMemo(() => {
+    if (!classEntry) return undefined;
+    if (!char.hybrid) return cleanDisplayName(classEntry.name);
+    const short = (n: string) => cleanDisplayName(n).replace(/^混职/, "");
+    return "混职：" + short(classEntry.name) + (classEntry2 ? " / " + short(classEntry2.name) : "");
+  }, [char.hybrid, classEntry, classEntry2]);
   // 天赋元素法师「16级：元素典范」：其增益按「灵魔仆从」所选魔宠（土/风/炎/水/其他）而定，
   // 只保留与所选魔宠匹配的那一项，并随魔宠选择实时切换（无魔宠则保留提示）。
   const shaChosen = useMemo(() => {
@@ -4808,42 +5514,76 @@ export default function CharacterSheet({
       return { ...s, body: (opt.intro ?? "") + "\n<p>" + pick.label + "：" + pick.desc + "</p>" };
     });
   }, [paragonPathEntry, pathParse, shaChosen]);
-  // 典范/天命选择限制：当前角色种族/职业名集合 + 全量名称（含纯中文名，匹配前置里的中文名）
-  const restrictNames = useMemo(() => {
-    const addName = (s: Set<string>, n: string) => {
-      if (!n) return;
-      s.add(n);
-      s.add(cleanDisplayName(n));
-      s.add(zhName(n));
-      s.add(baseClassName(n));
-    };
-    const my = new Set<string>();
-    if (raceEntry) addName(my, raceEntry.name);
-    if (classEntry) addName(my, classEntry.name);
-    if (classEntry2) addName(my, classEntry2.name);
-    return {
-      myNames: [...my],
-      raceNames: races.flatMap((r) => [cleanDisplayName(r.name), zhName(r.name)]),
-      classNames: classes.flatMap((c) => [cleanDisplayName(c.name), zhName(c.name)]),
-    };
-  }, [raceEntry, classEntry, classEntry2, races, classes]);
+  // 典范/天命前提判定上下文：种族/职业/混职/兼职专长 + 职位 + 威能来源（UI 与 AI 共用 sheet/prereq）
+  const prereqCtx = useMemo(
+    () =>
+      buildPrereqCtx({
+        classFeatureChoices: char.classFeatureChoices,
+        level: char.level,
+        raceId: char.raceId,
+        subraceId: char.subraceId,
+        classIds: char.hybrid ? [char.classId, char.classId2] : [char.classId],
+        featIds: char.featSlots ?? [],
+        races,
+        classes,
+        feats,
+      }),
+    [char.level, char.raceId, char.subraceId, char.classId, char.classId2, char.hybrid, char.featSlots, char.classFeatureChoices, races, classes, feats],
+  );
+  // 已选典范的前提是否仍然满足（换职业/删兼职专长/换种族后可能失效，只提示不自动删）
+  const paragonPrereqVerdict = useMemo(
+    () => (paragonPathEntry ? checkPrereq(paragonPathEntry.prerequisite ?? "", prereqCtx) : "ok"),
+    [paragonPathEntry, prereqCtx],
+  );
+  // 典范兼职专长（典范层的「<兼职X>」）与典范之道互斥：同时存在时只提示
+  const paragonMulticlassFeats = useMemo(() => {
+    const byId = new Map(feats.map((f) => [f.id, f]));
+    return (char.featSlots ?? [])
+      .map((id) => (id ? byId.get(id) : undefined))
+      .filter((f): f is Entry => !!f && (f.tier === "paragon" || f.tierZh === "典范") && /<兼职/.test(f.name ?? ""));
+  }, [char.featSlots, feats]);
+  // 已选典范提供的威能（选择池型典范在槽位选择器里按「典范之道」来源手选）
+  const paragonPowerIdSet = useMemo(() => paragonPowerIds(paragonPathEntry, relations), [paragonPathEntry, relations]);
+  // 已选传奇天命提供的威能（26 级传奇辅助槽）
+  const epicPowerIdSet = useMemo(
+    () => new Set(epicDestinyEntry ? relations.powerByGrantedBy[epicDestinyEntry.name] ?? [] : []),
+    [epicDestinyEntry, relations],
+  );
+  // 当前打开的威能槽位：典范/传奇槽位锁定为升级表规定的等级（11/12/20/26）
+  const slotLevelInfo = useMemo(() => {
+    if (!slotPicker || slotPicker.kind !== "power" || slotPicker.cat === "special") {
+      return { fixed: undefined as number | undefined, isParagon: false, isLegendary: false };
+    }
+    const sl = powerSlotLevels(slotPicker.cat as "atWill", char.level)[slotPicker.index];
+    if (sl === "paragon") {
+      return { fixed: PARAGON_SLOT_LEVELS[slotPicker.cat as "encounter" | "daily" | "utility"], isParagon: true, isLegendary: false };
+    }
+    if (sl === "legendary") return { fixed: LEGENDARY_SLOT_LEVEL, isParagon: false, isLegendary: true };
+    return { fixed: undefined, isParagon: false, isLegendary: false };
+  }, [slotPicker, char.level]);
   // 混职：两个混职职业条目的数值相加（血量/回复力向下取整，防御加值累加）
-  const cls = useMemo(() => {
-    if (!classEntry) return undefined;
-    const a = parseClassStats(classEntry.sourceText);
-    if (!classEntry2) return a;
-    const b = parseClassStats(classEntry2.sourceText);
-    return {
-      baseHp: Math.floor(a.baseHp + b.baseHp),
-      hpPerLevel: Math.floor(a.hpPerLevel + b.hpPerLevel),
-      surges: Math.floor(a.surges + b.surges),
-      fort: a.fort + b.fort,
-      ref: a.ref + b.ref,
-      will: a.will + b.will,
-    };
-  }, [classEntry, classEntry2]);
-  const raceInfo = useMemo(() => parseRaceAbilities(raceEntry), [raceEntry]);
-  const bonus = useMemo(() => racialBonus(raceEntry, char.raceAbility2Choice), [raceEntry, char.raceAbility2Choice]);
+  // 混职吸血鬼的「每日回复力：你都只有2次恢复力」是固定值；「+1强韧或意志」之类由玩家在抵御面板选择
+  const cls = useMemo(
+    () => resolveClassStats(char, classEntry, classEntry2),
+    [char, classEntry, classEntry2]
+  );
+  // 混职职业里需要玩家选择防御的条目（如混职吸血鬼「+1强韧或意志」）：抵御面板据此渲染选择器
+  const hybridDefensePicks = useMemo(() => {
+    const out: { classId: string; className: string; value: number; options: ClassDefenseKey[]; chosen: ClassDefenseKey }[] = [];
+    if (!classEntry2) return out;
+    for (const e of [classEntry, classEntry2]) {
+      if (!e) continue;
+      const spec = parseClassDefenseSpec(e.sourceText);
+      if (!spec.choose) continue;
+      const saved = char.hybridDefenseChoices?.[e.id];
+      const chosen = saved && spec.choose.options.includes(saved) ? saved : spec.choose.options[0];
+      out.push({ classId: e.id, className: cleanDisplayName(e.name), value: spec.choose.value, options: spec.choose.options, chosen });
+    }
+    return out;
+  }, [classEntry, classEntry2, char.hybridDefenseChoices]);
+  const adjustments = useMemo(() => raceAdjustments(raceEntry, races, char),
+    [raceEntry, races, char.subraceId, char.subraceBenefits, char.raceAbility2Choice]);
+  const { abilities: raceInfo, bonus, choice: raceChosen } = adjustments;
   const effectiveAbilities = useMemo(() => applyAbilityBonus(char.abilities, bonus), [char.abilities, bonus]);
   const raceDefs = useMemo(() => parseRaceDefenses(raceEntry?.sourceText ?? ""), [raceEntry]);
   const featMap = useMemo(() => new Map(feats.map((f) => [f.id, f])), [feats]);
@@ -4881,9 +5621,15 @@ export default function CharacterSheet({
   // 重甲速度减值按所穿护甲自动计入（链/鳞/板及重甲变体为 -1），无需手动填写
   const equippedArmorBase = char.baseItems?.[5] ? findBaseItem(char.baseItems[5]) : undefined;
   const equippedArmorSpeedPen = equippedArmorBase?.kind === "armor" && equippedArmorBase.armor ? equippedArmorBase.armor.speed : 0;
-  const speedTotal = char.speedMods.power + char.speedMods.feat + char.speedMods.item + char.speedMods.other + primalPredatorSpeed + equippedArmorSpeedPen;
-  const speedNum = parseInt(raceEntry?.speed ?? "", 10);
-  const speedDisplay = Number.isNaN(speedNum) ? (raceEntry?.speed ?? "—") : speedNum + speedTotal + " 格";
+  // 「其他」= 详情弹窗右栏自定义列合计（面板只读显示，点击展开详情编辑）
+  const initOther = customSum(char.customBonuses?.init);
+  const speedOther = customSum(char.customBonuses?.speed);
+  const perceptionPP = customSum(char.customBonuses?.perception?.passivePerception);
+  const perceptionPI = customSum(char.customBonuses?.perception?.passiveInsight);
+  // 移动力推导与速览页共用同一份实现（defense.ts 的 speedInfo）
+  const speed = speedInfo(char, raceEntry, primalPredatorSpeed);
+  const speedTotal = speed.value - (parseInt(raceEntry?.speed ?? "", 10) || 0);
+  const speedDisplay = speed.text;
 
   const powerMap = useMemo(() => new Map(powers.map((p) => [p.id, p])), [powers]);
   const themeMap = useMemo(() => new Map(themes.map((t) => [t.id, t])), [themes]);
@@ -5144,14 +5890,16 @@ export default function CharacterSheet({
       })()
     : [];
   const swapCurId = swapPicker
-    ? (swapPicker.kind === "power" ? char.powerSlots[swapPicker.cat][swapPicker.index] ?? "" : ((swapPicker.ekind === "fixed" ? char.equipmentSlots : swapPicker.ekind === "other" ? char.otherSlots : swapPicker.ekind === "consumable" ? char.consumableSlots : char.wondrousSlots)[swapPicker.index] ?? ""))
+    ? (swapPicker.kind === "power" ? char.powerSlots[swapPicker.cat][swapPicker.index] ?? "" : (equipSlotsOf(char, swapPicker.ekind)[swapPicker.index] ?? ""))
     : "";
   const swapCurName = swapCurId ? ((swapPicker?.kind === "power" ? powerMap.get(swapCurId)?.name : itemMap.get(swapCurId)?.name) ?? swapCurId) : "";
-  // 自动花销：基础物品 + 魔法装备（增强档位对应等级价格）+ 冒险装备手动价格
+  // 自动花销：基础物品 + 魔法装备（固定槽位按增强档位、奇物/其他/消耗品/伙伴装备按所选档位，默认第 1 档）+ 冒险装备手动价格
   const autoCosts = useMemo(() => {
     const list: { label: string; cost: number }[] = [];
+    // 被标记为「免费获得」的装备槽：基础物品价与附魔价都不计入（DM 赠送的装备不该吃掉余额）
     for (const idxStr of Object.keys(char.baseItems)) {
       const idx = parseInt(idxStr, 10);
+      if (isItemFree(char, slotItemId(char, idx))) continue;
       // 已附魔（该槽位装备了有等级表的魔法物品）：基础武器/护甲价格不再计入（附魔价含基础物）
       const mag = char.equipmentSlots[idx];
       if (mag) {
@@ -5165,7 +5913,7 @@ export default function CharacterSheet({
       if (name) list.push({ label: "基础·" + name, cost: price });
     }
     char.equipmentSlots.forEach((id, idx) => {
-      if (!id) return;
+      if (!id || isItemFree(char, id)) return;
       const e = itemMap.get(id);
       if (!e) return;
       const levels = itemLevels(e.itemLevel);
@@ -5174,13 +5922,47 @@ export default function CharacterSheet({
       const lv = levels[tier - 1];
       list.push({ label: e.name + " +" + enhancementBonusForLevel(lv), cost: priceForLevel(lv) });
     });
-    for (const a of char.adventureItems) {
-      if (a.name && a.cost > 0) list.push({ label: a.name, cost: a.cost });
+    // 奇物 / 其他 / 消耗品 / 魔宠坐骑装备：这些补充槽位此前未纳入「自动花销」，导致奇物等物资漏算。
+    // 与固定槽位一样支持档位：多等级物品按 extraSlotEnhance 里选中的档位计价，未选时默认第 1 档；
+    // 免费获得的同样跳过。多等级物品在明细里补上「L等级」，方便核对选的是哪一档。
+    const extraGroups: { kind: "wondrous" | "other" | "consumable" | "companion"; slots: (string | undefined)[] }[] = [
+      { kind: "wondrous", slots: char.wondrousSlots },
+      { kind: "other", slots: char.otherSlots },
+      { kind: "consumable", slots: char.consumableSlots },
+      { kind: "companion", slots: char.companionSlots },
+    ];
+    for (const { kind, slots } of extraGroups) {
+      slots.forEach((id, idx) => {
+        if (!id || isItemFree(char, id)) return;
+        const e = itemMap.get(id);
+        if (!e) return;
+        const baseLabel = (e.itemCategory ? e.itemCategory + "·" : "") + e.name;
+        // 消耗品按「份数」计价：同一槽位可放 N 份，花销 = 单价 × N；明细标注 ×N
+        const qty = kind === "consumable" ? Math.max(1, char.consumableQty?.[idx] ?? 1) : 1;
+        const qtyLabel = qty > 1 ? " ×" + qty : "";
+        const levels = itemLevels(e.itemLevel);
+        if (levels.length) {
+          const tier = Math.min(char.extraSlotEnhance?.[kind + ":" + idx] ?? 1, levels.length);
+          const lv = levels[tier - 1];
+          list.push({ label: baseLabel + (levels.length > 1 ? " L" + lv : "") + qtyLabel, cost: priceForLevel(lv) * qty });
+          return;
+        }
+        // 冒险装备（gear）没有物品等级，只有铜币单价——「其他」等槽位也能放这类物品，按 costCp 换算 gp
+        if (typeof e.costCp === "number" && e.costCp > 0) list.push({ label: baseLabel + qtyLabel, cost: (e.costCp / 100) * qty });
+      });
     }
-    // 已学会的仪式按市场价格计入自动花销（含职业赠送的置顶仪式）
+    for (const a of char.adventureItems) {
+      // 冒险装备按铜币精度计入（蜡烛 1cp 这类不足 1gp 的条目不再被抹成 0）；标记免费获得的不计入
+      if (a.free) continue;
+      const gp = typeof a.costCp === "number" ? a.costCp / 100 : a.cost;
+      if (a.name && gp > 0) list.push({ label: a.name, cost: gp });
+    }
+    // 已学会的仪式按市场价格计入自动花销（含职业赠送的置顶仪式）；
+    // 被标记为「免费获得」的条目不计入——区分自行购买与背景/职业白得的仪式
+    const freeRituals = new Set(char.ritualFreeIds ?? []);
     const autoRitualIds = new Set<string>([...(char.ritualSlots ?? []).filter((x): x is string => !!x), ...(char.classGrantedRitualIds ?? [])]);
     for (const id of autoRitualIds) {
-      if (!id) continue;
+      if (!id || freeRituals.has(id)) continue;
       const r = ritualMap.get(id);
       if (!r) continue;
       const cost = ritualMarketPrice(r);
@@ -5189,7 +5971,14 @@ export default function CharacterSheet({
     return list;
   }, [char, itemMap, ritualMap]);
   const autoTotal = autoCosts.reduce((s, x) => s + x.cost, 0);
-  const moneyBalance = char.money.earned - char.money.spent - autoTotal;
+  // 标准购物：勾选后按「起始等级」查表，作为收入的一部分参与余额计算
+  //（不改写 money.earned，取消勾选即刻归零，可逆）
+  const standardIncome = char.standardShopping ? standardWealthGp(char.standardShopping.level) : 0;
+  // 手动花销合计 = 旧版历史基数（money.spent，老存档的累计数）+ 可编辑明细条目之和
+  const manualSpentTotal = char.money.spent + (char.money.spentEntries ?? []).reduce((s, e) => s + (e.amount || 0), 0);
+  const moneyBalance = char.money.earned + standardIncome - manualSpentTotal - autoTotal;
+  // 起始等级：勾选那一刻锁定的等级（undefined = 未勾选）
+  const shopLevel = char.standardShopping?.level;
   const trainedCount = useMemo(() => {
     if (!classEntry) return 0;
     const a = parseTrainedSkillCount(classEntry.sourceText);
@@ -5230,7 +6019,14 @@ export default function CharacterSheet({
     [classEntry, classEntry2]
   );
   const levelInfo = useMemo(() => (char.level >= 1 ? LEVELS[char.level - 1] : undefined), [char.level]);
-  const isBoostLevel = levelInfo?.abilityBoost === "两个 +1";
+  // 升级属性成长：已分配 / 应得 / 待分配（属性面板胶囊按钮与摘要用）
+  const growthState = useMemo(() => growthSummary(char.abilityGrowth, char.level), [char.abilityGrowth, char.level]);
+  const purchaseScores = useMemo(() => purchaseAbilities(char), [char.abilityBase, char.abilities]);
+  // 种族固定加值 / 可选项（+2 任选一项）
+  const raceFixedPicks = raceInfo
+    ? [...(raceInfo.one ? [raceInfo.one] : []), ...(raceInfo.two.length === 1 ? raceInfo.two : [])]
+    : [];
+  const racePickOptions = raceInfo && raceInfo.two.length > 1 ? raceInfo.two : [];
   // 技能详情弹窗的构成数据（与技能面板 total 计算口径一致）
   const skillDetailBlocks = useMemo(
     () => SKILL_TABLE.map((s) => {
@@ -5240,18 +6036,33 @@ export default function CharacterSheet({
       const skillVersatility = hasSkillVersatility && !trained ? 1 : 0;
       const armorPen = hasArmor ? Math.abs(armorPenaltyFor(equippedArmorName)) : 0;
       const abilityVal = stats.mods[s.ability];
+      const otherSum = customSum(char.customBonuses.skill[s.name]);
       const rows: { label: string; value: string }[] = [{ label: "属性调整（" + ABILITY_LABELS[s.ability].zh + "）", value: fmtMod(abilityVal) }];
       if (stats.halfLevel !== 0) rows.push({ label: "½等级", value: "+" + stats.halfLevel });
       if (trained) rows.push({ label: "受训", value: "+5" });
       else if (skillVersatility) rows.push({ label: "技能多才", value: "+1" });
       if (sm.race !== 0) rows.push({ label: "种族", value: fmtMod(sm.race) });
       if (armorPen !== 0) rows.push({ label: "护甲减值", value: fmtMod(-armorPen) });
-      if (sm.other !== 0) rows.push({ label: "其他", value: fmtMod(sm.other) });
-      const total = abilityVal + stats.halfLevel + (trained ? 5 : 0) + skillVersatility + sm.race + sm.other - armorPen;
+      if (otherSum !== 0) rows.push({ label: "其他", value: fmtMod(otherSum) });
+      const total = abilityVal + stats.halfLevel + (trained ? 5 : 0) + skillVersatility + sm.race + otherSum - armorPen;
       return { label: s.name, trained, value: total, rows };
     }),
-    [trainedSet, hasSkillVersatility, equippedArmorName, stats, char.skillMods]
+    [trainedSet, hasSkillVersatility, equippedArmorName, stats, char.skillMods, char.customBonuses.skill]
   );
+  // 被动侦查 / 被动洞察（万律·被动检定 = 技能取 10）：10 + 对应技能加值。
+  const perceptionPassive = useMemo(() => {
+    const find = (name: string) => skillDetailBlocks.find((s) => s.label === name);
+    const pp = find("侦查");
+    const pi = find("洞察");
+    const fallback = () => stats.mods.wis + stats.halfLevel;
+    return {
+      passivePerception: 10 + (pp?.value ?? fallback()),
+      passiveInsight: 10 + (pi?.value ?? fallback()),
+      perceptionSkill: pp?.value ?? fallback(), // 侦查技能加值
+      insightSkill: pi?.value ?? fallback(),    // 洞察技能加值
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [skillDetailBlocks, stats.mods.wis, stats.halfLevel]);
   const raceTrait = useMemo(() => (raceEntry ? raceTraitHtml(raceEntry.sourceText) : undefined), [raceEntry]);
   const raceBody = useMemo(() => (raceEntry ? raceBodyHtml(raceEntry.sourceText) : undefined), [raceEntry]);
   const raceLoreSections = useMemo(() => (raceBody ? splitRaceLore(raceBody) : []), [raceBody]);
@@ -5303,17 +6114,25 @@ export default function CharacterSheet({
     const body = raceTraitHtml(raceEntry.sourceText);
     return body ? parseRaceTraitLines(body) : [];
   }, [raceEntry]);
-  // 简洁模式：仅保留「技能奖励」之后的实用特性（身高/体重/属性调整/语言/技能奖励等已自动填写的条目不再展示）
-  const compactRaceTraits = useMemo(() => {
-    const i = raceTraits.findIndex((t) => /技能/.test(t.name));
-    return i >= 0 ? raceTraits.slice(i + 1) : raceTraits;
-  }, [raceTraits]);
-  // 基础种族内部的可替代特性：被替代特性名（如「龙息」）→ 替代特性行（如「龙惧」）
+  // 简洁模式：仅保留实用特性——按 classTrait 的**显式头部槽行集合**剔除
+  // （身高/体重/属性调整/体型/速度/视觉/语言/技能奖励都是自动回填项，不展示；
+  //   不可依赖「技能奖励」行的位置切分：私设种族不填技能奖励时该行不存在，会导致切分失效）
+  const compactRaceTraits = useMemo(
+    () => raceTraits.filter((t) => !RACE_HEADER_NAMES.has(t.name.trim())),
+    [raceTraits],
+  );
+  // 基础种族内部的可替代特性：被替代特性名（如「龙息」）→ 替代特性行数组（如「龙惧」，可有多条）
   const raceAltForBase = useMemo(() => {
-    const map = new Map<string, (typeof raceTraits)[number]>();
-    for (const t of raceTraits) if (t.replaces && t.replaces !== t.name) map.set(t.replaces, t);
+    const map = new Map<string, (typeof raceTraits)>();
+    for (const t of raceTraits) if (t.replaces && t.replaces !== t.name) {
+      const arr = map.get(t.replaces) ?? [];
+      arr.push(t);
+      map.set(t.replaces, arr);
+    }
     return map;
   }, [raceTraits]);
+  // 元素裔「元素显能」：classTrait 中是否含 13 个元素之魂选项（有则合并为单选互斥组）
+  const hasGenasiSouls = useMemo(() => raceTraits.some((t) => GENASI_SOULS.includes(t.name)), [raceTraits]);
   const slotCounts = levelInfo ? levelInfo.powers : { atWill: 0, encounter: 0, daily: 0, utility: 0 };
   const featSlotCount = levelInfo ? levelInfo.feats : 0;
   const effFeatCount = char.featSlotOverride ?? featSlotCount;
@@ -5463,8 +6282,9 @@ export default function CharacterSheet({
       const newIds = new Set<string>();
       if (raceEntry) {
         const ct = (raceEntry.sourceText.match(/@@\.classTrait\s+"""([\s\S]*?)"""/) || [])[1] ?? "";
-        // 综合基础内部替代(龙惧↔龙息)与亚种增益(腐蚀传统↔龙息等)后，计算应授予的威能集合
-        newRace = raceGrantedPowerEntries(ct, { swaps: p.raceSwaps, subBenefits: p.subraceBenefits, subByBase: subraceBenefitByBase }, (t) => wikiLookup(t));
+        // 综合基础内部替代(龙惧↔龙息)、亚种增益(腐蚀传统↔龙息等)、元素裔元素显能与单选威能组（自然形态/罗丝之民等）后，计算应授予的威能集合
+        // resolveThemeRef 已支持「纯中文名」前缀兜底查库，正好用于半精灵「成功诀窍」这类以「名称」而非 [[链路]] 引用的威能
+        newRace = raceGrantedPowerEntries(ct, { swaps: p.raceSwaps, subBenefits: p.subraceBenefits, subByBase: subraceBenefitByBase, soul: p.raceElementalSoul, choices: p.raceChoices }, (t) => wikiLookup(t), resolveThemeRef);
         for (const pw of newRace) newIds.add(pw.id);
       }
       // 旧的自动授予集合（切换特性时重算），与手动选择的辅助威能区分开
@@ -5491,18 +6311,20 @@ export default function CharacterSheet({
         slots[cat] = arr;
         used.add(pw.id);
       }
-      const { skills, languages } = raceEntry ? parseRaceAutofill(raceEntry.sourceText) : { skills: {}, languages: [""] };
+      const skills = adjustments.skills ?? parseRaceAutofill(raceEntry?.sourceText ?? "").skills;
       const sm = { ...p.skillMods };
       for (const s of SKILL_TABLE) {
         const cur = sm[s.name] ?? { race: 0, other: 0, armor: 0 };
-        cur.race = skills[s.name] ?? 0;
-        sm[s.name] = cur;
+        sm[s.name] = { ...cur, race: skills[s.name] ?? 0 };
       }
       const keepManual = raceChanged ? [] : oldManual;
-      return { ...p, powerSlots: slots, skillMods: sm, languages, raceAutoGrantedPowerIds: [...newIds], raceGrantedPowerIds: Array.from(new Set([...keepManual, ...newIds])) };
+      // 注意：语言不在这里重填。这段逻辑会在数据回填（raceEntry 从无到有）、亚种增益变化等
+      // 非用户操作时重跑，顺手写语言会把玩家自己编辑的内容覆盖掉（表现就是「切档后语言没了」）。
+      // 语言槽只在玩家「真的换了种族」时由 onSelect 里按种族默认值重填。
+      return { ...p, powerSlots: slots, skillMods: sm, raceAutoGrantedPowerIds: [...newIds], raceGrantedPowerIds: Array.from(new Set([...keepManual, ...newIds])) };
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [raceEntry, powerMap, char.raceSwaps, char.subraceBenefits, subraceBenefitByBase]);
+  }, [raceEntry, powerMap, resolveThemeRef, char.raceSwaps, char.subraceBenefits, subraceBenefitByBase, char.raceElementalSoul, char.raceChoices]);
 
   // 记录「职业赠送专长」id（不占用常规专长槽位）：展示与更换职业时据此清除
   const trackClassFeats = (feats: Entry[]) => {
@@ -5539,17 +6361,17 @@ export default function CharacterSheet({
 
   // —— 专长赠送威能 / 威能替换 ——
   // 选择专长时把赠送威能加入面板，并记录「专长槽位 → 赠送威能 id」，清空/更换专长时据此移除。
-  // 前提与职业特性相关的专长（如「引导神力」类专长）赠送的威能送入「种族/职业威能」；其余按威能后缀/用法归类。
+  // 前提与职业特性相关的专长（如「引导神力」类专长）、以及「你可以使用[[X]]作为每日威能」授予的额外威能，
+  // 都送入「种族/职业威能」；其余按威能后缀/用法归类（判定统一在 featEffects.featGrantedPowerSlot）。
   const addFeatGrantedPowers = (idx: number, feat: Entry, powers: Entry[]) => {
     if (!powers || powers.length === 0) return;
-    const toSpecial = featPrereqClassFeature(feat);
     setChar((p) => {
       const slots = { ...p.powerSlots };
       const used = new Set<string>();
       for (const c of SLOT_CATS) for (const id of slots[c.key]) if (id) used.add(id);
       for (const pw of powers) {
         if (!pw || used.has(pw.id)) continue;
-        const cat = toSpecial ? "special" : grantedPowerSlot(pw.usage, pw.powerKind, pw.name);
+        const cat = featGrantedPowerSlot(feat, pw);
         if (!cat) continue;
         const arr = [...slots[cat]];
         const i = arr.findIndex((x) => !x);
@@ -5639,28 +6461,116 @@ export default function CharacterSheet({
 
   function addSpend() {
     const n = parseInt(spendInput, 10);
-    if (!Number.isNaN(n) && n > 0) setChar((p) => ({ ...p, money: { ...p.money, spent: p.money.spent + n } }));
+    if (!Number.isNaN(n) && n > 0) {
+      // 新增加的花销落成一条明细（可在「手动花销明细」面板里改备注/金额或删除），不再只累加一个无法追溯的数字
+      setChar((p) => ({ ...p, money: { ...p.money, spentEntries: [...(p.money.spentEntries ?? []), { id: uid(), label: "", amount: n }] } }));
+    }
     setSpendInput("");
   }
 
+  function editSpendEntry(id: string, patch: Partial<MoneyEntry>) {
+    setChar((p) => ({ ...p, money: { ...p.money, spentEntries: (p.money.spentEntries ?? []).map((e) => (e.id === id ? { ...e, ...patch } : e)) } }));
+  }
+
+  function removeSpendEntry(id: string) {
+    setChar((p) => ({ ...p, money: { ...p.money, spentEntries: (p.money.spentEntries ?? []).filter((e) => e.id !== id) } }));
+  }
+
+  /**
+   * 写等级（连同 XP、典范/传奇与灵能点）。
+   * 属性不再直接 +1：等级变化统一走 applyCharacterLevel（成长模型会重算基础值 + 成长）。
+   * 升级跨过 4/8/14/18/24/28 级时，applyCharacterLevel 会给未分配的新等级补默认两项。
+   */
   function setLevel(v: number) {
-    const lv = Math.max(0, Math.min(30, v));
-    if (lv >= 1 && LEVELS[lv - 1].abilityBoost === "两个 +1") setBoostUsed(0);
-    setChar((p) => ({
-      ...p,
-      level: lv,
-      xp: lv === 0 ? "0" : String(xpForLevel(lv)),
-      paragonPathId: lv < 11 ? undefined : p.paragonPathId,
-      epicDestinyId: lv < 21 ? undefined : p.epicDestinyId,
-      powerPoints: hybridPowerPoints(p, resolveClassId, resolvePowerId) ?? psionicPowerPoints(p.classId, lv) ?? p.powerPoints,
-    }));
+    const lv = clampLevel(v);
+    if (lv === char.level) return;
+    setChar((p) => {
+      const leveled = applyCharacterLevel(p, lv);
+      const next: Character = {
+        ...leveled,
+        xp: String(xpForLevel(lv)),
+        paragonPathId: lv < 11 ? undefined : p.paragonPathId,
+        epicDestinyId: lv < 21 ? undefined : p.epicDestinyId,
+        powerPoints: hybridPowerPoints(p, resolveClassId, resolvePowerId) ?? psionicPowerPoints(p.classId, lv) ?? p.powerPoints,
+      };
+      // 降级到典范层以下：清掉典范自动授予的威能；升级：补齐 12/20 级的典范槽位
+      return lv < 11 ? applyParagonPick(next, undefined, { relations, powerById: powerMap }) : syncParagonPowers(next, powerMap);
+    });
+  }
+
+  /**
+   * 等级「＋」：升级到带属性成长的等级（4/8/11/14/18/21/24/28）时给出提示或选择弹窗。
+   * 需求：只有用加减按钮升级才触发；在等级框里直接输入、改经验、切卡/导入、AI 落子都不触发。
+   * 「两个 +1」不预选任何属性，由玩家在弹窗里点选后才写进成长记录。
+   */
+  function bumpLevel() {
+    const next = Math.min(30, char.level + 1);
+    if (next === char.level) return;
+    const info = LEVELS[next - 1];
+    const before = { ...char.abilities };
+    const after = deriveAbilityScores(purchaseAbilities(char), char.abilityGrowth, next);
+    setLevel(next);
+    if (info.abilityBoost === "两个 +1") {
+      setBoostDialog({ kind: "two", level: next, before, after, initialPicks: char.abilityGrowth?.[next] ?? [] });
+    } else if (info.abilityBoost === "全部 +1") {
+      setBoostDialog({ kind: "all", level: next, before, after, initialPicks: [] });
+    }
+  }
+
+  /** 两项 +1 弹窗的「确定」：把选择写进成长记录，属性由成长模型统一重算 */
+  function confirmAbilityBoost(picks: AbilityKey[]) {
+    const target = boostDialog;
+    if (!target) return;
+    if (picks.length > 0) {
+      setChar((p) => syncAbilityScores({ ...p, abilityGrowth: { ...(p.abilityGrowth ?? {}), [target.level]: picks.slice(0, 2) } }));
+    }
+    setBoostDialog(null);
+  }
+
+  /** 升级增值管理：点选/取消某个已解锁等级的一项属性（函数式合并，连续点选不会互相覆盖） */
+  function toggleAbilityGrowth(level: number, key: AbilityKey) {
+    const lv = clampLevel(level);
+    if (lv > char.level) return; // 校验：未解锁等级只读
+    setChar((p) => {
+      const cur = p.abilityGrowth?.[lv] ?? [];
+      let next: AbilityKey[];
+      if (cur.includes(key)) {
+        next = cur.filter((x) => x !== key);
+      } else {
+        if (cur.length >= 2) return p;
+        // 校验：最终属性封顶 30
+        if (deriveAbilityScores(purchaseAbilities(p), p.abilityGrowth, p.level)[key] >= 30) return p;
+        next = [...cur, key];
+      }
+      const growth: AbilityGrowth = { ...(p.abilityGrowth ?? {}) };
+      if (next.length > 0) growth[lv] = next;
+      else delete growth[lv];
+      return syncAbilityScores({ ...p, abilityGrowth: growth });
+    });
+  }
+
+  /** 等级框直接输入：只改等级，不弹属性提升提示（需求里明确排除这条路径）；数值收敛到 1–30 */
+  function commitLevelDraft() {
+    if (levelDraft === null) return;
+    const cancelled = levelEditCancelled.current;
+    levelEditCancelled.current = false;
+    const n = parseInt(levelDraft, 10);
+    setLevelDraft(null);
+    if (cancelled || Number.isNaN(n)) return;
+    const lv = clampLevel(n);
+    if (lv !== char.level) setLevel(lv);
   }
 
   function onXpChange(v: string) {
     const n = parseInt(v, 10);
     if (!Number.isNaN(n) && n >= 0) {
       const info = levelFromXp(n);
-      setChar((p) => ({ ...p, xp: v, level: info.level }));
+      setChar((p) => {
+        const leveled = applyCharacterLevel(p, info.level);
+        const next: Character = { ...leveled, xp: v, paragonPathId: info.level < 11 ? undefined : p.paragonPathId };
+        // 与等级框同一套典范清理 / 补齐
+        return info.level < 11 ? applyParagonPick(next, undefined, { relations, powerById: powerMap }) : syncParagonPowers(next, powerMap);
+      });
     } else {
       setChar((p) => ({ ...p, xp: v }));
     }
@@ -5668,9 +6578,9 @@ export default function CharacterSheet({
 
   function applyPreset(values: number[]) {
     setChar((prev) => {
-      const next = { ...prev.abilities };
+      const next = { ...purchaseAbilities(prev) };
       presetOrder.forEach((k, idx) => { next[k] = values[idx]; });
-      return { ...prev, abilities: next };
+      return syncAbilityScores({ ...prev, abilityBase: next });
     });
     setBuyPresetOpen(false);
   }
@@ -5703,11 +6613,15 @@ export default function CharacterSheet({
     setChar((p) => ({ ...p, speedMods: { ...p.speedMods, [k]: val } }));
   }
 
-  function setInitMod(k: keyof InitMods, v: string) {
-    const n = parseInt(v, 10);
-    const val = Number.isNaN(n) ? 0 : Math.max(-20, Math.min(50, n));
-    setChar((p) => ({ ...p, initMods: { ...p.initMods, [k]: val } }));
+  // 详情弹窗「自定义」列写入：各面板自定义条目（合计即面板「其他」加值）
+  function setCustom(fn: (c: CustomBonuses) => CustomBonuses) {
+    setChar((p) => ({ ...p, customBonuses: fn(p.customBonuses ?? emptyCustomBonuses()) }));
   }
+  const setDefenseCustom = (k: DefenseKey, entries: CustomEntry[]) =>
+    setCustom((c) => ({ ...c, defense: { ...c.defense, [k]: entries } }));
+  const setSpeedCustom = (entries: CustomEntry[]) => setCustom((c) => ({ ...c, speed: entries }));
+  const setInitCustom = (entries: CustomEntry[]) => setCustom((c) => ({ ...c, init: entries }));
+  const setPerceptionCustom = (field: "passivePerception" | "passiveInsight", entries: CustomEntry[]) => setCustom((c) => ({ ...c, perception: { ...c.perception, [field]: entries } }));
 
   function setSkillMod(name: string, key: keyof SkillMods[string], v: string) {
     const n = parseInt(v, 10);
@@ -5718,15 +6632,19 @@ export default function CharacterSheet({
     });
   }
 
+  // 技能「其他」自定义：写入 customBonuses.skill[name]（面板「其他」只读显示其合计）
+  function setSkillCustom(name: string, entries: CustomEntry[]) {
+    setChar((p) => ({ ...p, customBonuses: { ...p.customBonuses, skill: { ...p.customBonuses.skill, [name]: entries } } }));
+  }
+
   function setAbility(k: AbilityKey, v: number) {
-    const clamped = Math.min(30, Math.max(8, v));
-    const old = char.abilities[k];
-    setChar((prev) => ({ ...prev, abilities: { ...prev.abilities, [k]: clamped } }));
-    if (abilityMode === "buy") {
-      // 18 以上只能由升级 +1 提供：计为已用的升级提升次数
-      if (clamped > old && old >= 18) setBoostUsed((u) => Math.min(2, u + 1));
-      if (clamped < old && clamped >= 18) setBoostUsed((u) => Math.max(0, u - 1));
-    }
+    // 属性面板的 ± 改的是**购点基础值**；升级提升由 growth 记录单独累加，
+    // 所以这里不会把 +1 又算进购点预算，也不会和升级成长互相覆盖。
+    const clamped = clampAbilityScore(v);
+    setChar((prev) => {
+      const base = { ...purchaseAbilities(prev), [k]: clamped };
+      return syncAbilityScores({ ...prev, abilityBase: base });
+    });
   }
 
   // 技能条勾选：自由切换受训，不受职业技能数量上限约束；与职业技能列表双向同步
@@ -5768,7 +6686,7 @@ export default function CharacterSheet({
     });
   }
 
-  function setAdvItem(i: number, patch: Partial<{ name: string; cost: number }>) {
+  function setAdvItem(i: number, patch: Partial<{ name: string; cost: number; id: string | undefined; costCp: number | undefined; weightLb: number | undefined }>) {
     setChar((p) => {
       const arr = [...p.adventureItems];
       while (arr.length <= i) arr.push({ name: "", cost: 0 });
@@ -5777,10 +6695,38 @@ export default function CharacterSheet({
     });
   }
 
+  // 冒险装备槽：点击弹选择器（仅编辑态）
+  function openAdvPicker(i: number) {
+    if (mode === "render") return;
+    setAdvPicker(i);
+  }
+
+  // 选中数据库冒险装备条目 → 回填名称 + 价格（铜币精度）+ 来源 id
+  function pickAdvItem(id: string) {
+    if (advPicker === null) return;
+    const e = itemMap.get(id);
+    if (e) {
+      const costCp = typeof e.costCp === "number" ? e.costCp : undefined;
+      setAdvItem(advPicker, {
+        id,
+        name: e.name,
+        cost: costCp !== undefined ? costCp / 100 : parseGearCost(e.cost),
+        costCp,
+        weightLb: typeof e.weightLb === "number" ? e.weightLb : undefined,
+      });
+    }
+    setAdvPicker(null);
+  }
+
+  function clearAdvItem(i: number) {
+    setAdvItem(i, { id: undefined, name: "", cost: 0, costCp: undefined, weightLb: undefined });
+  }
+
+  // 语言槽：输入时原样存（不能边打边 trim，否则中间打空格会被删掉），失焦时再 trim
   function setLang(i: number, v: string) {
     setChar((p) => {
       const arr = [...p.languages];
-      arr[i] = v.trim();
+      arr[i] = v;
       return { ...p, languages: arr };
     });
   }
@@ -5815,6 +6761,15 @@ export default function CharacterSheet({
   }
   function restoreRitualOverride() {
     setChar((p) => ({ ...p, ritualSlotOverride: undefined, ritualSlots: trimTrailingEmpty(p.ritualSlots ?? [], p.level) }));
+  }
+  // 仪式花销标记：区分「自行购买」与「免费获得」——后者不参与「自动花销」与余额计算。
+  // 默认全部按购买计入（与旧行为一致），玩家逐条标记即可，标记随人物卡存档。
+  const ritualCostTitle = (id: string) =>
+    isRitualFree(char, id) ? "市场价格（已标记为免费获得，不计入自动花销）" : "市场价格（计入自动花销）";
+
+  // 冒险装备没有词条 id（自定义条目更没有），标记只能挂在条目自身
+  function toggleAdvItemFree(index: number) {
+    setChar((p) => ({ ...p, adventureItems: p.adventureItems.map((a, k) => (k === index ? { ...a, free: !a.free } : a)) }));
   }
 
   // 某类别威能的等级默认槽位数（含德鲁伊「自然平衡」对随意威能特判）
@@ -5928,36 +6883,83 @@ export default function CharacterSheet({
   );
 
   const topCol = (
-    <section className="block topbar">
+    // data-tour：教学模式的锚点，见 lib/tutorial.ts；data-guide：导引模式的高亮锚点，见 lib/guide.ts
+    <section className="block topbar" ref={topbarRef} data-tour="panel-info" data-guide="info">
         <div className="topbar-head">
           <span className="block-title">角色信息</span>
         </div>
         <div className="topbar-flex">
           <div className="portrait-col">
             <PortraitFrame />
+            {/* data-anchor：立绘列的竖排锚点，供下面那条对齐 effect 实测用（见「等级 / 经验」对齐的实现） */}
             {mode === "render" ? (
-              <div className="render-field"><span className="render-name">等级</span><span className="render-value">{char.level}</span></div>
+              <div className="render-field" data-anchor="level"><span className="render-name">等级</span><span className="render-value">{char.level}</span></div>
             ) : (
-              <div className="field">
+              <div className="field" data-guide="level" data-anchor="level">
                 <span className="field-label">等级</span>
                 <div className="stepper">
-                  <button type="button" className="step" onClick={() => setLevel(char.level - 1)}>−</button>
-                  <span className="level-value">{char.level}</span>
-                  <button type="button" className="step" onClick={() => setLevel(char.level + 1)}>+</button>
+                  <button type="button" className="step" onClick={() => setLevel(char.level - 1)} disabled={char.level <= 1} title={char.level <= 1 ? "等级最低为 1" : "降低一级"}>−</button>
+                  {/* 等级可直接输入：这条路径只改等级，不弹属性提升提示（需求明确排除）；提交时收敛到 1–30 */}
+                  <input
+                    className="level-input"
+                    type="text"
+                    inputMode="numeric"
+                    aria-label="等级（可直接输入 1–30）"
+                    title="点击可直接输入等级（1–30）；直接输入不会弹出属性提升提示"
+                    value={levelDraft ?? String(char.level)}
+                    onChange={(e) => {
+                      levelEditCancelled.current = false;
+                      setLevelDraft(e.target.value.replace(/\D/g, "").slice(0, 2));
+                    }}
+                    onFocus={(e) => {
+                      levelEditCancelled.current = false;
+                      e.currentTarget.select();
+                    }}
+                    onBlur={commitLevelDraft}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
+                      else if (e.key === "Escape") {
+                        // Esc = 放弃本次输入：标记一下，blur 里的提交逻辑会跳过
+                        e.preventDefault();
+                        levelEditCancelled.current = true;
+                        setLevelDraft(null);
+                        e.currentTarget.blur();
+                      }
+                    }}
+                  />
+                  <button type="button" className="step" onClick={bumpLevel} disabled={char.level >= 30} title={char.level >= 30 ? "等级最高为 30" : "提升一级"}>+</button>
                 </div>
               </div>
             )}
-            <TextField label="经验" value={char.xp ?? ""} onChange={(v) => onXpChange(v)} type="number" mode={mode} />
+            <div className="portrait-xp" data-anchor="xp">
+              <TextField label="经验" value={char.xp ?? ""} onChange={(v) => onXpChange(v)} type="number" mode={mode} />
+            </div>
             {layout === "double" && resourcePanel}
           </div>
+          {/* 信息区分组：组内紧凑、组间留白。双栏顶部区里每组统一按两列排（见 .lt-cell 覆盖），
+              所以跨组的字段左右边线始终在同一条竖向网格上；组与组的间距是独立的一档，
+              不会因为卡片变高就被拉成一片等距 —— 分组结构必须保留。 */}
           <div className="info-rows">
-            <div className="info-row row-1">
+            <div className="info-row row-1" data-guide="name">
               <TextField label="姓名" value={char.name} onChange={(v) => setChar({ ...char, name: v })} mode={mode} big />
             </div>
             <div className="info-row row-2">
-              <PickField label="种族" displayName={subraceEntry ? subraceEntry.name : raceEntry?.name} mode={mode} onClick={() => setPicker("race")} />
-              <PickField label="英雄职阶" displayName={classDisplay} mode={mode} onClick={() => setPicker("class")} />
-              <PickField label={char.level >= 11 ? "典范之道" : "典范之道（11级解锁）"} displayName={paragonPathEntry?.name} disabled={char.level < 11} mode={mode} onClick={() => setPicker("paragon")} />
+              <PickField label="种族" displayName={subraceEntry ? subraceEntry.name : raceEntry?.name} mode={mode} disabled={lockRace} disabledHint="导引会在后面的步骤里专门带你选种族" onClick={() => setPicker("race")} guide="race-pick" />
+              <PickField label="英雄职阶" displayName={classDisplay} mode={mode} disabled={lockClass} disabledHint="导引会在后面的步骤里专门带你选职业" onClick={() => setPicker("class")} guide="class-pick" />
+              <PickField
+                label={char.level >= 11 ? "典范之道" : "典范之道（11级解锁）"}
+                displayName={paragonPathEntry?.name}
+                disabled={char.level < 11}
+                mode={mode}
+                onClick={() => setPicker("paragon")}
+                warn={
+                  char.paragonPathId && paragonPrereqVerdict === "blocked"
+                    ? "前提不再满足"
+                    : char.paragonPathId && paragonMulticlassFeats.length > 0
+                      ? "与典范兼职专长互斥"
+                      : undefined
+                }
+              />
               <PickField label={char.level >= 21 ? "传奇天命" : "传奇天命（21级解锁）"} displayName={epicDestinyEntry?.name} disabled={char.level < 21} mode={mode} onClick={() => setPicker("epic")} />
             </div>
             <div className="info-row row-3">
@@ -5979,7 +6981,30 @@ export default function CharacterSheet({
               <span className="field-label">语言</span>
               {char.languages.map((v, i) => (
                 mode === "render" ? (v ? <span key={i} className="lang-chip">{v}</span> : null)
-                : <input key={i} className="lang-input" value={v} placeholder={"语言 " + (i + 1)} onChange={(e) => setLang(i, e.target.value)} />
+                : (
+                  // 输入框照旧可以自由输入；尾巴上的「▾」是常用语言快选（菜单只挂一张，锚到当前这格）
+                  <span key={i} className="lang-field">
+                    <input
+                      className="lang-input"
+                      value={v}
+                      placeholder={"语言 " + (i + 1)}
+                      onChange={(e) => setLang(i, e.target.value)}
+                      onBlur={(e) => setLang(i, e.target.value.trim())}
+                    />
+                    <button
+                      type="button"
+                      id={"lang-pick-" + i}
+                      className="lang-pick"
+                      title="从常用语言里选"
+                      aria-label={"从常用语言里选第 " + (i + 1) + " 格"}
+                      aria-haspopup="menu"
+                      aria-expanded={langMenuIndex === i}
+                      onClick={() => setLangMenuIndex(i)}
+                    >
+                      <span className="material-symbols-outlined" aria-hidden="true">arrow_drop_down</span>
+                    </button>
+                  </span>
+                )
               ))}
               {mode === "edit" && (
                 <span className="lang-steps">
@@ -5987,84 +7012,194 @@ export default function CharacterSheet({
                   <button type="button" className="sg-step" title="增加语言槽" onClick={() => setChar((p) => ({ ...p, languages: [...p.languages, ""] }))}>+</button>
                 </span>
               )}
+              {mode === "edit" && langMenuIndex !== null && (
+                <Menu anchor={"lang-pick-" + langMenuIndex} positioning="popover" quick open onClosed={() => setLangMenuIndex(null)}>
+                  {LANGUAGE_OPTIONS.map((name) => (
+                    <MenuItem key={name} onClick={() => { setLang(langMenuIndex, name); setLangMenuIndex(null); }}>
+                      <span slot="headline">{name}</span>
+                      {char.languages[langMenuIndex] === name && (
+                        <span slot="trailing-supporting-text" className="material-symbols-outlined attr-menu-check" aria-hidden="true">check</span>
+                      )}
+                    </MenuItem>
+                  ))}
+                </Menu>
+              )}
             </div>
           </div>
         </div>
     </section>
   );
+  // 角色数值：与「角色信息」同为一等面板 —— 同样的 .block 容器 + 标题行。
+  // 双栏顶部区把两块面板并排放，左边有框、右边只是一堆浮在底色上的小方块，
+  // 两块既不同高也不成对；这里先让两者在结构上对等，高度关系交给样式（styles.css 的
+  // .layout-top-row / .stats-block 一节）处理：两块一起撑满顶部行，列尾的数值块吸收余量。
   const leftTop = (
-    <>
-      <div className="stat-layout">
+    <section className="block stats-block">
+      <div className="topbar-head">
+        <span className="block-title">角色数值</span>
+      </div>
+      <div className="stat-layout" data-guide="stats">
         <div className="stat-col">
           <div className="mini-block">
             <div className="mb-head">
               <span className="mb-label">先攻</span>
               <button type="button" className="def-detail-btn" onClick={() => setInitDetailOpen(true)} title="查看先攻加值的构成">查看详情</button>
             </div>
-            <span className="mb-value">{fmtMod(stats.initiative + char.initMods.other)}</span>
-            {mode === "edit" ? (
-              <ModInputs sources={[{ key: "other", label: "其他" }]} mods={char.initMods} onChange={(k, v) => setInitMod(k as keyof InitMods, v)} />
-            ) : (
-              char.initMods.other !== 0 && <div className="def-bonus-total">{char.initMods.other > 0 ? "+" + char.initMods.other : String(char.initMods.other)}</div>
-            )}
+            <span className="mb-value">{fmtMod(stats.initiative + initOther)}</span>
           </div>
-          <div className="mini-block">
+          <div className="mini-block" data-guide="abilities">
             <div className="mb-head">
               <span className="mb-label">属性</span>
-              {abilityMode === "buy" && (isBoostLevel || boostUsed > 0 ? (
-                <span className="buy-badge">提升 {boostUsed}/2</span>
-              ) : (
-                <button type="button" className={buyPointsUsed(char.abilities) > BUY_POINTS ? "buy-badge clickable over" : "buy-badge clickable"} onClick={() => setBuyPresetOpen(true)} title="点击选择常用购点组合">
-                  购点 {BUY_POINTS - buyPointsUsed(char.abilities)}/{BUY_POINTS}
-                </button>
-              ))}
+              <button type="button" className="def-detail-btn" onClick={() => setAbilityDetailOpen(true)} title="查看每项属性的购点基础、种族与升级成长构成">查看详情</button>
             </div>
-            <div className="ability-actions-row">
-              <span className="ability-actions-left">
-                <label className="buy-switch" title="22 购点法：起始 8、10、10、10、10、10">
-                  <span>购点</span>
-                  <Switch selected={abilityMode === "buy"} onChange={(e) => setAbilityMode((e.target as any).selected ? "buy" : "free")} />
-                </label>
-              </span>
-              <button type="button" className="def-detail-btn" onClick={() => setAbilityDetailOpen(true)} title="查看每项属性的基础值与种族加成构成">查看详情</button>
-            </div>
-            {raceInfo && (raceInfo.one || raceInfo.two.length > 0) && (
-              <div className="race-bonus-inline">
-                <span className="race-bonus">种族加成：</span>
-                {raceInfo.one && <span className="rb-item">+2 {ABILITY_LABELS[raceInfo.one].zh}</span>}
-                {raceInfo.two.length === 1 && <span className="rb-item">+2 {ABILITY_LABELS[raceInfo.two[0]].zh}</span>}
-                {raceInfo.two.length > 1 && mode === "render" && <span className="rb-item">+2 {ABILITY_LABELS[char.raceAbility2Choice ?? raceInfo.two[0]].zh}</span>}
-                {raceInfo.two.length > 1 && mode === "edit" && (
-                  <span className="rb-choice">
-                    <span className="rb-item">+2</span>
-                    <select className="rb-select" value={char.raceAbility2Choice ?? raceInfo.two[0]} onChange={(e) => setChar({ ...char, raceAbility2Choice: e.target.value as AbilityKey })}>
-                      {raceInfo.two.map((k) => <option key={k} value={k}>{ABILITY_LABELS[k].zh}</option>)}
-                    </select>
+            {/* 属性工具条：分配 / 种族 / 升级增值 三个等宽单元，共用一条表面与分隔线 */}
+            <div className="attr-toolbar-wrap">
+              <div className="attr-toolbar" role="group" aria-label="属性设置">
+              <div className="attr-cell-slot">
+                <div className={"attr-cell attr-mode-cell" + (abilityMode === "buy" ? " active" : "")}>
+                  <button
+                    type="button"
+                    id="attr-mode-cell"
+                    className="attr-mode-main"
+                    data-guide="buy"
+                    aria-haspopup="menu"
+                    aria-expanded={modeMenuOpen}
+                    onClick={() => { setRaceChoiceOpen(false); setModeMenuOpen(true); }}
+                  >
+                    <span className="attr-cell-label">
+                      <span className={"attr-cell-dot" + (abilityMode === "buy" ? " on" : "")} aria-hidden="true" />
+                      购点
+                    </span>
+                    <span className={"attr-cell-value" + (abilityMode === "buy" && buyPointsUsed(purchaseScores) > BUY_POINTS ? " over" : "")}>
+                      {abilityMode === "free" ? "自由" : (BUY_POINTS - buyPointsUsed(purchaseScores)) + "/" + BUY_POINTS}
+                    </span>
+                    <span className="material-symbols-outlined attr-cell-mark" aria-hidden="true">arrow_drop_down</span>
+                  </button>
+                  {abilityMode === "buy" && mode === "edit" && (
+                    <button type="button" className="attr-shortcut" onClick={() => setBuyPresetOpen(true)} title="快捷购点">
+                      <span className="material-symbols-outlined" aria-hidden="true">bolt</span>
+                      快捷购点
+                    </button>
+                  )}
+                </div>
+                <Menu anchor="attr-mode-cell" positioning="popover" quick open={modeMenuOpen} onClosed={() => setModeMenuOpen(false)}>
+                  <MenuItem onClick={() => { setAbilityMode("free"); setModeMenuOpen(false); }}>
+                    <span slot="headline">自由分配</span>
+                    {abilityMode === "free" && <span slot="trailing-supporting-text" className="material-symbols-outlined attr-menu-check" aria-hidden="true">check</span>}
+                  </MenuItem>
+                  <MenuItem onClick={() => { setAbilityMode("buy"); setModeMenuOpen(false); }}>
+                    <span slot="headline">22 点购点</span>
+                    {abilityMode === "buy" && <span slot="trailing-supporting-text" className="material-symbols-outlined attr-menu-check" aria-hidden="true">check</span>}
+                  </MenuItem>
+                </Menu>
+              </div>
+
+              <div className="attr-cell-slot">
+                <button
+                  type="button"
+                  className="attr-cell"
+                  title="升级增值管理"
+                  aria-label="升级增值管理"
+                  onClick={() => { setModeMenuOpen(false); setRaceChoiceOpen(false); setGrowthOpen(true); }}
+                >
+                  <span className="attr-cell-label">
+                    <span
+                      className={"attr-cell-dot" + (growthState.pending > 0 ? " pending" : growthState.assigned > 0 ? " on" : "")}
+                      aria-hidden="true"
+                    />
+                    <span>升级增值管理</span>
                   </span>
+                  <span className={"attr-cell-value" + (growthState.pending > 0 ? " pending" : growthState.assigned > 0 ? " assigned" : "")}>
+                    {growthState.expected === 0
+                      ? "—"
+                      : growthState.pending > 0
+                        ? "待分配 " + growthState.pending
+                        : "已分配 " + growthState.assigned}
+                  </span>
+                  <span className="material-symbols-outlined attr-cell-mark" aria-hidden="true">chevron_right</span>
+                </button>
+              </div>
+
+              <div className="attr-cell-slot">
+                {racePickOptions.length > 0 && mode === "edit" ? (
+                  <>
+                    <button
+                      type="button"
+                      id="race-ability-choice"
+                      className="attr-cell race"
+                      aria-haspopup="menu"
+                      aria-expanded={raceChoiceOpen}
+                      onClick={() => { setModeMenuOpen(false); setRaceChoiceOpen(true); }}
+                    >
+                      <span className="attr-cell-label">种族</span>
+                      <span className="attr-cell-value">{ABILITY_LABELS[raceChosen ?? racePickOptions[0]].zh} +2</span>
+                      <span className="material-symbols-outlined attr-cell-mark" aria-hidden="true">arrow_drop_down</span>
+                    </button>
+                    <Menu anchor="race-ability-choice" positioning="popover" quick open={raceChoiceOpen} onClosed={() => setRaceChoiceOpen(false)}>
+                      {racePickOptions.map((k) => (
+                        <MenuItem key={k} onClick={() => { setChar({ ...char, raceAbility2Choice: k }); setRaceChoiceOpen(false); }}>
+                          <span slot="headline">{ABILITY_LABELS[k].zh} +2</span>
+                          {raceChosen === k && (
+                            <span slot="trailing-supporting-text" className="material-symbols-outlined attr-menu-check" aria-hidden="true">check</span>
+                          )}
+                        </MenuItem>
+                      ))}
+                    </Menu>
+                  </>
+                ) : (
+                  <div
+                    className={"attr-cell static race" + (raceFixedPicks.length === 0 && racePickOptions.length === 0 ? " muted" : "")}
+                    title={
+                      racePickOptions.length > 0 && raceChosen
+                        ? ABILITY_LABELS[raceChosen].zh + " +2"
+                        : raceFixedPicks.length > 0
+                          ? raceFixedPicks.map((k) => ABILITY_LABELS[k].zh + " +2").join(" · ")
+                          : undefined
+                    }
+                  >
+                    <span className="attr-cell-label">种族</span>
+                    <span className="attr-cell-value">
+                      {racePickOptions.length > 0
+                        ? ABILITY_LABELS[raceChosen ?? racePickOptions[0]].zh + " +2"
+                        : raceFixedPicks.length > 0
+                          ? raceFixedPicks.map((k) => ABILITY_LABELS[k].zh + " +2").join(" · ")
+                          : "未选择"}
+                    </span>
+                  </div>
                 )}
               </div>
-            )}
+              </div>
+            </div>
             <div className="ability-table">
-              {ABILITIES.map((k) => (
-                <div className="ability-col" key={k}>
-                  <div className="ac-head">{ABILITY_LABELS[k].zh} <span className="ac-en">{ABILITY_LABELS[k].en}</span></div>
-                  <div className="ac-body"><span className="ac-score">{effectiveAbilities[k]}</span><span className="ac-mod">{fmtMod(stats.mods[k])}</span></div>
-                  <div className="ac-step">
-                    <button type="button" className="step" onClick={() => setAbility(k, char.abilities[k] - 1)}>−</button>
-                    <button type="button" className="step" onClick={() => setAbility(k, char.abilities[k] + 1)}>+</button>
+              {ABILITIES.map((k) => {
+                const growth = char.abilities[k] - purchaseScores[k];
+                return (
+                  <div className="ability-col" key={k}>
+                    <div className="ac-head">{ABILITY_LABELS[k].zh}<span className="ac-en">{ABILITY_LABELS[k].en}</span></div>
+                    <div className="ac-body"><span className="ac-score">{effectiveAbilities[k]}</span><span className="ac-mod">{fmtMod(stats.mods[k])}</span></div>
+                    <div className="ac-step">
+                      <button type="button" className="step" aria-label={"降低" + ABILITY_LABELS[k].zh} onClick={() => setAbility(k, purchaseScores[k] - 1)}>−</button>
+                      <button type="button" className="step" aria-label={"提高" + ABILITY_LABELS[k].zh} onClick={() => setAbility(k, purchaseScores[k] + 1)}>+</button>
+                    </div>
+                    <div className="ac-tags">
+                      {bonus[k] ? <span className="ac-tag race">种族 +{bonus[k]}</span> : null}
+                      {growth > 0 ? <span className="ac-tag growth">升级 +{growth}</span> : null}
+                    </div>
                   </div>
-                  {bonus[k] ? <div className="ac-note">基础 {char.abilities[k]} +2</div> : null}
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         </div>
         <div className="stat-col">
           <div className="mini-block">
-            <span className="mb-label">感知</span>
+            <div className="mb-head">
+              <span className="mb-label">感知</span>
+              <button type="button" className="def-detail-btn" onClick={() => setPerceptionDetailOpen(true)} title="查看被动侦查与被动洞察的构成">查看详情</button>
+            </div>
             <div className="mb-pair">
-              <div className="mb-pair-item"><span>被动侦查</span><span className="mb-pair-value">{stats.passivePerception}</span></div>
-              <div className="mb-pair-item"><span>被动洞察</span><span className="mb-pair-value">{stats.passiveInsight}</span></div>
+              <div className="mb-pair-item"><span>被动侦查</span><span className="mb-pair-value">{perceptionPassive.passivePerception + perceptionPP}</span></div>
+              <div className="mb-pair-item"><span>被动洞察</span><span className="mb-pair-value">{perceptionPassive.passiveInsight + perceptionPI}</span></div>
             </div>
           </div>
           <div className="mini-block">
@@ -6073,11 +7208,40 @@ export default function CharacterSheet({
               <button type="button" className="def-detail-btn" onClick={() => setDefDetailOpen(true)} title="查看各防御属性的详细计算过程">查看详情</button>
             </div>
             <div className="defense-grid">
-              <DefenseCell label="AC" value={stats.ac} mods={acMods} mode={mode} onChange={(src, v) => setDefenseMod("ac", src, v)} />
-              <DefenseCell label="强韧" value={stats.fort} mods={fortMods} mode={mode} onChange={(src, v) => setDefenseMod("fort", src, v)} />
-              <DefenseCell label="反射" value={stats.ref} mods={refMods} mode={mode} onChange={(src, v) => setDefenseMod("ref", src, v)} />
-              <DefenseCell label="意志" value={stats.will} mods={willMods} mode={mode} onChange={(src, v) => setDefenseMod("will", src, v)} />
+              <DefenseCell label="AC" value={stats.ac} mods={acMods} mode={mode} onChange={(src, v) => setDefenseMod("ac", src, v)} other={acMods.other} onOtherClick={() => setDefDetailOpen(true)} />
+              <DefenseCell label="强韧" value={stats.fort} mods={fortMods} mode={mode} onChange={(src, v) => setDefenseMod("fort", src, v)} other={fortMods.other} onOtherClick={() => setDefDetailOpen(true)} />
+              <DefenseCell label="反射" value={stats.ref} mods={refMods} mode={mode} onChange={(src, v) => setDefenseMod("ref", src, v)} other={refMods.other} onOtherClick={() => setDefDetailOpen(true)} />
+              <DefenseCell label="意志" value={stats.will} mods={willMods} mode={mode} onChange={(src, v) => setDefenseMod("will", src, v)} other={willMods.other} onOtherClick={() => setDefDetailOpen(true)} />
             </div>
+            {/* 混职职业的防御加值可能写着「+1强韧或意志」：选哪一项由玩家决定，加值随之落到对应防御。
+                一行一个职业：左边职业名、右边一枚小号「值 + ▾」—— 比 56dp 的填充下拉省一半高度，
+                两个混职都带可选加值时也不会把整行顶上去。 */}
+            {hybridDefensePicks.length > 0 && (
+              <div className="hybrid-def-choice" title="混职职业的防御加值需要指定加到哪一项防御">
+                {hybridDefensePicks.map((o, i) => (
+                  <div key={o.classId} className="hybrid-def-row">
+                    <span className="hybrid-def-label" title={o.className}>{o.className} +{o.value}</span>
+                    {mode === "edit" ? (
+                      <MiniPick
+                        id={"hybrid-def-pick-" + i}
+                        value={CLASS_DEFENSE_ZH[o.chosen]}
+                        title={"「" + o.className + "」的防御加值加到哪一项"}
+                        ariaLabel={"选择「" + o.className + "」的防御加值加到哪一项"}
+                        options={o.options.map((k) => ({ value: k, label: CLASS_DEFENSE_ZH[k] }))}
+                        onPick={(v) =>
+                          setChar((p) => ({
+                            ...p,
+                            hybridDefenseChoices: { ...(p.hybridDefenseChoices ?? {}), [o.classId]: v as ClassDefenseKey },
+                          }))
+                        }
+                      />
+                    ) : (
+                      <span className="hybrid-def-value">{CLASS_DEFENSE_ZH[o.chosen]}</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
         <div className="stat-col">
@@ -6088,18 +7252,26 @@ export default function CharacterSheet({
             </div>
             <span className="mb-value">{speedDisplay}<span className="mb-unit">速度(格)</span></span>
             {mode === "edit" ? (
-              <ModInputs
-                sources={[
-                  { key: "power", label: "威能" },
-                  { key: "feat", label: "专长" },
-                  { key: "item", label: "物品" },
-                  { key: "other", label: "其他" },
-                ]}
-                mods={char.speedMods}
-                onChange={(k, v) => setSpeedMod(k as keyof SpeedMods, v)}
-              />
+              <>
+                <ModInputs
+                  sources={[
+                    { key: "power", label: "威能" },
+                    { key: "feat", label: "专长" },
+                    { key: "item", label: "物品" },
+                  ]}
+                  mods={char.speedMods}
+                  onChange={(k, v) => setSpeedMod(k as keyof SpeedMods, v)}
+                />
+                <label className="def-bonus-item def-other-item" title="其他自定义加值（点击进入详情界面编辑）">
+                  <span>其他</span>
+                  <input type="number" readOnly value={speedOther} onClick={() => setSpeedDetailOpen(true)} />
+                </label>
+              </>
             ) : (
-              speedTotal !== 0 && <div className="def-bonus-total">{speedTotal > 0 ? "+" + speedTotal : String(speedTotal)}</div>
+              <>
+                {speedTotal !== 0 && <div className="def-bonus-total">{speedTotal > 0 ? "+" + speedTotal : String(speedTotal)}</div>}
+                <OtherLink value={speedOther} onClick={() => setSpeedDetailOpen(true)} mode="render" />
+              </>
             )}
           </div>
           <div className="mini-block tall">
@@ -6128,7 +7300,7 @@ export default function CharacterSheet({
           </div>
         </div>
       </div>
-          </>
+    </section>
   );
   // 装备槽位增强加值：槽位无魔法物品或无可增强档位时返回 0；否则取所选增强档位对应等级的真实验证加值（档位默认 1）
   const enhanceOf = (slot: number): number => {
@@ -6141,15 +7313,39 @@ export default function CharacterSheet({
     const tier = Math.min(char.equipmentEnhance[slot] ?? 1, levels.length);
     return enhancementBonusForLevel(levels[tier - 1]);
   };
-  // 伤害骰：取自所选槽位（主手/副手）基础武器的伤害骰；无基础武器/非武器则空
+  // 伤害骰等级：体型/专长/特性带来的「提升/降低一级」按槽位记录（0/1 = 主手/副手），
+  // 缺省 0 级；换武器后级数保留（调整源自角色而不是某把武器）。
+  const dieStepOf = (slot: number): number => char.weaponDieSteps?.[slot] ?? 0;
+  // 某槽位基础武器的伤害骰等级视图（± 边界取自 4E 官方阶梯）；无武器/骰子不在阶梯内时 undefined。
+  const weaponDieOf = (slot: number): WeaponDieView | undefined => {
+    const baseId = char.baseItems[slot];
+    const base = baseId ? findBaseItem(baseId) : undefined;
+    const weapon = base?.kind === "weapon" ? base.weapon : undefined;
+    if (!weapon || !weapon.dice) return undefined;
+    const range = damageDieStepRange(weapon.dice, weapon.category);
+    if (!range) return undefined;
+    const step = Math.max(range.min, Math.min(range.max, dieStepOf(slot)));
+    return { dice: shiftDamageDie(weapon.dice, step, weapon.category), baseDice: weapon.dice, step, min: range.min, max: range.max };
+  };
+  // 伤害骰：取自所选槽位（主手/副手）基础武器的伤害骰，并按该槽位的伤害骰等级调整；无基础武器/非武器则空
   const diceOf = (slot: number): string => {
     const baseId = char.baseItems[slot];
     const base = baseId ? findBaseItem(baseId) : undefined;
-    return base?.kind === "weapon" ? (base.weapon?.dice ?? "") : "";
+    const weapon = base?.kind === "weapon" ? base.weapon : undefined;
+    if (!weapon) return "";
+    return shiftDamageDie(weapon.dice, dieStepOf(slot), weapon.category);
   };
+  // 改写某只手的伤害骰等级：0 级 = 删掉记录（恢复基础骰）
+  const setWeaponDieStep = (slot: number, step: number) => setChar((c) => {
+    const next = { ...(c.weaponDieSteps ?? {}) };
+    if (step === 0) delete next[slot]; else next[slot] = step;
+    return { ...c, weaponDieSteps: next };
+  });
   // 擅长加值：所选槽位基础武器的擅长加值；未装备武器/非武器为 0。
-  // override=true 时视为擅长（忽略自动判定，用于选择型专长等无法自动判定的情况）
-  const profOf = (slot: number, override: boolean): number => {
+  // override=true 时视为擅长（忽略自动判定，用于选择型专长等无法自动判定的情况）；
+  // asImplement=true 表示以法器施展（含「武器作为法器使用」）——法器不提供擅长加值，故恒为 0。
+  const profOf = (slot: number, override: boolean, asImplement = false): number => {
+    if (asImplement) return 0;
     const baseId = char.baseItems[slot];
     const base = baseId ? findBaseItem(baseId) : undefined;
     if (base?.kind !== "weapon" || !base.weapon) return 0;
@@ -6171,12 +7367,10 @@ export default function CharacterSheet({
     () => collectFeatSources([...char.featSlots.map((id) => featMap.get(id)), ...grantedFeatEntries], "伤害骰", char.level),
     [char.featSlots, featMap, char.level, grantedFeatEntries]
   );
-  // 攻击/伤害：数据面板下方并排（攻击在左、伤害在右），单栏与双栏均通栏展示
-  const combatRow = (
-    <div className="combat-row">
-      <CombatPanels char={char} setChar={setChar} mods={stats.mods} halfLevel={stats.halfLevel} enhanceOf={enhanceOf} diceOf={diceOf} profOf={profOf} mode={mode} classAttackSources={classAttackSources} featAttackSources={featAttackSources} featDamageSources={featDamageSources} />
-    </div>
-  );
+  // 命中/伤害：两个独立板块（可分别在左/右栏移动），共享同一份 combatMods
+  const combatProps = { char, setChar, mods: stats.mods, halfLevel: stats.halfLevel, enhanceOf, diceOf, profOf, mode, classAttackSources, featAttackSources, featDamageSources } as const;
+  const hitCol = <CombatPanels part="attack" guideAnchor="hit" {...combatProps} />;
+  const damageCol = <CombatPanels part="damage" guideAnchor="damage" {...combatProps} />;
   // 职业特性「选择一个」选项：记录所选值（键 = "职业ID::特性标题"；多选型如戏法存字符串数组）
   const setClassFeatureChoice = (key: string, label: string | string[]) => {
     const next = { ...char.classFeatureChoices };
@@ -6220,13 +7414,12 @@ export default function CharacterSheet({
       let slots = p.powerSlots;
       const featGrantedPowerIds = { ...p.featGrantedPowerIds };
       for (const { idx, feat, powers } of missingByIdx) {
-        const toSpecial = featPrereqClassFeature(feat);
         const used = new Set<string>();
         for (const c of SLOT_CATS) for (const id of slots[c.key]) if (id) used.add(id);
         const added: string[] = [];
         for (const pw of powers) {
           if (!pw || used.has(pw.id)) continue;
-          const cat = toSpecial ? "special" : grantedPowerSlot(pw.usage, pw.powerKind, pw.name);
+          const cat = featGrantedPowerSlot(feat, pw);
           if (!cat) continue;
           const arr = [...slots[cat]];
           const i = arr.findIndex((x) => !x);
@@ -6242,8 +7435,58 @@ export default function CharacterSheet({
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [feats, powers]);
-  const raceClassCol = (
-    <><section className="block">
+  // 职业特性赠送威能的兜底扫描：常规自动授予由「职业能力」板块在挂载时完成，
+  // 但板块是条件渲染的（手机端一屏一组 / 导引只渲染部分板块 / 自定义布局可移除板块），
+  // 板块没渲染过时，特性赠送的威能（如混职炽念使「炽念汹涌（混职）」）就永远不会进面板，也没有手动补入按钮。
+  // 这里在数据就绪后兜底补一次：只处理无选择、无替代、无子小节的普通特性（与板块内授予规则一致），
+  // 只补缺失、不主动移除，避免与板块内随选择增删的逻辑打架。换职业/升级后重扫。
+  const classGrantScanned = useRef("");
+  useEffect(() => {
+    const scanKey = (char.classId ?? "") + "|" + (char.classId2 ?? "") + "|" + char.hybrid + "|" + char.level;
+    if (classGrantScanned.current === scanKey) return;
+    if (!powers.length || !classEntry) return;
+    classGrantScanned.current = scanKey;
+    const missing: Entry[] = [];
+    const push = (e?: Entry) => {
+      if (e && e.category === "power" && !panelIds.has(e.id) && !missing.some((x) => x.id === e.id)) missing.push(e);
+    };
+    for (const ce of [classEntry, classEntry2]) {
+      if (!ce) continue;
+      const html = classFeaturesHtml(ce.sourceText);
+      if (!html) continue;
+      const p = parseFeatureSections(html);
+      const groups = detectReplacementGroups(p.sections);
+      const skip = new Set<string>();
+      groups.forEach((g, bt) => { skip.add(bt); g.alts.forEach((a) => skip.add(a.title)); });
+      for (const s of p.sections) {
+        const body = s.body ?? "";
+        if (skip.has(s.title)) continue;                                  // 替代组：由板块按所选授予
+        if (/^!!\s/m.test(body)) continue;                                // 带子小节（季节/领域等）：由板块特殊处理
+        if (/^当你选择(?:该|此)职业特性时/.test(body)) continue;            // 开关型：未开启不授予
+        if (cnTitle(s.title).startsWith("额外")) continue;                 // 「额外…」单选：按所选授予
+        if (parseReplacementPairs(body)) continue;                        // 多替换组：按所选授予
+        if (parseClassFeatureOptions(body).selectable) continue;          // 选择型：按所选授予
+        const lvM = /^(\d+)级[：:]/.exec(s.title);
+        if (lvM && char.level < parseInt(lvM[1], 10)) continue;           // 标题「N级：」门槛
+        const gates = levelGatedWikiLinks(body);
+        const cond = conditionalGrantLinks(body);
+        for (const t of wikiLinkTargets(body)) {
+          if (cond.has(t)) continue;
+          const g = gates.get(t);
+          if (g !== undefined && char.level < g) continue;
+          push(wikiLookup(t));
+        }
+        // 正文以 {{威能}} 模板引用自身威能：默认取第一个；明确「获得下列N个威能」才取全部（与板块一致）
+        const grantAll = /获得(下列|以下|这些)[^。！？\n]{0,20}?(威能|能力|奥义)/.test(body);
+        const refs = grantAll ? (s.powerRefs && s.powerRefs.length ? s.powerRefs : s.powerRef ? [s.powerRef] : []) : s.powerRef ? [s.powerRef] : [];
+        for (const r of refs) push(wikiLookup(r));
+      }
+    }
+    if (missing.length) onAddClassPowers(missing);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [powers, classEntry, classEntry2, char.classId, char.classId2, char.hybrid, char.level]);
+  const raceCol = (
+    <section className="block" data-guide="race-traits">
         <div className="block-head">
           <h3 className="block-title">种族特性</h3>
           <div className="race-head-actions">
@@ -6294,28 +7537,163 @@ export default function CharacterSheet({
               {raceTraits.length > 0 && (
                 <div className="race-trait">
                   {(raceDetail ? raceTraits : compactRaceTraits).map((t, i) => {
-                    // 三选一：同一基础特性同时被「基础内部替代」（龙惧替代龙息）与「亚种增益」（腐蚀传统/复仇震击替代龙息）替换时，
-                    // 展示三个互斥选项（基础 / 替代 / 亚种），选中其一即自动停用其余，并同步到威能面板。
+                    const opt = adjustments.options.get(t.name);
+                    if (opt) {
+                      const label = opt.title === t.name ? subraceName + t.name : opt.title;
+                      return <div key={i} className="race-trait-line sr-replaceable">
+                        <div className="race-trait-row">
+                        <div className="race-trait-opts">
+                          {[false,true].map(on => <button key={String(on)} type="button"
+                            className={on === opt.active ? "sr-tag active" : "sr-tag"}
+                            aria-pressed={on === opt.active}
+                            onClick={() => setChar(p=>({...p,subraceBenefits:{...p.subraceBenefits,[opt.title]:on}}))}>
+                            <span className="material-symbols-outlined sr-ic">swap_horiz</span>
+                            {on ? label : "标准"+t.name}
+                          </button>)}
+                        </div>
+                          <div className="race-trait-content">
+                            <WikiBody body={"''"+t.name+"：''"+(opt.active ? opt.value : t.body)} fields={raceEntry.fields} lookup={wikiLookup}/>
+                          </div>
+                        </div>
+                      </div>;
+                    }
+                    // 元素裔「元素显能」：13 选 1 单选互斥（合并渲染：引言 + 按钮组 + 选中之魂正文；各选项不单独展示）
+                    if (hasGenasiSouls && (t.name === "元素显能" || GENASI_SOULS.includes(t.name))) {
+                      if (GENASI_SOULS.includes(t.name)) return null; // 各元素之魂并入「元素显能」组
+                      const souls = raceTraits.filter((s) => GENASI_SOULS.includes(s.name));
+                      const selected = char.raceElementalSoul;
+                      const activeSoul = souls.find((s) => s.name === selected);
+                      const pickSoul = (name: string) =>
+                        setChar({ ...char, raceElementalSoul: char.raceElementalSoul === name ? undefined : name });
+                      return (
+                        <div key={i} className="race-trait-line">
+                          <div className="race-trait-content">
+                            <WikiBody body={`''元素显能：''${t.body}`} fields={raceEntry.fields} lookup={wikiLookup} />
+                          </div>
+                          <div className="race-trait-opts">
+                            {souls.map((s) => (
+                              <button
+                                key={s.name}
+                                type="button"
+                                className={`sr-tag${s.name === selected ? " active" : ""}`}
+                                onClick={() => pickSoul(s.name)}
+                                title={s.name === selected ? `当前元素显能：${s.name}` : `选择${s.name}`}
+                              >
+                                <span className="material-symbols-outlined sr-ic">bolt</span>
+                                {s.name}
+                              </button>
+                            ))}
+                          </div>
+                          {activeSoul ? (
+                            <div className="race-trait-content">
+                              <WikiBody body={`''${activeSoul.name}：''${reorderBenefitBody(activeSoul.body, raceDetail)}`} fields={raceEntry.fields} lookup={wikiLookup} />
+                            </div>
+                          ) : (
+                            <div className="ac-companion-hint">请先在『元素显能』中选择一种元素显能</div>
+                          )}
+                        </div>
+                      );
+                    }
+                    // 威能互斥组（A 形：父 intro 行 + 子选项行；B 形：单行「获得[[A]]或[[B]]威能」）：
+                    // 子选项行不独立展示，仅授予选中项对应威能，未选则该组不授予任何威能
+                    if (Object.values(RACE_POWER_GROUP).some((children) => children.includes(t.name))) return null;
+                    const powerChildren = RACE_POWER_GROUP[t.name];
+                    const orOptions = RACE_POWER_GROUP_OR[t.name];
+                    if (powerChildren || orOptions) {
+                      const options = powerChildren ?? orOptions ?? [];
+                      const chosen = char.raceChoices?.[t.name];
+                      const pickPow = (opt: string) => {
+                        const rc = { ...(char.raceChoices ?? {}) };
+                        if (rc[t.name] === opt) delete rc[t.name]; // 再次点击取消选择
+                        else rc[t.name] = opt;
+                        setChar({ ...char, raceChoices: rc });
+                      };
+                      // A 形选中子行的正文；B 形选项即威能本身，正文已含链接，不另展示
+                      const chosenChild = powerChildren ? raceTraits.find((x) => x.name === chosen) : undefined;
+                      return (
+                        <div key={i} className="race-trait-line">
+                          <div className="race-trait-content">
+                            <WikiBody body={`''${t.name}：''${t.body}`} fields={raceEntry.fields} lookup={wikiLookup} />
+                          </div>
+                          <div className="race-trait-opts">
+                            {options.map((opt) => (
+                              <button
+                                key={opt}
+                                type="button"
+                                className={`sr-tag${chosen === opt ? " active" : ""}`}
+                                onClick={() => pickPow(opt)}
+                                title={chosen === opt ? `当前选择：${opt}` : `选择${opt}`}
+                              >
+                                <span className="material-symbols-outlined sr-ic">bolt</span>
+                                {opt}
+                              </button>
+                            ))}
+                          </div>
+                          {chosenChild && (
+                            <div className="race-trait-content">
+                              <WikiBody body={`''${chosenChild.name}：''${reorderBenefitBody(chosenChild.body, raceDetail)}`} fields={raceEntry.fields} lookup={wikiLookup} />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    }
+                    // 种族「单选」特性（野生构造 / 动物形态）：sr-tag 互斥按钮，仅作交互记录
+                    const singleOpts = RACE_SINGLE_CHOICE[t.name];
+                    if (singleOpts) {
+                      const chosen = char.raceChoices?.[t.name];
+                      const pickSingle = (opt: string) => {
+                        const rc = { ...(char.raceChoices ?? {}) };
+                        if (rc[t.name] === opt) delete rc[t.name]; // 再次点击取消选择
+                        else rc[t.name] = opt;
+                        setChar({ ...char, raceChoices: rc });
+                      };
+                      return (
+                        <div key={i} className="race-trait-line">
+                          <div className="race-trait-content">
+                            <WikiBody body={`''${t.name}：''${t.body}`} fields={raceEntry.fields} lookup={wikiLookup} />
+                          </div>
+                          <div className="race-trait-opts">
+                            {singleOpts.map((opt) => (
+                              <button
+                                key={opt}
+                                type="button"
+                                className={`sr-tag${chosen === opt ? " active" : ""}`}
+                                onClick={() => pickSingle(opt)}
+                                title={chosen === opt ? `当前选择：${opt}` : `选择${opt}`}
+                              >
+                                <span className="material-symbols-outlined sr-ic">toggle_on</span>
+                                {opt}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    }
+                    // 多选一：基础特性可被「基础内部替代」（如龙惧替代龙息，可有任意多条）与「亚种增益」
+                    // （腐蚀传统/复仇震击替代龙息）替换时，展示 base + 全部替代 + 亚种的互斥选项，
+                    // 选中其一即自动停用其余，并同步到威能面板。
+                    // 替代行本身不可独立展示，并入其基础特性的切换。
+                    if (t.replaces && raceAltForBase.has(t.replaces)) return null;
                     const multiSub = subraceBenefitByBase.get(t.name);
-                    const multiSwap = raceAltForBase.get(t.name);
-                    if (multiSub && multiSwap) {
-                      const subActive = char.subraceBenefits?.[multiSub.title] !== false;
-                      const swapActive = !!char.raceSwaps?.[multiSwap.name];
-                      const baseActive = !subActive && !swapActive;
-                      const pick = (kind: "base" | "swap" | "sub") => {
+                    const multiSwaps = raceAltForBase.get(t.name) ?? [];
+                    if (multiSub || multiSwaps.length) {
+                      const subActive = !!multiSub && char.subraceBenefits?.[multiSub.title] !== false;
+                      const activeSwap = multiSwaps.find((a) => char.raceSwaps?.[a.name]);
+                      const baseActive = !subActive && !activeSwap;
+                      const pick = (kind: string) => {
                         const rs = { ...(char.raceSwaps ?? {}) };
+                        for (const a of multiSwaps) rs[a.name] = kind === a.name;
                         const sb = { ...(char.subraceBenefits ?? {}) };
-                        rs[multiSwap.name] = kind === "swap";
-                        sb[multiSub.title] = kind === "sub";
+                        if (multiSub) sb[multiSub.title] = kind === "sub";
                         setChar({ ...char, raceSwaps: rs, subraceBenefits: sb });
                       };
-                      const activeBody = subActive
+                      const activeBody = subActive && multiSub
                         ? `''${chineseName(multiSub.title)}：''${reorderBenefitBody(multiSub.body, raceDetail)}`
-                        : swapActive
-                          ? `''${chineseName(multiSwap.name)}：''${reorderBenefitBody(multiSwap.body, raceDetail)}`
+                        : activeSwap
+                          ? `''${chineseName(activeSwap.name)}：''${reorderBenefitBody(activeSwap.body, raceDetail)}`
                           : `''${chineseName(t.name)}：''${t.body}`;
                       return (
-                        <div key={i} className={`race-trait-line sr-replaceable${subActive || swapActive ? " replaced" : ""}`}>
+                        <div key={i} className={`race-trait-line sr-replaceable${subActive || activeSwap ? " replaced" : ""}`}>
                           <div className="race-trait-row">
                             {raceDetail && (
                               <div className="race-trait-opts">
@@ -6328,24 +7706,29 @@ export default function CharacterSheet({
                                   <span className="material-symbols-outlined sr-ic">swap_horiz</span>
                                   {chineseName(t.name)}
                                 </button>
-                                <button
-                                  type="button"
-                                  className={`sr-tag${swapActive ? " active" : ""}`}
-                                  onClick={() => pick("swap")}
-                                  title={swapActive ? `当前已用「${chineseName(multiSwap.name)}」替代` : `改用「${chineseName(multiSwap.name)}」替代`}
-                                >
-                                  <span className="material-symbols-outlined sr-ic">swap_horiz</span>
-                                  {chineseName(multiSwap.name)}
-                                </button>
-                                <button
-                                  type="button"
-                                  className={`sr-tag${subActive ? " active" : ""}`}
-                                  onClick={() => pick("sub")}
-                                  title={subActive ? `当前已用亚种增益「${chineseName(multiSub.title)}」替代` : `改用亚种增益「${chineseName(multiSub.title)}」替代`}
-                                >
-                                  <span className="material-symbols-outlined sr-ic">swap_horiz</span>
-                                  {chineseName(multiSub.title)}
-                                </button>
+                                {multiSwaps.map((alt) => (
+                                  <button
+                                    key={alt.name}
+                                    type="button"
+                                    className={`sr-tag${activeSwap?.name === alt.name ? " active" : ""}`}
+                                    onClick={() => pick(alt.name)}
+                                    title={activeSwap?.name === alt.name ? `当前已用「${chineseName(alt.name)}」替代` : `改用「${chineseName(alt.name)}」替代`}
+                                  >
+                                    <span className="material-symbols-outlined sr-ic">swap_horiz</span>
+                                    {chineseName(alt.name)}
+                                  </button>
+                                ))}
+                                {multiSub && (
+                                  <button
+                                    type="button"
+                                    className={`sr-tag${subActive ? " active" : ""}`}
+                                    onClick={() => pick("sub")}
+                                    title={subActive ? `当前已用亚种增益「${chineseName(multiSub.title)}」替代` : `改用亚种增益「${chineseName(multiSub.title)}」替代`}
+                                  >
+                                    <span className="material-symbols-outlined sr-ic">swap_horiz</span>
+                                    {chineseName(multiSub.title)}
+                                  </button>
+                                )}
                               </div>
                             )}
                             <div className="race-trait-content">
@@ -6355,99 +7738,9 @@ export default function CharacterSheet({
                         </div>
                       );
                     }
-                    const repl = subraceBenefitByBase.get(t.name);
-                    if (!repl) {
-                      // 基础种族内部可替代特性（如 「龙惧」 替代 「龙息」）不可独立展示，并入其基础特性的切换
-                      const raceAlt = raceAltForBase.get(t.name);
-                      if (t.replaces && raceAltForBase.has(t.replaces)) return null;
-                      if (raceAlt) {
-                        const altName = raceAlt.name;
-                        const swapApplied = !!char.raceSwaps?.[altName];
-                        const pickAlt = (useAlt: boolean) => setChar({ ...char, raceSwaps: { ...(char.raceSwaps ?? {}), [altName]: useAlt } });
-                        const activeBody = swapApplied ? `''${altName}：''${reorderBenefitBody(raceAlt.body, raceDetail)}` : `''${t.name}：''${t.body}`;
-                        return (
-                          <div key={i} className={`race-trait-line sr-replaceable${swapApplied ? " replaced" : ""}`}>
-                            <div className="race-trait-row">
-                              {raceDetail && (
-                                <div className="race-trait-opts">
-                                  <button
-                                    type="button"
-                                    className={`sr-tag${!swapApplied ? " active" : ""}`}
-                                    onClick={() => pickAlt(false)}
-                                    title={!swapApplied ? `当前为原始特性` : `切回原始特性「${chineseName(t.name)}」`}
-                                  >
-                                    <span className="material-symbols-outlined sr-ic">swap_horiz</span>
-                                    {chineseName(t.name)}
-                                  </button>
-                                  <button
-                                    type="button"
-                                    className={`sr-tag${swapApplied ? " active" : ""}`}
-                                    onClick={() => pickAlt(true)}
-                                    title={swapApplied ? `当前已用「${chineseName(altName)}」替代` : `改用「${chineseName(altName)}」替代`}
-                                  >
-                                    <span className="material-symbols-outlined sr-ic">swap_horiz</span>
-                                    {chineseName(altName)}
-                                  </button>
-                                </div>
-                              )}
-                              <div className="race-trait-content">
-                                <WikiBody
-                                  body={activeBody}
-                                  fields={raceEntry.fields}
-                                  lookup={wikiLookup}
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        );
-                      }
-                      return (
-                        <div key={i} className="race-trait-line">
-                          <WikiBody body={`''${t.name}：''${t.body}`} fields={raceEntry.fields} lookup={wikiLookup} />
-                        </div>
-                      );
-                    }
-                    // 可用亚种特性替换的基础特性：与三选一一致，提供「原始特性 / 亚种增益」两个按钮互斥选择
-                    const applied = char.subraceBenefits?.[repl.title] !== false;
-                    const pickSub = (useSub: boolean) => {
-                      const sb = { ...(char.subraceBenefits ?? {}) };
-                      sb[repl.title] = useSub;
-                      setChar({ ...char, subraceBenefits: sb });
-                    };
-                    const activeBody = applied ? `''${repl.title}：''${reorderBenefitBody(repl.body, raceDetail)}` : `''${t.name}：''${t.body}`;
                     return (
-                      <div key={i} className={`race-trait-line sr-replaceable${applied ? " replaced" : ""}`}>
-                        <div className="race-trait-row">
-                          {raceDetail && (
-                            <div className="race-trait-opts">
-                              <button
-                                type="button"
-                                className={`sr-tag${!applied ? " active" : ""}`}
-                                onClick={() => pickSub(false)}
-                                title={!applied ? `当前为原始特性` : `切回原始特性「${chineseName(t.name)}」`}
-                              >
-                                <span className="material-symbols-outlined sr-ic">swap_horiz</span>
-                                {chineseName(t.name)}
-                              </button>
-                              <button
-                                type="button"
-                                className={`sr-tag${applied ? " active" : ""}`}
-                                onClick={() => pickSub(true)}
-                                title={applied ? `当前已用亚种增益「${chineseName(repl.title)}」替代` : `改用亚种增益「${chineseName(repl.title)}」替代`}
-                              >
-                                <span className="material-symbols-outlined sr-ic">swap_horiz</span>
-                                {chineseName(repl.title)}
-                              </button>
-                            </div>
-                          )}
-                          <div className="race-trait-content">
-                            <WikiBody
-                              body={activeBody}
-                              fields={raceEntry.fields}
-                              lookup={wikiLookup}
-                            />
-                          </div>
-                        </div>
+                      <div key={i} className="race-trait-line">
+                        <WikiBody body={`''${t.name}：''${t.body}`} fields={raceEntry.fields} lookup={wikiLookup} />
                       </div>
                     );
                   })}
@@ -6522,8 +7815,10 @@ export default function CharacterSheet({
           </>
         ) : <p className="hint">请先选择种族。</p>}
       </section>
-
-      <section className="block">
+    );
+    const classCol = (
+      <>
+        <section className="block" data-guide="class-features">
         <div className="block-head">
           <h3 className="block-title">{char.hybrid ? "混职职业能力" : "职业能力"}</h3>
           <div className="block-head-actions">
@@ -6565,7 +7860,7 @@ export default function CharacterSheet({
                   <div key={e.id} className="hybrid-detail-col">
                     <div className="hybrid-detail-name">{cleanDisplayName(e.name)}</div>
                     {t ? (
-                      <div className="class-trait" dangerouslySetInnerHTML={{ __html: wikiToHtml(splitTraitLabels(t), e.fields).replace(/\n{2,}/g, "\n").replace(/\n/g, "<br/>") }} />
+                      <div className="class-trait" dangerouslySetInnerHTML={safeHtml(wikiToHtml(splitTraitLabels(t), e.fields).replace(/\n{2,}/g, "\n").replace(/\n/g, "<br/>"))} />
                     ) : <p className="hint">无 trait 数据。</p>}
                   </div>
                 );
@@ -6577,8 +7872,11 @@ export default function CharacterSheet({
       )}
 
       
+      </>);
+      const paragonCol = (
+        <>
       {char.level >= 11 && (
-        <section className="block">
+        <section className="block" data-guide="paragon">
           <div className="block-head">
             <h3 className="block-title">典范特性</h3>
             <button type="button" className="mode-chip" onClick={() => setPathDetail((p) => !p)}>
@@ -6591,8 +7889,8 @@ export default function CharacterSheet({
               {pathParse.sections.length > 0 ? (
                 <>
                   {pathParse.hasTitle && <div className="pf-entry-title">{cleanDisplayName(paragonPathEntry.name)}</div>}
-                  {pathDetail && pathParse.intro && <div className="pf-intro" dangerouslySetInnerHTML={{ __html: wikiToHtml(pathParse.intro, paragonPathEntry.fields) }} />}
-                  <FeatureSectionList sections={pathSections} detail={pathDetail} fields={paragonPathEntry.fields} powerOf={(id) => powerMap.get(id)} panelIds={panelIds} onAddPowers={onAddPowers} />
+                  {pathDetail && pathParse.intro && <div className="pf-intro" dangerouslySetInnerHTML={safeHtml(wikiToHtml(pathParse.intro, paragonPathEntry.fields))} />}
+                  <FeatureSectionList sections={pathSections} detail={pathDetail} fields={paragonPathEntry.fields} powerOf={(id) => powerMap.get(id)} panelIds={panelIds} onAddPowers={onAddPowers} level={char.level} />
                 </>
               ) : (
                 <pre className="feature-text">{stripWiki(paragonPathEntry.sourceText)}</pre>
@@ -6601,8 +7899,11 @@ export default function CharacterSheet({
           ) : <p className="hint">请先选择典范之道。</p>}
         </section>
       )}
+      </>);
+      const epicCol = (
+        <>
       {char.level >= 21 && (
-        <section className="block">
+        <section className="block" data-guide="epic">
           <div className="block-head">
             <h3 className="block-title">天命特性</h3>
             <button type="button" className="mode-chip" onClick={() => setDestinyDetail((p) => !p)}>
@@ -6615,8 +7916,8 @@ export default function CharacterSheet({
               {destinyParse.sections.length > 0 ? (
                 <>
                   {destinyParse.hasTitle && <div className="pf-entry-title">{cleanDisplayName(epicDestinyEntry.name)}</div>}
-                  {destinyDetail && destinyParse.intro && <div className="pf-intro" dangerouslySetInnerHTML={{ __html: wikiToHtml(destinyParse.intro, epicDestinyEntry.fields) }} />}
-                  <FeatureSectionList sections={destinyParse.sections} detail={destinyDetail} fields={epicDestinyEntry.fields} powerOf={(id) => powerMap.get(id)} panelIds={panelIds} onAddPowers={onAddPowers} />
+                  {destinyDetail && destinyParse.intro && <div className="pf-intro" dangerouslySetInnerHTML={safeHtml(wikiToHtml(destinyParse.intro, epicDestinyEntry.fields))} />}
+                  <FeatureSectionList sections={destinyParse.sections} detail={destinyDetail} fields={epicDestinyEntry.fields} powerOf={(id) => powerMap.get(id)} panelIds={panelIds} onAddPowers={onAddPowers} level={char.level} />
                 </>
               ) : (
                 <pre className="feature-text">{stripWiki(epicDestinyEntry.sourceText)}</pre>
@@ -6630,14 +7931,17 @@ export default function CharacterSheet({
   );
   const skillsCol = (
     <>
-<section className="block">
+<section className="block" data-guide="skills">
         <div className="block-head">
           <h3 className="block-title">技能（{effectiveTrained.length}）</h3>
-          <button type="button" className="def-detail-btn" onClick={() => setSkillDetailOpen(true)} title="查看每项技能的加值构成">查看详情</button>
-          <button type="button" className="mode-chip" onClick={() => setSkillDetail((p) => !p)}>
-            <span className="material-symbols-outlined mode-chip-ic">{skillDetail ? "density_small" : "density_large"}</span>
-            {skillDetail ? "简洁" : "详细"}
-          </button>
+          {/* 与「命中/伤害」板块一致：动作按钮成组收进 block-head-actions，靠 8px 间距与标题行右端对齐 */}
+          <span className="block-head-actions">
+            <button type="button" className="def-detail-btn" onClick={() => setSkillDetailOpen(true)} title="查看每项技能的加值构成">查看详情</button>
+            <button type="button" className="mode-chip" onClick={() => setSkillDetail((p) => !p)}>
+              <span className="material-symbols-outlined mode-chip-ic">{skillDetail ? "density_small" : "density_large"}</span>
+              {skillDetail ? "简洁" : "详细"}
+            </button>
+          </span>
         </div>
         {skillDetail ? (
           <>
@@ -6647,7 +7951,7 @@ export default function CharacterSheet({
               const sm = char.skillMods[s.name] ?? { race: 0, other: 0, armor: 0 };
               const hasArmor = ARMOR_PENALTY_SKILLS.has(s.name);
               const skillVersatility = hasSkillVersatility && !trained ? 1 : 0;
-              const total = stats.mods[s.ability] + stats.halfLevel + (trained ? 5 : 0) + skillVersatility + sm.race + sm.other - (hasArmor ? Math.abs(armorPenaltyFor(equippedArmorName)) : 0);
+              const total = stats.mods[s.ability] + stats.halfLevel + (trained ? 5 : 0) + skillVersatility + sm.race + customSum(char.customBonuses.skill[s.name]) - (hasArmor ? Math.abs(armorPenaltyFor(equippedArmorName)) : 0);
               return (
                 <div key={s.name} className={trained ? "skill-item trained" : "skill-item"} onClick={() => toggleTrained(s.name)} title="点击切换受训">
                   <span className="skill-check">{trained ? "✓" : ""}</span>
@@ -6659,7 +7963,7 @@ export default function CharacterSheet({
                       <label className="skill-mod" title="护甲减值（由已装备护甲自动计算）"><span>护甲</span><span className="skill-mod-minus">−</span><span className={"skill-mod-armor" + (armorPenaltyFor(equippedArmorName) !== 0 ? " pen" : "")}>{Math.abs(armorPenaltyFor(equippedArmorName))}</span></label>
                     )}
                     <label className="skill-mod" title="种族加值"><span>种族</span><input type="number" min={-20} max={50} value={sm.race} onChange={(e) => setSkillMod(s.name, "race", e.target.value)} /></label>
-                    <label className="skill-mod" title="其他加值"><span>其他</span><input type="number" min={-20} max={50} value={sm.other} onChange={(e) => setSkillMod(s.name, "other", e.target.value)} /></label>
+                    <label className="skill-mod" title="其他加值（点击展开该技能的自定义条目）"><span>其他</span><input type="number" min={-20} max={50} readOnly value={customSum(char.customBonuses.skill[s.name])} onClick={() => setSkillEditName(s.name)} onKeyDown={(e) => e.key === "Enter" && setSkillEditName(s.name)} /></label>
                   </span>
                 </div>
               );
@@ -6694,7 +7998,7 @@ export default function CharacterSheet({
               const sm = char.skillMods[s.name] ?? { race: 0, other: 0, armor: 0 };
               const hasArmor = ARMOR_PENALTY_SKILLS.has(s.name);
               const skillVersatility = hasSkillVersatility && !trained ? 1 : 0;
-              const total = stats.mods[s.ability] + stats.halfLevel + (trained ? 5 : 0) + skillVersatility + sm.race + sm.other - (hasArmor ? Math.abs(armorPenaltyFor(equippedArmorName)) : 0);
+              const total = stats.mods[s.ability] + stats.halfLevel + (trained ? 5 : 0) + skillVersatility + sm.race + customSum(char.customBonuses.skill[s.name]) - (hasArmor ? Math.abs(armorPenaltyFor(equippedArmorName)) : 0);
               return (
                 <div key={s.name} className={trained ? "skill-compact-row trained" : "skill-compact-row"} title="简略模式为静态展示，受训请在详细模式中切换">
                   <span className="sc-name">{s.name}</span>
@@ -6708,17 +8012,9 @@ export default function CharacterSheet({
 
     </>
   );
-  const leftCol = (
-    <>
-      {leftTop}
-      {combatRow}
-      {raceClassCol}
-      {skillsCol}
-    </>
-  );
   const powersCol = (
     <>
-      <section className="block">
+      <section className="block" data-guide="powers">
         <div className="block-head">
           <h3 className="block-title">威能</h3>
                     <span className="head-actions">
@@ -6746,7 +8042,7 @@ export default function CharacterSheet({
           const count = Math.max(effCount, char.powerSlots[cat.key].length);
           const customized = !isSpecial && char.powerSlotOverrides?.[cat.key] !== undefined;
           return (
-            <div key={cat.key} className="selected-group">
+            <div key={cat.key} className="selected-group" data-guide={cat.key === "atWill" ? "power-slots" : undefined}>
               <div className="sg-title">
                 {cat.key !== "utility" && cat.key !== "special" && <span className="sg-dot" style={{ background: cat.color }} />}
                 {cat.label}
@@ -6792,13 +8088,12 @@ export default function CharacterSheet({
                     const p = id ? powerMap.get(id) : undefined;
                     if (p) {
                       return (
-                        <div key={i} className={"compact-row" + (isPowerUsed(cat.key, i) ? " slot-used" : "")} onClick={() => onPowerSlotClick(cat.key, i)} title={isPowerUsed(cat.key, i) ? "已标记使用（锁定）" : "点击更换"}>
+                        <SmartHover key={i} className={"compact-row" + (isPowerUsed(cat.key, i) ? " slot-used" : "")} popClass="compact-pop" onClick={() => onPowerSlotClick(cat.key, i)} title={isPowerUsed(cat.key, i) ? "已标记使用（锁定）" : "点击更换"} pop={<EntryCard entry={p} />}>
                           <span className="cr-dot" style={{ background: cat.key === "utility" || cat.key === "special" ? (p.usage === "at-will" ? POWER_COLORS.atWill : p.usage === "encounter" ? POWER_COLORS.encounter : p.usage === "daily" ? POWER_COLORS.daily : POWER_COLORS.utility) : cat.color }} />
                           <span className="cr-name">{p.name}{p.nameEn ? " " + p.nameEn : ""}</span>
                           <span className="cr-sub">L{p.level}{p.usageZh ? " · " + p.usageZh : ""}</span>
                           <IconButton className="slot-x" title={isPowerUsed(cat.key, i) || slotMode ? "锁定" : "清空槽位"} aria-label="清空槽位" onClick={(e) => { e.stopPropagation(); if (slotMode || isPowerUsed(cat.key, i)) return; setChar((c) => ({ ...c, powerSlots: clearPowerSlot(c.powerSlots, cat.key, i) })); }}><span className="material-symbols-outlined">close</span></IconButton>
-                          <div className="compact-pop"><EntryCard entry={p} /></div>
-                        </div>
+                        </SmartHover>
                       );
                     }
                     return (
@@ -6817,12 +8112,18 @@ export default function CharacterSheet({
 
           </>
   );
-  const rightRest = (
+  // 武器组「变化伤害骰」：主手/副手是否有可调的武器、是否已调整过（收起时按钮上留一颗小圆点）
+  const weaponDieViews = [0, 1].map((slot) => weaponDieOf(slot));
+  const hasWeaponDie = weaponDieViews.some(Boolean);
+  const weaponDiceAdjusted = weaponDieViews.some((v) => (v?.step ?? 0) !== 0);
+  const equipmentCol = (
     <>
-<section className="block">
+<section className="block" data-guide="equip-slots">
         <div className="block-head">
           <h3 className="block-title">装备</h3>
-                    <span className="head-actions">
+          {/* 四颗动作胶囊放在同一个容器里：桌面端它们本来就排成一行，
+              手机端则由 .equip-head-actions 排成 2×2，不会出现「简洁」单独掉一行的情况。 */}
+          <span className="head-actions equip-head-actions">
             <button type="button" className={"mode-chip" + (slotMode === "mark" ? " active" : "")} title="开启后点击有内容的槽位切换「已使用」遮罩（再次点击解除）" onClick={() => setSlotMode((m) => (m === "mark" ? null : "mark"))}>
               <span className="mode-chip-ic">−</span>
               标记使用
@@ -6831,25 +8132,36 @@ export default function CharacterSheet({
               <span className="mode-chip-ic">⇄</span>
               与储备交换
             </button>
+            <button type="button" className="mode-chip" title="查看职业、种族、专长提供的武器、法器、防具擅长" onClick={() => setProfOpen(true)}>
+              <span className="material-symbols-outlined mode-chip-ic">workspace_premium</span>
+              擅长
+            </button>
+            <button type="button" className="mode-chip" onClick={() => setBlockDetail((p) => ({ ...p, equipment: !p.equipment }))}>
+              <span className="material-symbols-outlined mode-chip-ic">{blockDetail.equipment ? "density_small" : "density_large"}</span>
+              {blockDetail.equipment ? "简洁" : "详细"}
+            </button>
           </span>
-          <button type="button" className="mode-chip" title="查看职业、种族、专长提供的武器、法器、防具擅长" onClick={() => setProfOpen(true)}>
-            <span className="material-symbols-outlined mode-chip-ic">workspace_premium</span>
-            擅长
-          </button>
-          <button type="button" className="mode-chip" onClick={() => setBlockDetail((p) => ({ ...p, equipment: !p.equipment }))}>
-            <span className="material-symbols-outlined mode-chip-ic">{blockDetail.equipment ? "density_small" : "density_large"}</span>
-            {blockDetail.equipment ? "简洁" : "详细"}
-          </button>
         </div>
         <div className="equip-layout">
-          <nav className="equip-nav">
-            {EQUIP_GROUPS.map((g) => (
-              <button key={g.label} type="button" className="equip-nav-btn" title={g.label} onClick={() => document.getElementById("equip-g-" + g.label)?.scrollIntoView({ behavior: "smooth", block: "start" })}>{g.label.slice(0, 1)}</button>
+          {/* 分类快速抵达：竖条只有 40px 宽，所以每个分类压成两字（全名在 title / aria-label 里）；
+              滚动时高亮当前所在分组，点击留出吸顶标签页的高度再滚过去（见 jumpToEquipSection）。 */}
+          <nav className="equip-nav" aria-label="装备分类快速抵达" ref={equipNavRef} onKeyDown={onEquipNavKeyDown}>
+            {EQUIP_NAV_TARGETS.map((t) => (
+              <Fragment key={t.id}>
+                {t.sep && <span className="equip-nav-sep" aria-hidden="true" />}
+                <button
+                  type="button"
+                  className={"equip-nav-btn" + (equipSection === t.id ? " on" : "")}
+                  data-section={t.id}
+                  title={"跳转到「" + t.label + "」"}
+                  aria-label={"跳转到装备分组：" + t.label}
+                  aria-current={equipSection === t.id ? "location" : undefined}
+                  onClick={() => jumpToEquipSection(t.id)}
+                >
+                  {t.short}
+                </button>
+              </Fragment>
             ))}
-            <button type="button" className="equip-nav-btn" onClick={() => document.getElementById("equip-g-其他")?.scrollIntoView({ behavior: "smooth", block: "start" })}>他</button>
-            <button type="button" className="equip-nav-btn" title="消耗品" onClick={() => document.getElementById("equip-g-消耗品")?.scrollIntoView({ behavior: "smooth", block: "start" })}>耗</button>
-            <button type="button" className="equip-nav-btn" title="冒险装备" onClick={() => document.getElementById("equip-g-冒险装备")?.scrollIntoView({ behavior: "smooth", block: "start" })}>冒</button>
-            <button type="button" className="equip-nav-btn" title="奇物" onClick={() => document.getElementById("equip-g-奇物")?.scrollIntoView({ behavior: "smooth", block: "start" })}>奇</button>
           </nav>
           <div className="equip-groups">
         {EQUIP_GROUPS.map((g) => {
@@ -6859,7 +8171,36 @@ export default function CharacterSheet({
               <div className="sg-title">
                 {g.label}
                 <span className="sg-count">（{filled}/{g.slots.length}）</span>
+                {/* 武器组独有的「变化伤害骰」折叠按钮：控制放在组标题，展开后作为第一行出现在两把武器上方。
+                    没有武器可调、或处于简洁模式（与附魔步进条一致，简洁模式只读）时不出现。 */}
+                {g.kind === "weapon" && hasWeaponDie && blockDetail.equipment && (
+                  <button
+                    type="button"
+                    className={"die-toggle" + (weaponDiceOpen ? " on" : "")}
+                    aria-expanded={weaponDiceOpen}
+                    aria-controls="equip-weapon-dice"
+                    title={weaponDiceOpen ? "收起伤害骰等级调整" : "展开伤害骰等级调整：体型、专长、职业特性对武器伤害骰的升降"}
+                    onClick={() => setWeaponDiceOpen((v) => !v)}
+                  >
+                    <span className="material-symbols-outlined die-toggle-ic">casino</span>
+                    变化伤害骰
+                    {weaponDiceAdjusted && !weaponDiceOpen && <span className="die-toggle-dot" title="已有伤害骰等级调整" aria-hidden="true" />}
+                    <span className="material-symbols-outlined die-toggle-caret">{weaponDiceOpen ? "expand_less" : "expand_more"}</span>
+                  </button>
+                )}
               </div>
+              {g.kind === "weapon" && weaponDiceOpen && blockDetail.equipment && (
+                <div id="equip-weapon-dice" className="power-grid weapon-dice-grid">
+                  {g.slots.map((s) => {
+                    const view = weaponDieOf(s.index);
+                    return (
+                      <div className="weapon-dice-cell" key={s.index}>
+                        {view && <WeaponDieStepper view={view} onChange={(step) => setWeaponDieStep(s.index, step)} />}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
               <EquipGroupSlots
                 slots={g.slots.map((s) => char.equipmentSlots[s.index])}
                 detail={blockDetail.equipment}
@@ -6874,6 +8215,11 @@ export default function CharacterSheet({
                 levelsOf={(i) => { const id = char.equipmentSlots[g.slots[i].index]; const e = id ? itemMap.get(id) : undefined; return e ? itemLevels(e.itemLevel) : []; }}
                 enhanceOf={(i) => char.equipmentEnhance[g.slots[i].index] ?? 1}
                 onEnhance={(i, tier) => setChar((c) => ({ ...c, equipmentEnhance: { ...c.equipmentEnhance, [g.slots[i].index]: tier } }))}
+                // 伤害骰等级：只给武器组（主手/副手）——展开时在组标题下方第一行调整，收起时靠大字骰旁的小角标提示
+                weaponDieOf={g.kind === "weapon" ? (i) => weaponDieOf(g.slots[i].index) : undefined}
+                dieExpanded={weaponDiceOpen && blockDetail.equipment}
+                freeOf={(i) => isItemFree(char, slotItemId(char, g.slots[i].index))}
+                onToggleFree={(i) => setChar((p) => toggleItemFree(p, slotItemId(p, g.slots[i].index)))}
               />
             </div>
           );
@@ -6893,6 +8239,12 @@ export default function CharacterSheet({
               picker={(i) => onEquipSlotClick("wondrous", i)}
               clear={(i) => { if (slotMode) return; setChar((c) => ({ ...c, wondrousSlots: clearEquipmentSlot(c.wondrousSlots, i) })); }}
               usedOf={(i) => isEquipUsed("wondrous", i)}
+              levelsOf={(i) => { const id = char.wondrousSlots[i]; const e = id ? itemMap.get(id) : undefined; return e ? itemLevels(e.itemLevel) : []; }}
+              enhanceOf={(i) => char.extraSlotEnhance?.["wondrous:" + i] ?? 1}
+              onEnhance={(i, tier) => setChar((c) => ({ ...c, extraSlotEnhance: { ...(c.extraSlotEnhance ?? {}), ["wondrous:" + i]: tier } }))}
+              enhanceKind="level"
+              freeOf={(i) => isItemFree(char, char.wondrousSlots[i])}
+              onToggleFree={(i) => { const id = char.wondrousSlots[i]; if (id) setChar((p) => toggleItemFree(p, id)); }}
             />
           </div>
           <div id="equip-g-其他" className="equip-sub">
@@ -6910,6 +8262,12 @@ export default function CharacterSheet({
               picker={(i) => onEquipSlotClick("other", i)}
               clear={(i) => { if (slotMode) return; setChar((c) => ({ ...c, otherSlots: clearEquipmentSlot(c.otherSlots, i) })); }}
               usedOf={(i) => isEquipUsed("other", i)}
+              levelsOf={(i) => { const id = char.otherSlots[i]; const e = id ? itemMap.get(id) : undefined; return e ? itemLevels(e.itemLevel) : []; }}
+              enhanceOf={(i) => char.extraSlotEnhance?.["other:" + i] ?? 1}
+              onEnhance={(i, tier) => setChar((c) => ({ ...c, extraSlotEnhance: { ...(c.extraSlotEnhance ?? {}), ["other:" + i]: tier } }))}
+              enhanceKind="level"
+              freeOf={(i) => isItemFree(char, char.otherSlots[i])}
+              onToggleFree={(i) => { const id = char.otherSlots[i]; if (id) setChar((p) => toggleItemFree(p, id)); }}
             />
           </div>
           <div id="equip-g-消耗品" className="equip-sub">
@@ -6925,8 +8283,16 @@ export default function CharacterSheet({
               names={(i) => "消耗品 " + (i + 1)}
               items={(i) => { const id = char.consumableSlots[i]; return id ? itemMap.get(id) : undefined; }}
               picker={(i) => onEquipSlotClick("consumable", i)}
-              clear={(i) => { if (slotMode) return; setChar((c) => ({ ...c, consumableSlots: clearEquipmentSlot(c.consumableSlots, i) })); }}
+              clear={(i) => { if (slotMode) return; setChar((c) => { const q = { ...(c.consumableQty ?? {}) }; delete q[i]; return { ...c, consumableSlots: clearEquipmentSlot(c.consumableSlots, i), consumableQty: q }; }); }}
               usedOf={(i) => isEquipUsed("consumable", i)}
+              levelsOf={(i) => { const id = char.consumableSlots[i]; const e = id ? itemMap.get(id) : undefined; return e ? itemLevels(e.itemLevel) : []; }}
+              enhanceOf={(i) => char.extraSlotEnhance?.["consumable:" + i] ?? 1}
+              onEnhance={(i, tier) => setChar((c) => ({ ...c, extraSlotEnhance: { ...(c.extraSlotEnhance ?? {}), ["consumable:" + i]: tier } }))}
+              enhanceKind="level"
+              freeOf={(i) => isItemFree(char, char.consumableSlots[i])}
+              onToggleFree={(i) => { const id = char.consumableSlots[i]; if (id) setChar((p) => toggleItemFree(p, id)); }}
+              qtyOf={(i) => Math.max(1, char.consumableQty?.[i] ?? 1)}
+              onQty={(i, qty) => setChar((c) => ({ ...c, consumableQty: { ...(c.consumableQty ?? {}), [i]: Math.max(1, Math.min(999, qty)) } }))}
             />
           </div>
           <div id="equip-g-冒险装备" className="equip-sub">
@@ -6935,6 +8301,7 @@ export default function CharacterSheet({
               <span className="sg-count">（{char.adventureItems.filter(Boolean).length}/{char.adventureItems.length}）</span>
               <button type="button" className="sg-step" title="减少槽位" onClick={() => setChar((p) => ({ ...p, adventureItems: p.adventureItems.slice(0, -1) }))}>−</button>
               <button type="button" className="sg-step" title="增加槽位" onClick={() => setChar((p) => ({ ...p, adventureItems: [...p.adventureItems, { name: "", cost: 0 }] }))}>+</button>
+              <FilledTonalButton className="sg-custom-btn" aria-label="添加自定义冒险装备" title="添加自定义冒险装备（手动输入名称）" onClick={() => setChar((p) => ({ ...p, adventureItems: [...p.adventureItems, { name: "", cost: 0, custom: true }] }))}><span className="material-symbols-outlined md-mat" slot="icon">add</span>自定义</FilledTonalButton>
             </div>
             <div className="adv-list">
               {char.adventureItems.map((a, i) => (
@@ -6942,16 +8309,87 @@ export default function CharacterSheet({
                   {mode === "render" ? (
                     <>
                       {a.name && <span className="lang-chip">{a.name}</span>}
-                      {a.cost > 0 && <span className="adv-cost">{a.cost} gp</span>}
+                      {advCostText(a) && <span className="adv-cost">{advCostText(a)}</span>}
                     </>
-                  ) : (
+                  ) : a.custom ? (
                     <>
-                      <input className="lang-input adv-name-input" value={a.name} placeholder={"冒险装备 " + (i + 1)} onChange={(e) => setAdvItem(i, { name: e.target.value })} />
-                      <input className="lang-input adv-cost-input" type="number" min={0} value={a.cost || ""} placeholder="gp" onChange={(e) => setAdvItem(i, { cost: parseInt(e.target.value, 10) || 0 })} />
+                      <input className="lang-input adv-name-input" type="text" placeholder="自定义装备名" value={a.name} onChange={(e) => setAdvItem(i, { name: e.target.value })} />
+                      <span className="slot-x" title="删除此自定义项" onClick={() => setChar((p) => ({ ...p, adventureItems: p.adventureItems.filter((_, k) => k !== i) }))}>✕</span>
+                      <input className="lang-input adv-cost-input" type="number" min={0} value={a.cost || ""} placeholder="gp" onChange={(e) => setAdvItem(i, { cost: parseInt(e.target.value, 10) || 0, costCp: (parseInt(e.target.value, 10) || 0) * 100 })} />
                     </>
+                  ) : (                    <>
+                      <SmartHover
+                        className="adv-pick"
+                        popClass="wiki-ref-pop"
+                        portal
+                        title="点击从冒险装备名录选择"
+                        pop={a.id ? (() => { const en = itemMap.get(a.id); return en ? <EntryCard entry={en} /> : undefined; })() : undefined}
+                        onClick={() => openAdvPicker(i)}
+                      >
+                        {a.name ? <span className="adv-name">{a.name}</span> : <span className="adv-name adv-placeholder">＋ 选择冒险装备 {(i + 1)}</span>}
+                        {a.name && (
+                          <span className="slot-x" title="清空" onClick={(e) => { e.stopPropagation(); clearAdvItem(i); }}>✕</span>
+                        )}
+                      </SmartHover>
+                      <input className="lang-input adv-cost-input" type="number" min={0} value={a.cost || ""} placeholder="gp" onChange={(e) => setAdvItem(i, { cost: parseInt(e.target.value, 10) || 0, costCp: (parseInt(e.target.value, 10) || 0) * 100 })} />
+                    </>
+                  )}
+                  {/* 有价格才有「计不计入自动花销」可言；无价条目不给标记，免得点出一个空开关 */}
+                  {a.name && (a.cost > 0 || (a.costCp ?? 0) > 0) && (
+                    <FreeMarkToggle free={!!a.free} onToggle={() => toggleAdvItemFree(i)} />
                   )}
                 </div>
               ))}
+            </div>
+          </div>
+          <div id="equip-g-魔宠与坐骑" className="equip-sub">
+            <div className="sg-title">
+              魔宠与坐骑
+              <span className="sg-count">（本体 {char.companionBeastSlots.filter(Boolean).length}/{char.companionBeastSlots.length} · 装备 {char.companionSlots.filter(Boolean).length}/{char.companionSlots.length}）</span>
+            </div>
+            {/* 本体：生物库里的魔宠/坐骑/伙伴。卡片就是该生物的数据块本身（与主持页/词条页的怪物卡同一渲染：
+                数据块已是完整卡片，不再另加外壳），条目名由数据块标题栏呈现。
+                生物没有魔法物品的每日威能，也不进背包储备，因此不参与「标记使用 / 与储备交换」两种模式。 */}
+            <div className="companion-sec companion-sec-beast">
+              <div className="companion-sec-head" title="本体是生物库里的魔宠/坐骑/伙伴，卡片即它的生物数据；本体没有魔法物品的每日威能，也不进背包储备，因此不参与「标记使用 / 与储备交换」">
+                本体
+                <span className="sg-count">（{char.companionBeastSlots.filter(Boolean).length}/{char.companionBeastSlots.length}）</span>
+                <button type="button" className="sg-step" title="减少槽位" onClick={() => setChar((p) => ({ ...p, companionBeastSlots: resizeSlots(p.companionBeastSlots, p.companionBeastSlots.length - 1) }))}>−</button>
+                <button type="button" className="sg-step" title="增加槽位" onClick={() => setChar((p) => ({ ...p, companionBeastSlots: resizeSlots(p.companionBeastSlots, p.companionBeastSlots.length + 1) }))}>+</button>
+              </div>
+              <EquipGroupSlots
+                slots={char.companionBeastSlots}
+                detail={blockDetail.equipment}
+                names={(i) => "魔宠/坐骑 " + (i + 1)}
+                items={(i) => { const id = char.companionBeastSlots[i]; return id ? creatureMap.get(id) : undefined; }}
+                picker={(i) => setBeastPicker(i)}
+                clear={(i) => setChar((c) => ({ ...c, companionBeastSlots: clearEquipmentSlot(c.companionBeastSlots, i) }))}
+                subOf={(_i, item) => companionBeastKind(item) ?? "生物"}
+              />
+            </div>
+            {/* 装备：符咒、缰绳、马蹄铁、坐骑甲之类，沿用原有物品槽（可标记使用、可与储备交换） */}
+            <div className="companion-sec companion-sec-gear">
+              <div className="companion-sec-head">
+                装备
+                <span className="sg-count">（{char.companionSlots.filter(Boolean).length}/{char.companionSlots.length}）</span>
+                <button type="button" className="sg-step" disabled={!!slotMode} title="减少槽位" onClick={() => setChar((p) => ({ ...p, companionSlots: resizeSlots(p.companionSlots, p.companionSlots.length - 1) }))}>−</button>
+                <button type="button" className="sg-step" disabled={!!slotMode} title="增加槽位" onClick={() => setChar((p) => ({ ...p, companionSlots: resizeSlots(p.companionSlots, p.companionSlots.length + 1) }))}>+</button>
+              </div>
+              <EquipGroupSlots
+                slots={char.companionSlots}
+                detail={blockDetail.equipment}
+                names={(i) => "魔宠/坐骑装备 " + (i + 1)}
+                items={(i) => { const id = char.companionSlots[i]; return id ? itemMap.get(id) : undefined; }}
+                picker={(i) => onEquipSlotClick("companion", i)}
+                clear={(i) => { if (slotMode) return; setChar((c) => ({ ...c, companionSlots: clearEquipmentSlot(c.companionSlots, i) })); }}
+                usedOf={(i) => isEquipUsed("companion", i)}
+                levelsOf={(i) => { const id = char.companionSlots[i]; const e = id ? itemMap.get(id) : undefined; return e ? itemLevels(e.itemLevel) : []; }}
+                enhanceOf={(i) => char.extraSlotEnhance?.["companion:" + i] ?? 1}
+                onEnhance={(i, tier) => setChar((c) => ({ ...c, extraSlotEnhance: { ...(c.extraSlotEnhance ?? {}), ["companion:" + i]: tier } }))}
+                enhanceKind="level"
+                freeOf={(i) => isItemFree(char, char.companionSlots[i])}
+                onToggleFree={(i) => { const id = char.companionSlots[i]; if (id) setChar((p) => toggleItemFree(p, id)); }}
+              />
             </div>
           </div>
         </div>
@@ -6962,14 +8400,59 @@ export default function CharacterSheet({
 
 
 
+    </>
+  );
+  const moneyCol = (
+    <>
       <section className="block">
         <div className="block-head">
           <h3 className="block-title">金钱</h3>
         </div>
         <div className="money-grid">
+          {/* 标准购物：始终横跨整行；未开启时只有「标题 + 开关」一行，开启后才展开金额与等级 */}
+          <div className={"money-block money-block-wide money-block-shop" + (shopLevel !== undefined ? " is-on" : "")}>
+            <div className="money-title money-title-switch">
+              标准购物
+              <Switch
+                selected={shopLevel !== undefined}
+                onChange={(e) => {
+                  const on = Boolean((e.target as unknown as { selected: boolean }).selected);
+                  setChar((c) => ({
+                    ...c,
+                    standardShopping: on
+                      ? { level: Math.max(STANDARD_SHOPPING_MIN_LEVEL, Math.min(STANDARD_SHOPPING_MAX_LEVEL, c.level)) }
+                      : undefined,
+                  }));
+                }}
+              />
+            </div>
+            {shopLevel !== undefined && (
+              <div className="shop-row">
+                <span className="shop-total">{standardIncome.toLocaleString("zh-CN")} gp</span>
+                <span className="shop-levels">
+                  <span className="shop-level-label">起始等级</span>
+                  <button
+                    type="button"
+                    className="sg-step"
+                    title="降低购物等级"
+                    disabled={shopLevel <= STANDARD_SHOPPING_MIN_LEVEL}
+                    onClick={() => setChar((c) => (c.standardShopping ? { ...c, standardShopping: { level: Math.max(STANDARD_SHOPPING_MIN_LEVEL, c.standardShopping.level - 1) } } : c))}
+                  >−</button>
+                  <b className="shop-level-num">{shopLevel}</b>
+                  <button
+                    type="button"
+                    className="sg-step"
+                    title="提高购物等级"
+                    disabled={shopLevel >= STANDARD_SHOPPING_MAX_LEVEL}
+                    onClick={() => setChar((c) => (c.standardShopping ? { ...c, standardShopping: { level: Math.min(STANDARD_SHOPPING_MAX_LEVEL, c.standardShopping.level + 1) } } : c))}
+                  >+</button>
+                </span>
+              </div>
+            )}
+          </div>
           <div className="money-block">
             <div className="money-title">收入（累计）</div>
-            <div className="money-value">{char.money.earned.toLocaleString("zh-CN")} gp</div>
+            <div className="money-value">{(char.money.earned + standardIncome).toLocaleString("zh-CN", { maximumFractionDigits: 2 })} gp</div>
             <div className="money-add">
               <input type="number" className="money-input" value={earnInput} placeholder="新增收入" onChange={(e) => setEarnInput(e.target.value)} />
               <button type="button" className="sf-chip" onClick={addEarn}>＋ 确定</button>
@@ -6977,7 +8460,7 @@ export default function CharacterSheet({
           </div>
           <div className="money-block">
             <div className="money-title">手动花销（累计）</div>
-            <div className="money-value">{char.money.spent.toLocaleString("zh-CN")} gp</div>
+            <button type="button" className="money-value money-click" title="点击查看/编辑手动花销明细" onClick={() => setSpendOpen(true)}>{manualSpentTotal.toLocaleString("zh-CN", { maximumFractionDigits: 2 })} gp</button>
             <div className="money-add">
               <input type="number" className="money-input" value={spendInput} placeholder="新增花销" onChange={(e) => setSpendInput(e.target.value)} />
               <button type="button" className="sf-chip" onClick={addSpend}>＋ 确定</button>
@@ -6985,15 +8468,19 @@ export default function CharacterSheet({
           </div>
           <div className="money-block">
             <div className="money-title">自动花销</div>
-            <button type="button" className="money-value money-click" title="点击查看各项累计明细" onClick={() => setAutoCostOpen(true)}>{autoTotal.toLocaleString("zh-CN")} gp</button>
+            <button type="button" className="money-value money-click" title="点击查看各项累计明细" onClick={() => setAutoCostOpen(true)}>{autoTotal.toLocaleString("zh-CN", { maximumFractionDigits: 2 })} gp</button>
           </div>
           <div className="money-block">
             <div className="money-title">余额</div>
-            <div className={"money-value" + (moneyBalance < 0 ? " negative" : "")}>{moneyBalance.toLocaleString("zh-CN")} gp</div>
+            <div className={"money-value" + (moneyBalance < 0 ? " negative" : "")}>{moneyBalance.toLocaleString("zh-CN", { maximumFractionDigits: 2 })} gp</div>
           </div>
         </div>
       </section>
 
+    </>
+  );
+  const ritualsCol = (
+    <>
       <section className="block ritual-block">
         <div className="block-head">
           <h3 className="block-title">{ritualKind === "practice" ? "武术奥义" : "仪式"}</h3>
@@ -7018,7 +8505,9 @@ export default function CharacterSheet({
           </button>
         </div>
         {((char.ritualSlots ?? []).filter(Boolean).length === 0) && (char.classGrantedRitualIds ?? []).length === 0 && (
-          <p className="hint">{ritualKind === "practice" ? "尚未掌握任何武术奥义。掌握武术奥义需要「奥义学习」专长，且需满足等级与关键技能受训要求，成本按市场价格计入自动花销。" : "尚未学会任何仪式。学会仪式需要「仪式施法者」专长，学习成本按市场价格计入自动花销。"}</p>
+          <p className="hint">{ritualKind === "practice"
+            ? "尚未掌握任何武术奥义。掌握武术奥义需要「奥义学习」专长，且需满足等级与关键技能受训要求，成本按市场价格计入自动花销。"
+            : "尚未学会任何仪式。学会仪式需要「仪式施法者」专长，学习成本按市场价格计入自动花销。"}</p>
         )}
         {blockDetail.rituals ? (
           <div className="ritual-list">
@@ -7040,7 +8529,8 @@ export default function CharacterSheet({
                           {r.keySkill ? " · 关键技能 " + r.keySkill : ""}
                         </span>
                       </div>
-                      {price > 0 && <span className="ritual-cost" title="市场价格（计入自动花销）">{price.toLocaleString("zh-CN")} gp</span>}
+                      <FreeMarkToggle free={isRitualFree(char, r.id)} onToggle={() => setChar((p) => toggleRitualFreeId(p, r.id))} />
+                      {price > 0 && <span className="ritual-cost" title={ritualCostTitle(r.id)}>{price.toLocaleString("zh-CN")} gp</span>}
                       <span className="gr-badge" title="来源职业特性">{char.classGrantedRitualSources?.[r.id] ?? "赠送"}</span>
                     </div>
                   );
@@ -7066,7 +8556,8 @@ export default function CharacterSheet({
                         {r.keySkill ? " · 关键技能 " + r.keySkill : ""}
                       </span>
                     </div>
-                    {price > 0 && <span className="ritual-cost" title="市场价格（计入自动花销）">{price.toLocaleString("zh-CN")} gp</span>}
+                    <FreeMarkToggle free={isRitualFree(char, r.id)} onToggle={() => setChar((p) => toggleRitualFreeId(p, r.id))} />
+                    {price > 0 && <span className="ritual-cost" title={ritualCostTitle(r.id)}>{price.toLocaleString("zh-CN")} gp</span>}
                     {mode === "edit" && (
                       <button type="button" className="ritual-remove" title="清空槽位" onClick={(e) => { e.stopPropagation(); clearRitualSlotAt(i); }}>×</button>
                     )}
@@ -7074,7 +8565,7 @@ export default function CharacterSheet({
                 );
               }
               return (
-                <button key={i} type="button" className="compact-empty" onClick={() => openRitualPicker(i)}>＋ {ritualKind === "practice" ? "选择武术奥义" : "选择仪式"}</button>
+                <button key={i} type="button" className="compact-empty ritual-add" onClick={() => openRitualPicker(i)}>＋ {ritualKind === "practice" ? "选择武术奥义" : "选择仪式"}</button>
               );
             })}
           </div>
@@ -7084,7 +8575,7 @@ export default function CharacterSheet({
               <div className="granted-rituals">
                 {grantedRitualEntries.map((r) => (
                   <div key={r.id} className="ritual-detail-item gr-item" title={"职业特性「" + (char.classGrantedRitualSources?.[r.id] ?? "") + "」赠送（不占用仪式槽位）"}>
-                    <EntryCard entry={r} />
+                    <EntryCard entry={r} action={<FreeMarkToggle free={isRitualFree(char, r.id)} onToggle={() => setChar((p) => toggleRitualFreeId(p, r.id))} />} />
                     <span className="gr-badge" title="来源职业特性">{char.classGrantedRitualSources?.[r.id] ?? "赠送"}</span>
                   </div>
                 ))}
@@ -7096,7 +8587,7 @@ export default function CharacterSheet({
               if (r) {
                 return (
                   <div key={i} className="ritual-detail-item" onClick={() => mode === "edit" && openRitualPicker(i)} title={mode === "edit" ? "点击更换" : undefined}>
-                    <EntryCard entry={r} />
+                    <EntryCard entry={r} action={<FreeMarkToggle free={isRitualFree(char, r.id)} onToggle={() => setChar((p) => toggleRitualFreeId(p, r.id))} />} />
                   </div>
                 );
               }
@@ -7110,7 +8601,11 @@ export default function CharacterSheet({
           </div>
         )}
       </section>
-      <section className="block theme-block">
+    </>
+  );
+  const themeCol = (
+    <>
+      <section className="block theme-block" data-guide="theme">
         <div className="block-head">
           <h3 className="block-title">主题</h3>
           {themeEntry && <span className="theme-source">[{themeEntry.source}]</span>}
@@ -7186,9 +8681,21 @@ export default function CharacterSheet({
       </section>
     </>
   );
+  // 备注：与速览页「备注」共用同一份数据，两边写下的内容互相可见。
+  // 板块本身只给标题与胶囊，不写空态说明 —— 末尾那枚「＋ 添加备注」就是入口。
+  const noteCol = (
+    <>
+      <section className="block note-block" data-guide="note">
+        <div className="block-head">
+          <h3 className="block-title">备注</h3>
+        </div>
+        <NoteChips char={char} setChar={setChar} />
+      </section>
+    </>
+  );
   const featsCol = (
     <>
-      <section className="block feats-block">
+      <section className="block feats-block" data-guide="feat-slots">
         <div className="block-head">
           <h3 className="block-title">专长</h3>
           <button type="button" className="mode-chip" onClick={() => setBlockDetail((p) => ({ ...p, feats: !p.feats }))}>
@@ -7240,15 +8747,12 @@ export default function CharacterSheet({
                 const f = id ? featMap.get(id) : undefined;
                 if (f) {
                   return (
-                    <div key={i} className="compact-row feat-line" onClick={() => openFeatPicker(i)} title="点击更换">
+                    <SmartHover key={i} className="compact-row feat-line" popClass="compact-pop" onClick={() => openFeatPicker(i)} title="点击更换" pop={<EntryCard entry={f} lookup={wikiLookup} />}>
                       <span className="cr-dot" style={{ background: FEAT_COLOR }} />
                       <span className="cr-name">{f.name}：</span>
                       <span className="cr-sub">{compactFeatText(f)}</span>
                       <IconButton className="slot-x" title="清空槽位" aria-label="清空槽位" onClick={(e) => { e.stopPropagation(); setChar((c) => ({ ...c, featSlots: clearFeatSlot(c.featSlots, i) })); }}><span className="material-symbols-outlined">close</span></IconButton>
-                      <div className="compact-pop">
-                        <EntryCard entry={f} lookup={wikiLookup} />
-                      </div>
-                    </div>
+                    </SmartHover>
                   );
                 }
                 return (
@@ -7266,12 +8770,11 @@ export default function CharacterSheet({
                 const f = featMap.get(id);
                 if (!f) return null;
                 return (
-                  <div key={id} className="compact-row gf-item feat-line" title="奖励专长（不占用常规专长槽位）">
+                  <SmartHover key={id} className="compact-row gf-item feat-line" popClass="compact-pop" title="奖励专长（不占用常规专长槽位）" pop={<EntryCard entry={f} lookup={wikiLookup} />}>
                     <span className="cr-dot" style={{ background: FEAT_COLOR }} />
                     <span className="cr-name">{f.name}：</span>
                     <span className="cr-sub">{compactFeatText(f)}</span>
-                    <div className="compact-pop"><EntryCard entry={f} lookup={wikiLookup} /></div>
-                  </div>
+                  </SmartHover>
                 );
               })}
             </div>
@@ -7280,35 +8783,62 @@ export default function CharacterSheet({
       </section>
     </>
   );
-const rightCol = (
-    <>
-      {powersCol}
-      {rightRest}
-    </>
-  );
+  // 板块节点表：顺序与栏位由「设置 → 自定义人物板块」决定（lib/sheetLayout），此处只做 id → 节点映射
+  const panelNodes: Record<SheetPanelId, ReactNode> = {
+    info: topCol,
+    stats: leftTop,
+    hit: hitCol,
+    damage: damageCol,
+    powers: powersCol,
+    feats: featsCol,
+    skills: skillsCol,
+    race: raceCol,
+    class: classCol,
+    paragon: paragonCol,
+    epic: epicCol,
+    equipment: equipmentCol,
+    money: moneyCol,
+    rituals: ritualsCol,
+    theme: themeCol,
+    note: noteCol,
+  };
+  const panelNode = (id: SheetPanelId) => <Fragment key={id}>{panelNodes[id]}</Fragment>;
 
 return (
     <div className="sheet">
       {layout === "double" ? (
         <div className="layout-double">
-          <div className="layout-top-row">
-            <div className="lt-cell">{topCol}</div>
-            <div className="lt-cell">{leftTop}</div>
-          </div>
-          {combatRow}
-          <div className="col-left">
-            {powersCol}
-            {featsCol}
-            {skillsCol}
-            {raceClassCol}
-          </div>
-          <div className="col-right">{rightRest}</div>
+          {sheetLayout.double.top.length > 0 && (
+            <div className="layout-top-row">
+              {sheetLayout.double.top.map((id) => (
+                // 顶部区自身两列并排（顶部组合固定为 角色信息 | 角色数值，不可调整）
+                <div key={id} className={panelMeta(id).wide ? "lt-cell lt-cell-wide" : "lt-cell"}>
+                  {panelNodes[id]}
+                </div>
+              ))}
+            </div>
+          )}
+          {/* 两列始终保留：某一栏被搬空时，另一栏的板块仍留在原来那一侧 */}
+          <div className="col-left">{sheetLayout.double.left.map(panelNode)}</div>
+          <div className="col-right">{sheetLayout.double.right.map(panelNode)}</div>
         </div>
       ) : (
         <>
-          {topCol}
-          {leftCol}
-          {rightCol}
+          {/* 手机端：MD3 Primary Tabs 分组切换（选中项由 primary 色胶囊指示器标出）。
+              吸顶是为了滚到板块底部时仍能换组，不必先滚回顶部 */}
+          {activeGroup && (
+            <div className="mob-tabsbar" data-tour="sheet-tabs" ref={tabsBarRef}>
+              <Tabs aria-label="车卡页面板块分组" onChange={onTabsChange}>
+                {SHEET_PANEL_GROUPS.map((g) => (
+                  <PrimaryTab key={g.id}>{g.label}</PrimaryTab>
+                ))}
+              </Tabs>
+            </div>
+          )}
+          {/* display:contents 让这层不生成盒子，板块仍直接参与 .sheet 的 flex 间距 */}
+          <div role="tabpanel" aria-label={activeGroup ? activeGroup.label : undefined} style={{ display: "contents" }}>
+            {singlePanelIds.map(panelNode)}
+          </div>
         </>
       )}
 
@@ -7334,6 +8864,8 @@ return (
               classGrantedFeatIds: [],
               classGrantedRitualIds: [],
               classGrantedRitualSources: {},
+              // 换职业后旧的混职防御选择不再适用：清空，按新职业的第一项选项重新计算
+              hybridDefenseChoices: {},
               powerSlots: slots,
               powerPoints: hybridPowerPoints({ classId: ids[0], classId2: ids[1], powerSlots: slots }, resolveClassId, resolvePowerId) ?? psionicPowerPoints(ids[0], p.level) ?? p.powerPoints,
             };
@@ -7351,12 +8883,15 @@ return (
             // 若所选条目本身是亚种（如「金矮人」），自动转为父种族的种族身份并应用对应亚种状态（显示父种族面板）
             const subInfo = race ? parseSubraceInfo(race.sourceText) : undefined;
             const baseRace = subInfo ? races.find((x) => (x.name + " " + (x.nameEn ?? "")).trim() === subInfo.baseRaceName) : undefined;
+            // 换种族时按新种族的默认语言重填语言槽（这是用户主动换种族，覆盖是有意的）
+            const seeded = parseRaceAutofill((baseRace ?? race)?.sourceText ?? "").languages;
+            const languages = seeded.length ? seeded : [""];
             if (race && baseRace) {
               const applied: Record<string, boolean> = {};
               for (const b of subInfo!.benefits) applied[b.title] = true;
-              setChar({ ...char, raceId: baseRace.id, subraceId: race.id, subraceBenefits: applied, raceSwaps: {}, vision: baseRace?.vision, size: baseRace?.size ?? char.size });
+              setChar({ ...char, languages, raceId: baseRace.id, subraceId: race.id, subraceBenefits: applied, raceSwaps: {}, raceElementalSoul: undefined, vision: baseRace?.vision, size: baseRace?.size ?? char.size });
             } else {
-              setChar({ ...char, raceId: id, subraceId: undefined, subraceBenefits: {}, raceSwaps: {}, vision: race?.vision, size: race?.size ?? char.size });
+              setChar({ ...char, languages, raceId: id, subraceId: undefined, subraceBenefits: {}, raceSwaps: {}, raceElementalSoul: undefined, vision: race?.vision, size: race?.size ?? char.size });
             }
             setSubraceOpen(false);
           }}
@@ -7370,11 +8905,14 @@ return (
           title="选择典范之道"
           entries={paragonPaths}
           selectedId={char.paragonPathId}
-          onSelect={(id) => setChar({ ...char, paragonPathId: id })}
-          onClear={() => setChar({ ...char, paragonPathId: undefined })}
+          onSelect={(id) => {
+            const path = paragonPaths.find((p) => p.id === id);
+            setChar((p) => applyParagonPick(p, path, { relations, powerById: powerMap }));
+          }}
+          onClear={() => setChar((p) => applyParagonPick(p, undefined, { relations, powerById: powerMap }))}
           onClose={() => setPicker(null)}
           renderSub={(e) => e.prerequisite}
-          restrict={{ level: char.level, raceNames: restrictNames.raceNames, classNames: restrictNames.classNames, myNames: restrictNames.myNames }}
+          prereq={prereqCtx}
         />
       )}
       {picker === "epic" && (
@@ -7386,7 +8924,7 @@ return (
           onClear={() => setChar({ ...char, epicDestinyId: undefined })}
           onClose={() => setPicker(null)}
           renderSub={(e) => e.prerequisite}
-          restrict={{ level: char.level, raceNames: restrictNames.raceNames, classNames: restrictNames.classNames, myNames: restrictNames.myNames }}
+          prereq={prereqCtx}
         />
       )}
       {picker === "theme" && (
@@ -7408,8 +8946,12 @@ return (
           classEntry={classEntry}
           classEntry2={classEntry2}
           raceEntry={raceEntry}
+          pathEntry={slotLevelInfo.isParagon ? paragonPathEntry : slotLevelInfo.isLegendary ? epicDestinyEntry : undefined}
+          pathPowerIds={slotLevelInfo.isParagon ? paragonPowerIdSet : slotLevelInfo.isLegendary ? epicPowerIdSet : undefined}
+          poolLabel={slotLevelInfo.isLegendary ? "传奇天命" : "典范之道"}
           category={slotPicker.cat === "atWill" ? "at-will" : slotPicker.cat}
           currentLevel={char.level}
+          fixedLevel={slotLevelInfo.fixed}
           currentId={char.powerSlots[slotPicker.cat][slotPicker.index] || undefined}
           onSelect={(id) => setChar((p) => {
             const powerSlots = setPowerSlot(p.powerSlots, slotPicker.cat, slotPicker.index, id);
@@ -7417,15 +8959,19 @@ return (
             return { ...p, powerSlots, ...(rec !== undefined ? { powerPoints: rec } : {}) };
           })}
           onClear={() => setChar((p) => {
-            const powerSlots = clearPowerSlot(p.powerSlots, slotPicker.cat, slotPicker.index);
-            const rec = slotPicker.cat === "atWill" ? hybridPowerPoints({ ...p, powerSlots }, resolveClassId, resolvePowerId) : undefined;
-            return { ...p, powerSlots, ...(rec !== undefined ? { powerPoints: rec } : {}) };
+            const clearedId = p.powerSlots[slotPicker.cat][slotPicker.index] ?? "";
+            // 手动清空典范槽位时忘掉自动授予记录，避免升级时又被补回来
+            const base = clearedId ? forgetParagonGrant(p, clearedId) : p;
+            const powerSlots = clearPowerSlot(base.powerSlots, slotPicker.cat, slotPicker.index);
+            const rec = slotPicker.cat === "atWill" ? hybridPowerPoints({ ...base, powerSlots }, resolveClassId, resolvePowerId) : undefined;
+            return { ...base, powerSlots, ...(rec !== undefined ? { powerPoints: rec } : {}) };
           })}
           onClose={() => setSlotPicker(null)}
         />
       )}
       {slotPicker?.kind === "feat" && (
         <FeatSlotPicker
+          prereq={prereqCtx}
           entries={feats}
           allRaces={races}
           allClasses={classes}
@@ -7487,23 +9033,33 @@ return (
       {equipPicker && (
         <ItemSlotPicker
           entries={items}
-          slotName={equipPicker.kind === "fixed" ? EQUIPMENT_SLOTS[equipPicker.index] ?? "" : equipPicker.kind === "other" ? "其他" : equipPicker.kind === "consumable" ? "消耗品" : "奇物"}
-          currentId={equipPicker.kind === "fixed" ? char.equipmentSlots[equipPicker.index] : equipPicker.kind === "other" ? char.otherSlots[equipPicker.index] : equipPicker.kind === "consumable" ? char.consumableSlots[equipPicker.index] : char.wondrousSlots[equipPicker.index]}
-          onSelect={(id) => setChar((p) => ({
-            ...p,
-            equipmentSlots: equipPicker.kind === "fixed" ? setEquipmentSlot(p.equipmentSlots, equipPicker.index, id) : p.equipmentSlots,
-            otherSlots: equipPicker.kind === "other" ? setEquipmentSlot(p.otherSlots, equipPicker.index, id) : p.otherSlots,
-            consumableSlots: equipPicker.kind === "consumable" ? setEquipmentSlot(p.consumableSlots, equipPicker.index, id) : p.consumableSlots,
-            wondrousSlots: equipPicker.kind === "wondrous" ? setEquipmentSlot(p.wondrousSlots, equipPicker.index, id) : p.wondrousSlots,
-          }))}
-          onClear={() => setChar((p) => ({
-            ...p,
-            equipmentSlots: equipPicker.kind === "fixed" ? clearEquipmentSlot(p.equipmentSlots, equipPicker.index) : p.equipmentSlots,
-            otherSlots: equipPicker.kind === "other" ? clearEquipmentSlot(p.otherSlots, equipPicker.index) : p.otherSlots,
-            consumableSlots: equipPicker.kind === "consumable" ? clearEquipmentSlot(p.consumableSlots, equipPicker.index) : p.consumableSlots,
-            wondrousSlots: equipPicker.kind === "wondrous" ? clearEquipmentSlot(p.wondrousSlots, equipPicker.index) : p.wondrousSlots,
-          }))}
+          slotName={equipPicker.kind === "fixed" ? EQUIPMENT_SLOTS[equipPicker.index] ?? "" : EQUIP_KIND_LABEL[equipPicker.kind]}
+          currentLevel={char.level}
+          currentId={equipSlotsOf(char, equipPicker.kind)[equipPicker.index]}
+          onSelect={(id) => setChar((p) => ({ ...p, ...equipKindPatch(equipPicker.kind, setEquipmentSlot(equipSlotsOf(p, equipPicker.kind), equipPicker.index, id)) }))}
+          onClear={() => setChar((p) => ({ ...p, ...equipKindPatch(equipPicker.kind, clearEquipmentSlot(equipSlotsOf(p, equipPicker.kind), equipPicker.index)) }))}
           onClose={() => setEquipPicker(null)}
+        />
+      )}
+      {advPicker !== null && (
+        <ItemSlotPicker
+          entries={items}
+          slotName="冒险装备"
+          currentLevel={char.level}
+          currentId={char.adventureItems[advPicker]?.id}
+          onSelect={pickAdvItem}
+          onClear={() => { clearAdvItem(advPicker); setAdvPicker(null); }}
+          onClose={() => setAdvPicker(null)}
+        />
+      )}
+      {beastPicker !== null && (
+        <CompanionBeastPicker
+          entries={creatures}
+          slotName={"魔宠/坐骑 " + (beastPicker + 1)}
+          currentId={char.companionBeastSlots[beastPicker]}
+          onSelect={(id) => setChar((p) => ({ ...p, companionBeastSlots: setEquipmentSlot(p.companionBeastSlots, beastPicker, id) }))}
+          onClear={() => setChar((p) => ({ ...p, companionBeastSlots: clearEquipmentSlot(p.companionBeastSlots, beastPicker) }))}
+          onClose={() => setBeastPicker(null)}
         />
       )}
       {swapPicker &&
@@ -7540,11 +9096,13 @@ return (
           refMods={refMods}
           willMods={willMods}
           classDefSources={classDefSources}
+          customDefense={char.customBonuses?.defense ?? { ac: [], fort: [], ref: [], will: [] }}
+          onChangeDefense={setDefenseCustom}
           cls={cls}
           raceDefs={raceDefs}
           acKey={activeAcKey}
           heavyArmor={isHeavyArmor(char)}
-          className={classEntry ? cleanDisplayName(classEntry.name) : undefined}
+          className={classDetailLabel}
           raceName={raceEntry ? cleanDisplayName(raceEntry.name) : undefined}
           onClose={() => setDefDetailOpen(false)}
         />
@@ -7552,6 +9110,7 @@ return (
       {abilityDetailOpen && (
         <AbilityDetailDialog
           abilities={char.abilities}
+          purchase={purchaseScores}
           bonus={bonus}
           effective={effectiveAbilities}
           mods={stats.mods}
@@ -7561,7 +9120,7 @@ return (
       )}
       {lifeDetailOpen && (
         <LifeDetailDialog
-          className={classEntry ? cleanDisplayName(classEntry.name) : undefined}
+          className={classDetailLabel}
           maxHpTotal={maxHpTotal}
           bloodiedTotal={bloodiedTotal}
           surgeValueTotal={surgeValueTotal}
@@ -7572,6 +9131,7 @@ return (
           level={char.level}
           conMod={stats.mods.con}
           baseSurges={cls?.surges ?? 0}
+          surgesFixed={cls?.surgesFixed ?? false}
           hpBonus={hpBonus}
           surgeBonus={surgeBonus}
           surgeValueBonus={surgeValueBonus}
@@ -7585,6 +9145,8 @@ return (
           speedMods={char.speedMods}
           primalSpeed={primalPredatorSpeed}
           armorSpeed={equippedArmorSpeedPen}
+          custom={char.customBonuses?.speed ?? []}
+          onChangeCustom={setSpeedCustom}
           onClose={() => setSpeedDetailOpen(false)}
         />
       )}
@@ -7592,8 +9154,8 @@ return (
         <InitiativeDetailDialog
           dexMod={stats.mods.dex}
           halfLevel={stats.halfLevel}
-          other={char.initMods.other}
-          total={stats.initiative + char.initMods.other}
+          custom={char.customBonuses?.init ?? []}
+          onChangeCustom={setInitCustom}
           onClose={() => setInitDetailOpen(false)}
         />
       )}
@@ -7601,6 +9163,49 @@ return (
         <SkillDetailDialog
           blocks={skillDetailBlocks}
           onClose={() => setSkillDetailOpen(false)}
+        />
+      )}
+      {skillEditName && (
+        <SkillEditDialog
+          name={skillEditName}
+          block={skillDetailBlocks.find((b) => b.label === skillEditName)}
+          entries={char.customBonuses.skill[skillEditName] ?? []}
+          onChange={(entries) => setSkillCustom(skillEditName, entries)}
+          onClose={() => setSkillEditName(null)}
+        />
+      )}
+      {perceptionDetailOpen && (
+        <PerceptionDetailDialog
+          passiveInsight={perceptionPassive.passiveInsight}
+          passivePerception={perceptionPassive.passivePerception}
+          perceptionSkill={perceptionPassive.perceptionSkill}
+          insightSkill={perceptionPassive.insightSkill}
+          custom={char.customBonuses?.perception ?? { passivePerception: [], passiveInsight: [] }}
+          onChangeCustom={setPerceptionCustom}
+          onClose={() => setPerceptionDetailOpen(false)}
+        />
+      )}
+      {boostDialog && (
+        <AbilityBoostDialog
+          level={boostDialog.level}
+          kind={boostDialog.kind}
+          before={boostDialog.before}
+          after={boostDialog.after}
+          racial={bonus}
+          initialPicks={boostDialog.initialPicks}
+          onConfirm={confirmAbilityBoost}
+          onManage={() => { setBoostDialog(null); setGrowthOpen(true); }}
+          onDismiss={() => setBoostDialog(null)}
+        />
+      )}
+      {growthOpen && (
+        <AbilityGrowthDialog
+          level={char.level}
+          base={purchaseScores}
+          growth={char.abilityGrowth}
+          editable={mode === "edit"}
+          onToggle={toggleAbilityGrowth}
+          onClose={() => setGrowthOpen(false)}
         />
       )}
       {alignmentOpen && (
@@ -7698,14 +9303,41 @@ return (
         />
       )}
       {autoCostOpen && (
-        <SheetDialog open headline="自动花销明细" sub={"合计 " + autoTotal.toLocaleString("zh-CN") + " gp"} onClose={() => setAutoCostOpen(false)}>
+        <SheetDialog open headline="自动花销明细" sub={"合计 " + autoTotal.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) + " gp"} onClose={() => setAutoCostOpen(false)}>
           <div className="money-detail-list">
-            {autoCosts.map((x) => (
-              <div key={x.label} className="money-row"><span>{x.label}</span><span>{x.cost.toLocaleString("zh-CN")} gp</span></div>
+            {autoCosts.map((x, i) => (
+              <div key={i} className="money-row"><span>{x.label}</span><span>{x.cost.toLocaleString("zh-CN", { maximumFractionDigits: 2 })} gp</span></div>
             ))}
             {autoCosts.length === 0 && <p className="hint">暂无自动花销</p>}
           </div>
-          <div className="money-detail-total">合计：{autoTotal.toLocaleString("zh-CN")} gp</div>
+          <div className="money-detail-total">合计：{autoTotal.toLocaleString("zh-CN", { maximumFractionDigits: 2 })} gp</div>
+        </SheetDialog>
+      )}
+      {spendOpen && (
+        <SheetDialog
+          open
+          headline="手动花销明细"
+          sub={"合计 " + manualSpentTotal.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) + " gp"}
+          onClose={() => setSpendOpen(false)}
+          actions={<button type="button" className="sf-chip" onClick={() => setChar((p) => ({ ...p, money: { ...p.money, spentEntries: [...(p.money.spentEntries ?? []), { id: uid(), label: "", amount: 0 }] } }))}>＋ 新增条目</button>}
+        >
+          <div className="money-detail-list">
+            {(char.money.spentEntries ?? []).map((e) => (
+              <div key={e.id} className="money-row money-edit-row">
+                <input className="lang-input money-edit-label" type="text" placeholder="备注（可选）" value={e.label} onChange={(ev) => editSpendEntry(e.id, { label: ev.target.value })} />
+                <input className="lang-input money-edit-amount" type="number" min={0} value={e.amount || ""} placeholder="gp" onChange={(ev) => editSpendEntry(e.id, { amount: Math.max(0, Number(ev.target.value) || 0) })} />
+                <span className="slot-x" title="删除此条目" onClick={() => removeSpendEntry(e.id)}>✕</span>
+              </div>
+            ))}
+            {char.money.spent > 0 && (
+              <div className="money-row money-edit-row">
+                <span className="money-edit-label money-legacy-label">历史累计（旧版记录，未拆分）</span>
+                <input className="lang-input money-edit-amount" type="number" min={0} value={char.money.spent} onChange={(ev) => setChar((p) => ({ ...p, money: { ...p.money, spent: Math.max(0, Number(ev.target.value) || 0) } }))} />
+              </div>
+            )}
+            {(char.money.spentEntries ?? []).length === 0 && char.money.spent === 0 && <p className="hint">暂无手动花销。可用「新增花销」输入框或下方「新增条目」添加。</p>}
+          </div>
+          <div className="money-detail-total">合计：{manualSpentTotal.toLocaleString("zh-CN", { maximumFractionDigits: 2 })} gp</div>
         </SheetDialog>
       )}
       {ritualPickerSlot !== null && (
@@ -7720,7 +9352,7 @@ return (
         />
       )}
       {buyPresetOpen && (
-        <SheetDialog open headline="快速购点（22 点预设）" onClose={() => setBuyPresetOpen(false)}>
+        <SheetDialog open headline="快捷购点（22 点预设）" onClose={() => setBuyPresetOpen(false)}>
           <div className="preset-sorter" title="拖动按钮调整属性取值顺序">
             {presetOrder.map((k, i) => (
               <button

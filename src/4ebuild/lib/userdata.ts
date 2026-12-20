@@ -1,3 +1,4 @@
+import { platform } from "@platform";
 import type { Entry } from "../data/types";
 import { safeSetItem, uid } from "./storage";
 
@@ -38,9 +39,9 @@ export const POOL_ICONS: string[] = [
 ];
 export const DEFAULT_POOL_ICON = "extension";
 
-const POOLS_KEY = "kcc.homebrewPools.v1";
+const POOLS_KEY = "4enext.homebrewPools.v1";
 // 旧扁平存储（Phase C 早期版本），用于一次性迁移。
-const LEGACY_KEY = "kcc.userEntries.v1";
+const LEGACY_KEY = "4enext.userEntries.v1";
 
 function isEntryLike(e: unknown): e is Entry {
   if (!e || typeof e !== "object") return false;
@@ -92,7 +93,7 @@ function savePools(pools: HomebrewPool[]): boolean {
 function loadLegacy(): HomebrewPool[] {
   const pools: HomebrewPool[] = [];
   try {
-    const raw = localStorage.getItem(LEGACY_KEY);
+    const raw = platform.storage.getItem(LEGACY_KEY);
     if (raw) {
       const arr = JSON.parse(raw);
       if (Array.isArray(arr)) {
@@ -101,7 +102,7 @@ function loadLegacy(): HomebrewPool[] {
           pools.push(newPool("个人池", ents));
           savePools(pools);
           try {
-            localStorage.removeItem(LEGACY_KEY);
+            platform.storage.removeItem(LEGACY_KEY);
           } catch {
             /* 忽略 */
           }
@@ -117,7 +118,7 @@ function loadLegacy(): HomebrewPool[] {
 /** 读取全部包（含禁用）。不存在则返回 []（并尝试迁移旧扁平数据）。 */
 export function loadPools(): HomebrewPool[] {
   try {
-    const raw = localStorage.getItem(POOLS_KEY);
+    const raw = platform.storage.getItem(POOLS_KEY);
     if (raw) {
       const arr = JSON.parse(raw);
       if (Array.isArray(arr)) return arr.filter(isPool);

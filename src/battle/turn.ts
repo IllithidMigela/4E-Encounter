@@ -2,7 +2,7 @@
 // 约定：纯函数、不突变入参、不触达 React 状态；副作用（setCombatants/setTurnIndex/日志）仍由 App 编排。
 
 import type { Combatant } from "../types";
-import { clearExpiredAuraConditions, forcedMoveReach, isDead, type Point } from "../engine";
+import { clearExpiredAuraConditions, forcedMoveReach, isDead, type DamageOpts, type Point } from "../engine";
 import { applyOngoingAtTurnStart, applyRegenAtTurnStart, rollSavesAtTurnEnd } from "./resolve";
 
 /** 计算下一个行动者（纯函数）：从 turnIndex 下一位起循环，跳过已死棋子；全灭则停在原下一位。
@@ -43,30 +43,40 @@ export function expiredConditionTargets(combatants: Combatant[], actorCid: strin
  * 语义保持原样：
  * - ongoingOnly：仅持续伤害 on 原始 c（App 的「持续伤害致死」判定用，不含再生，行为与改前一致）；
  * - curState：再生+持续伤害 最终状态（死亡豁免状态判定用）。 */
-export function settleTurnStart(c: Combatant): {
+/** 回合开始顺序（万律：持续伤害与再生可由生物自选先后）。 */
+export type TurnStartOrder = "regen-first" | "damage-first";
+
+export function settleTurnStart(c: Combatant, damageOpts?: DamageOpts, order: TurnStartOrder = "regen-first"): {
   regenHealed: number;
   ongoingTotal: number;
   ongoingParts: string[];
   ongoingOnly: Combatant;
   curState: Combatant;
 } {
+  const od = applyOngoingAtTurnStart(c, damageOpts);
+  if (order === "damage-first") {
+    // 先伤害后再生：伤害后生命 ≤0，再生按万律不生效。
+    const regen = applyRegenAtTurnStart(od.next);
+    return { regenHealed: regen.healed, ongoingTotal: od.total, ongoingParts: od.parts, ongoingOnly: od.next, curState: regen.next };
+  }
   const regen = applyRegenAtTurnStart(c);
-  const od = applyOngoingAtTurnStart(c);
-  const curState = applyOngoingAtTurnStart(regen.next).next;
+  const curState = applyOngoingAtTurnStart(regen.next, damageOpts).next;
   return { regenHealed: regen.healed, ongoingTotal: od.total, ongoingParts: od.parts, ongoingOnly: od.next, curState };
 }
 
 /** 回合结束豁免的纯计算（复用 resolve.rollSavesAtTurnEnd）：先把「无持续伤害」短路与掷骰封装为一体。
- * hasOngoing=false 表示无持续伤害（App 据此走「无可豁免」分支）；否则返回逐项骰面/成功数/豁免后状态。 */
-export function rollEndSaves(c: Combatant, d20: () => number): {
+ * hasOngoing=false 表示无持续伤害（App 据此走「无可豁免」分支）；否则返回逐项骰面/成功数/豁免后状态。
+ * saveMod：豁免骰修正（P0-8，来源为已挂载效果 saveMods）。 */
+export function rollEndSaves(c: Combatant, d20: () => number, saveMod = 0): {
   hasOngoing: boolean;
   rolls: { d20: number; ok: boolean; label: string }[];
   success: number;
   next: Combatant;
 } {
-  const ongoing = c.ongoingDamage ?? [];
+  // 只统计「回合结束豁免」的持续伤害；回合开始豁免（saveOn=start）由回合开始结算器处理。
+  const ongoing = (c.ongoingDamage ?? []).filter((v) => (v.saveOn ?? "end") === "end");
   if (ongoing.length === 0) return { hasOngoing: false, rolls: [], success: 0, next: c };
-  const r = rollSavesAtTurnEnd(c, d20);
+  const r = rollSavesAtTurnEnd(c, d20, saveMod);
   return { hasOngoing: true, rolls: r.rolls, success: r.success, next: r.next };
 }
 
@@ -88,6 +98,6 @@ export function forcedStep(
       (o) => o.pos && o.cid !== mover.cid && x >= o.pos.x && x < o.pos.x + o.size && y >= o.pos.y && y < o.pos.y + o.size,
     );
   };
-  const reach = forcedMoveReach(mpos, mover.size, dir, maxDist, cols, rows, isBlocked);
+  const reach = forcedMoveReach(mpos, mover.size, dir, maxDist, cols, rows, isBlocked, obstacles);
   return { reach, to: { x: mpos.x + dir.dx, y: mpos.y + dir.dy } };
 }

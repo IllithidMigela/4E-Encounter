@@ -22,15 +22,34 @@ const ABIL_ZH: Record<string, AbilityKey> = {
 const DEF_ZH: Record<string, DefenseKey> = { AC: "ac", 强韧: "fort", 反射: "ref", 意志: "will" };
 
 const ACTION_KIND: Record<string, AttackKind> = {
+  标准: "standard",
   标准动作: "standard",
   移动动作: "move",
   次要动作: "minor",
   自由动作: "free",
   触发: "immediate",
+  触发动作: "immediate",
+  借机动作: "immediate",
+  即时中断: "immediate",
+  即时反应: "immediate",
+  即使中断: "immediate",
+  即使反应: "immediate",
+  标准反应: "immediate",
+  无动作: "none",
   特性: "trait",
   特质: "trait",
   灵气: "aura",
 };
+
+function actionKindOf(p: Entry): AttackKind {
+  const action = stripTags(p.actionType ?? "").replace(/\s+/g, "");
+  const direct = ACTION_KIND[action];
+  if (direct) return direct;
+  // 少数旧数据把「攻击招数」等版式文本拼进动作字段，抽出其中的标准动作段。
+  const embedded = action.match(/标准动作|移动动作|次要动作|自由动作/)?.[0];
+  if (embedded) return ACTION_KIND[embedded];
+  return p.keywords && /灵气/.test(p.keywords) ? "aura" : "standard";
+}
 
 /** 把 details 的 `<th>标签</th><td>正文</td>` 表行解析成 label → 纯文本。PC 威能用此格式（sourceText 只是 <<power-format>>）。 */
 function detailMap(html: string): Record<string, string> {
@@ -81,32 +100,43 @@ function statMod(k: AbilityKey, d: GlanceData): number {
 /** 从命中句构造伤害表达式：取到「伤害」为止的从句，展开 [W]→武器骰、置换「能力调整值」为实际加值。
  *  加值取角色卡该属性伤害行「完整伤害修正」（能力调整+增强+专长+其他），与速览面板 2d6+12 一致；
  *  无对应伤害行时退化为裸属性调整。 */
-function damageExprOf(hit: string, d: GlanceData, weapon: string): string {
+function damageExprOf(hit: string, d: GlanceData, weapon: string, preferred?: AbilityKey): string {
   const idx = hit.indexOf("伤害");
   const clause = idx >= 0 ? hit.slice(0, idx) : hit;
   let expr = clause.replace(/[后时及之的]/g, "").replace(/\s+/g, " ").trim();
   expr = expr.replace(/(\d*)\[W\]/g, () => weapon || "1d8");
+  const damageMod = (k: AbilityKey) => d.damages.find((dm) => dm.ability === k)?.total ?? statMod(k, d);
+
+  // 「魅力、力量或感知调整值」「体质调整值，智力调整值或魅力调整值」都是择一属性，默认取攻击线选中的属性。
+  const abilities = "力量|敏捷|体质|智力|感知|魅力";
+  const term = `(?:${abilities})(?:（[^）]*）)?(?:调整值|调整)?`;
+  const choiceRe = new RegExp(`${term}(?:\\s*(?:、|，|,|或)\\s*${term})+`, "g");
+  expr = expr.replace(choiceRe, (choice) => {
+    const names = choice.match(new RegExp(abilities, "g")) ?? [];
+    const selected = preferred ? names.find((name) => ABIL_ZH[name] === preferred) : names[0];
+    return selected ? String(damageMod(ABIL_ZH[selected])) : choice;
+  });
   for (const [zh, k] of Object.entries(ABIL_ZH)) {
-    const mod = d.damages.find((dm) => dm.ability === k)?.total ?? statMod(k, d);
-    expr = expr.split(zh + "调整值").join(String(mod));
+    expr = expr.split(zh + "调整值").join(String(damageMod(k)));
   }
   // 裸属性名（未带「调整值」）也置换其伤害加值，避免「4d6 + 力量」漏算而残留悬空 +
   for (const [zh, k] of Object.entries(ABIL_ZH)) {
-    if (!expr.includes(zh)) continue;
-    const mod = d.damages.find((dm) => dm.ability === k)?.total ?? statMod(k, d);
-    expr = expr.split(zh).join(String(mod));
+    if (expr.includes(zh)) expr = expr.split(zh).join(String(damageMod(k)));
   }
   // 负数调整值：把「+ -2」归并为「- 2」；去掉首尾多余算符与残余中文
   expr = expr.replace(/\+\s*(-)/g, "$1").replace(/[+ ]+$/, "").replace(/^[+ ]+/, "");
-  expr = expr.replace(/[\u4e00-\u9fa5]+$/, "");
+  expr = expr.replace(/[\u4e00-\u9fa5，、或]+$/, "");
   return expr.replace(/\s+/g, " ").trim();
 }
 
-/** 从攻击线「感知 vs. AC」解析属性与防御；解析不出则回退主利手攻加/AC。 */
-function parseAttackLine(line: string): { ability?: AbilityKey; defense: DefenseKey } {
-  const m = line.match(/(力量|敏捷|体质|智力|感知|魅力)(?:或(力量|敏捷|体质|智力|感知|魅力))?\s*vs\.?\s*(AC|强韧|反射|意志)/i);
-  if (!m) return { defense: "ac" };
-  return { ability: ABIL_ZH[m[1]] ?? ABIL_ZH[m[2]], defense: DEF_ZH[m[3]] ?? "ac" };
+/** 从攻击线解析首个可选属性、防御和固定加值；多属性由玩家选定的攻击面板行决定，默认取第一属性。 */
+function parseAttackLine(line: string): { ability?: AbilityKey; defense: DefenseKey; bonus: number } {
+  const beforeVs = line.split(/vs\.?/i)[0] ?? "";
+  const ability = ABIL_ZH[beforeVs.match(/力量|敏捷|体质|智力|感知|魅力/)?.[0] ?? ""];
+  const defenseText = line.match(/vs\.?\s*(AC|强韧|反射|意志)/i)?.[1] ?? "";
+  const defense = DEF_ZH[defenseText.toUpperCase() === "AC" ? "AC" : defenseText] ?? "ac";
+  const bonus = Number(beforeVs.match(/\+\s*(\d+)/)?.[1] ?? 0);
+  return { ability, defense, bonus };
 }
 
 /** 从命中/效果句识别伤害类型（中文词 → 标准键）。 */
@@ -123,31 +153,36 @@ export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
   const attackLine = map["攻击"] ?? "";
   if (!/vs/i.test(attackLine)) return null;
 
-  const { ability, defense } = parseAttackLine(attackLine);
+  const { ability, defense, bonus } = parseAttackLine(attackLine);
   const hit = map["命中"] ?? "";
-  const kind: AttackKind =
-    ACTION_KIND[(p.actionType ?? "").trim()] ?? (p.keywords && /灵气/.test(p.keywords) ? "aura" : "standard");
+  const kind = actionKindOf(p);
 
   // 攻加：优先取角色攻击面板里同属性那一行（含 ½ 等级+属性+熟练+增强+专长+其他），保证与卡上数字一致
   const row = ability ? d.attacks.find((a) => a.ability === ability) : undefined;
-  const attack = ability ? (row ? row.total : d.halfLevel + statMod(ability, d) + d.enhanceOf(0)) : d.halfLevel + d.enhanceOf(0);
+  const baseAttack = ability ? (row ? row.total : d.halfLevel + statMod(ability, d) + d.enhanceOf(0)) : d.halfLevel + d.enhanceOf(0);
+  const attack = baseAttack + bonus;
 
   // 伤害骰：取角色攻击面板同属性伤害行的基础武器骰
   const baseDice = ability
     ? d.damages.find((dm) => dm.ability === ability)?.dice ?? d.damages[0]?.dice ?? ""
     : d.damages[0]?.dice ?? "";
   const w = weaponDamage(hit, baseDice);
-  const damageExpr = damageExprOf(hit, d, w.dice);
+  const damageExpr = damageExprOf(hit, d, w.dice, ability);
 
-  const effectText = [hit, map["次命中"], map["未命中"], map["失手"], map["效果"], map["维持"], map["特殊"]]
+  const rulesText = [hit, map["次命中"], map["未命中"], map["失手"], map["效果"], map["维持"], map["特殊"]]
     .filter((s): s is string => !!s)
     .join(" ");
+  const effectText = [
+    rulesText,
+    map["触发"] ? `触发：${map["触发"]}` : "",
+    map["要求"] ? `要求：${map["要求"]}` : "",
+  ].filter(Boolean).join(" ");
 
   const freq = (p.usageZh ?? "").trim() || undefined;
 
   // 解析前把「等同于{属性}调整值的(加值|减值)」代成字面数值（原始 effectText 仍作展示）。
   // 例：魅力mod=+4 → 「在伤害骰上受到等同于你魅力调整值的减值」→「在伤害骰上受到-4减值」，由 monsterParse 正则 12c 解析。
-  const parsedText = effectText
+  const parsedText = rulesText
     // 加值/减值：带上符号（减值取负），交 parsePowerEffects 按「加值/减值」再判号
     .replace(/等同于(?:你|其)?(力量|敏捷|体质|智力|感知|魅力)调整值的(加值|减值)/g, (_m, zh: string, modType: string) => {
       const mod = statMod(ABIL_ZH[zh], d);
@@ -183,6 +218,7 @@ export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
     miss: map["未命中"] || map["失手"],
     effect: map["效果"],
     sustain: map["维持"],
+    trigger: map["触发"],
     aura: kind === "aura",
     damageType: typeOf(hit + (map["效果"] ?? "")),
     effectSpecs: specs,

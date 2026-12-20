@@ -1,5 +1,5 @@
 // 战斗引擎工具：移动路径、距离、射程解析、生命/状态处理、日志
-import type { ActiveEffect, AttackOption, Combatant, ConditionKey, DefenseKey, LogEntry, MovePreview, OngoingDamage, Zone } from "./types";
+import type { ActiveEffect, AttackOption, Combatant, CombatantStats, ConditionKey, DefenseKey, LogEntry, MovePreview, OngoingDamage, Zone } from "./types";
 import { DAMAGE_TYPE_ZH } from "./types";
 
 export interface Point {
@@ -11,7 +11,7 @@ let logSeq = 0;
 export function makeLog(
   text: string,
   tone: LogEntry["tone"] = "normal",
-  meta?: Partial<Pick<LogEntry, "round" | "turnCid" | "phase" | "hp" | "act" | "power" | "undo">>,
+  meta?: Partial<Pick<LogEntry, "round" | "turnCid" | "actorId" | "targetIds" | "phase" | "hp" | "act" | "power" | "undo">>,
 ): LogEntry {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -49,10 +49,23 @@ export function tokenDistance(a: Point, sizeA: number, b: Point, sizeB: number):
   return best;
 }
 
-/** 每格移动消耗：困难地形需额外 1 点移动力（进入耗 2），普通格耗 1 */
-export function cellCostOf(difficult: Set<string>): (x: number, y: number) => number {
+/** 每格移动消耗：困难地形/水域需额外 1 点移动力（进入耗 2），普通格耗 1 */
+export function cellCostOf(difficult: Set<string>, water?: Set<string>): (x: number, y: number) => number {
   const diff = difficult ?? new Set<string>();
-  return (x, y) => (diff.has(x + "," + y) ? 2 : 1);
+  const wet = water ?? new Set<string>();
+  return (x, y) => (diff.has(x + "," + y) || wet.has(x + "," + y) ? 2 : 1);
+}
+
+/** 按棋子移动模式生成每格消耗（P1-1 最小建模）：
+ * 飞行=无视困难地形与水域（并可越过深渊）；游泳=水域不额外消耗；普通=困难/水域均耗 2。 */
+export function terrainCostFor(
+  c: Pick<Combatant, "movementModes">,
+  difficult: Set<string>,
+  water: Set<string>,
+): (x: number, y: number) => number {
+  const fly = c.movementModes?.fly === true;
+  const swim = c.movementModes?.swim === true;
+  return cellCostOf(fly ? new Set<string>() : difficult, fly || swim ? new Set<string>() : water);
 }
 
 /** 一段路径的总移动消耗（大型棋子按其占地块内最困难的地形计） */
@@ -71,11 +84,16 @@ export function pathMoveCost(path: Point[], costOf: (x: number, y: number) => nu
   return total;
 }
 
-/** 由状态推导实际可用移动力（点）。0 = 完全无法移动（定身/束缚）。 */
+/** 由状态推导实际可用移动力（点）。0 = 完全无法移动（定身/束缚/震慑等）。
+ * 迟缓（4E）：速度变为 2（原本更低则不变），不是 -2。 */
 export function effectiveMoveLimit(c: Pick<Combatant, "conditions" | "speed" | "effects">): number {
+  // P0-6：不能行动的状态（震慑/无助/失去意识/石化/支配）同样无法移动
+  if (c.conditions.some((k) => k === "stunned" || k === "helpless" || k === "unconscious" || k === "petrified" || k === "dominated")) {
+    return 0;
+  }
   let s = c.speed;
   if (isRunning(c)) s += 2; // 奔跑（批 3-3b）：速度 +2
-  if (c.conditions.includes("slowed")) s = Math.max(1, s - 2); // 迟缓：速度 -2
+  if (c.conditions.includes("slowed")) s = Math.min(s, 2); // 迟缓：速度变为 2（更低则不变）
   if (c.conditions.includes("prone")) s = Math.max(1, Math.floor(s / 2)); // 倒地：只能爬行，速度减半
   if (c.conditions.includes("immobilized") || c.conditions.includes("restrained")) return 0; // 定身/束缚：无法移动
   return s;
@@ -100,8 +118,16 @@ export function grantsCA(c: Pick<Combatant, "effects">): boolean {
  * （pc→"pc" 玩家队，monster→"monster" 怪物队）。byCid 缺省时召唤兽仅按自身 team 兜底。 */
 export function teamOf(c: Pick<Combatant, "team" | "kind" | "summonerCid">, byCid?: Map<string, Combatant>): string {
   if (c.summonerCid && byCid) {
-    const s = byCid.get(c.summonerCid);
-    if (s) return teamOf(s, byCid);
+    const origin = c;
+    const seen = new Set<string>();
+    while (c.summonerCid) {
+      // 旧档可能含环，不能按遍历顺序猜测谁是主人。
+      if (seen.has(c.summonerCid)) { c = origin; break; }
+      seen.add(c.summonerCid);
+      const owner = byCid.get(c.summonerCid);
+      if (!owner) break;
+      c = owner;
+    }
   }
   return c.team ?? (c.kind === "pc" ? "pc" : "monster");
 }
@@ -137,13 +163,25 @@ export function buildPath(
 ): { path: Point[]; cost: number; dist: number; limited: boolean } {
   const blocked = blockedSet ?? new Set<string>();
   const wall = walls ?? new Set<string>();
+  const edges=walls??blocked;
+  const hasEdges=Array.from(edges).some(k=>k[0]==="H"||k[0]==="V");
+  const empty=new Set<string>();
   const costFn = costOf ?? (() => 1);
   const key = (p: Point) => p.x + "," + p.y;
   const inBounds = (x: number, y: number, s: number) => x >= 0 && y >= 0 && x + s <= cols && y + s <= rows;
+  // 把 mover 的 size×size 占地逐格展开，检查每一格是否都不在 blocked 里
+  const occupiesBlocked = (ax: number, ay: number): boolean => {
+    for (let dy = 0; dy < size; dy++) {
+      for (let dx = 0; dx < size; dx++) {
+        if (blocked.has(ax + dx + "," + (ay + dy))) return true;
+      }
+    }
+    return false;
+  };
 
   if (moveLimit <= 0) return { path: [], cost: 0, dist: 0, limited: true };
   if (start.x === end.x && start.y === end.y) return { path: [], cost: 0, dist: 0, limited: false };
-  if (!inBounds(end.x, end.y, size) || blocked.has(key(end))) {
+  if (!inBounds(end.x, end.y, size) || occupiesBlocked(end.x, end.y)) {
     return { path: [], cost: 0, dist: 0, limited: true };
   }
 
@@ -166,7 +204,8 @@ export function buildPath(
           if (wall.has(cur.x + dx + "," + cur.y) && wall.has(cur.x + "," + (cur.y + dy))) continue;
         }
         const k = key(np);
-        if (parent.has(k) || blocked.has(k)) continue;
+        if (parent.has(k) || occupiesBlocked(np.x, np.y)) continue;
+        if(hasEdges && !validatePath([cur,np],empty,cols,rows,size,edges).ok)continue;
         parent.set(k, cur);
         if (np.x === end.x && np.y === end.y) {
           found = np;
@@ -207,6 +246,11 @@ export function validatePath(
   for (let i = 0; i < path.length; i++) {
     const p = path[i];
     // 整块占地逐格检查
+    if(insideEdge(wall,p.x,p.y,size))return {ok:false,index:i,reason:"棋子不能跨墙占格"};
+    if(i>0)for(let dx=0;dx<size;dx++)for(let dy=0;dy<size;dy++){
+      if(crossesEdge(wall,path[i-1].x+dx,path[i-1].y+dy,p.x+dx,p.y+dy))
+        return {ok:false,index:i,reason:"边框墙体阻挡移动"};
+    }
     for (let dy = 0; dy < size; dy++) {
       for (let dx = 0; dx < size; dx++) {
         const gx = p.x + dx;
@@ -302,6 +346,7 @@ export function losBlocked(a: Point, b: Point, blockedSet: Set<string>): boolean
     if ((x0 !== ox || y0 !== oy) && blockedSet.has(x0 + "," + y0)) return true;
     if (x0 === x1 && y0 === y1) break;
     const e2 = 2 * err;
+    if(crossesEdge(blockedSet,x0,y0,x0+(e2>=dy?sx:0),y0+(e2<=dx?sy:0)))return true;
     if (e2 >= dy) {
       err += dy;
       x0 += sx;
@@ -328,8 +373,9 @@ export function rangeStatus(
   if (pr.type === "none") return null;
   const gap = tokenDistance(a, sizeA, b, sizeB);
   const blocked = blockedSet ?? new Set<string>();
-  // 效果线取双方占地中心（与地图预览一致；大型棋子左上角≠中心）
-  const los = pr.type === "melee" ? false : losBlocked(centerOf(a, sizeA), centerOf(b, sizeB), blocked);
+  // 效果线取双方占地中心（与地图预览一致；大型棋子左上角≠中心）。
+  // P0-11：近战同样要求效果线（墙后目标不能近战）。
+  const los = losBlocked(centerOf(a, sizeA), centerOf(b, sizeB), blocked);
   const losNote = los ? "（视线被障碍遮挡）" : "";
   if (pr.type === "melee" || pr.type === "ranged") {
     const ok = gap <= pr.dist;
@@ -343,14 +389,19 @@ export function rangeStatus(
 
 /** 伤害修正管线参数 */
 export interface DamageOpts {
+  halfAfterMods?:boolean;
   /** 伤害类型（标准键或中文原文；缺省 = 无类型） */
   type?: string;
-  /** 是否可被抗力/易伤/免疫/减半修正（默认 true；数值伤害如持续伤害亦参与修正） */
+  /** 是否可被抗力/易伤/免疫/减半修正（默认 true；关闭「伤害修正自动应用」时传 true） */
   noMod?: boolean;
+  /** 攻击者侧虚弱（P0-1）：仅「该攻击者造成的攻击伤害」减半。
+   * 持续伤害/灵气伤害/环境伤害不传此值，因此不会被目标或来源的虚弱误伤。 */
+  weakened?: boolean;
 }
 
 /** 伤害结算明细（供日志/结算条展示修正过程） */
 export interface DamageResult {
+  halfAfterMods?:boolean;
   /** 原始伤害 */
   raw: number;
   /** 免疫短路（实际伤害 0） */
@@ -379,66 +430,72 @@ export function normalizeDamageType(type?: string): string | undefined {
 }
 
 /** 防御修正：按「类型匹配 → 抗力/易伤 → 免疫短路 → 虚弱/虚体减半」顺序结算。
+ * P0-1：虚弱来自**攻击者**（opts.weakened），不再读取目标自身的 weakened。
+ * P0-3：抗力/易伤支持 "all"（全伤害）；免疫支持具体类型。
  * 返回修正后的实际伤害（≥0）。纯函数，不突变 combatant。 */
-export function computeDamage(c: Pick<Combatant, "resistances" | "vulnerabilities" | "immunities" | "insubstantial" | "conditions">, amount: number, opts?: DamageOpts): DamageResult {
+export function computeDamage(c: Pick<Combatant, "resistances" | "vulnerabilities" | "immunities" | "insubstantial">, amount: number, opts?: DamageOpts): DamageResult {
   const raw = Math.max(0, amount);
-  const type = opts?.noMod ? undefined : normalizeDamageType(opts?.type);
+  const modsOn = !opts?.noMod;
+  const type = modsOn ? normalizeDamageType(opts?.type) : undefined;
   const out: DamageResult = { raw, immune: false, resisted: 0, vulnBonus: 0, weakenedHalf: false, insubHalf: false, actual: raw, absorbed: 0 };
 
-  // 免疫短路：类型/原文命中免疫列表 → 伤害 0
-  if (type) {
+  if (modsOn) {
+    // 免疫短路：全伤害免疫（all/全部）恒生效；类型免疫按标准键/原文命中
     const imm = c.immunities ?? [];
-    if (imm.some((k) => k === type || k === opts?.type)) {
+    const immuneAll = imm.some((k) => k === "all" || k === "全部" || k === "所有");
+    const immuneType = type ? imm.some((k) => k === type || k === opts?.type) : false;
+    if (immuneAll || immuneType) {
       out.immune = true;
       out.actual = 0;
       return out;
     }
-  }
 
-  // 抗力/易伤
-  if (type) {
-    const res = c.resistances?.[type] ?? 0;
-    const vul = c.vulnerabilities?.[type] ?? 0;
+    // 抗力/易伤（具体类型 + 全伤害 all 取较高者）
+    const res = Math.max(type ? (c.resistances?.[type] ?? 0) : 0, c.resistances?.all ?? 0);
+    const vul = Math.max(type ? (c.vulnerabilities?.[type] ?? 0) : 0, c.vulnerabilities?.all ?? 0);
     if (res > 0) out.resisted = Math.min(raw, res);
     if (vul > 0) out.vulnBonus = vul;
   }
   let dmg = raw - out.resisted + out.vulnBonus;
 
-  // 虚弱：造成的伤害减半（向下取整）；虚体：受到的伤害减半
-  if (c.conditions?.includes("weakened")) {
+  // 虚弱：攻击者造成的伤害减半（向下取整）；虚体：受到的伤害减半
+  if (modsOn && opts?.weakened) {
     dmg = Math.floor(dmg / 2);
     out.weakenedHalf = true;
   }
-  if (c.insubstantial) {
+  if (modsOn && c.insubstantial) {
     dmg = Math.floor(dmg / 2);
     out.insubHalf = true;
   }
+  if(opts?.halfAfterMods){dmg=Math.floor(dmg/2);out.halfAfterMods=true;}
   out.actual = Math.max(0, dmg);
   return out;
 }
 
-/** 造成伤害：先按伤害修正管线计算，再扣临时生命（临时生命只吸收一次、不累加），再扣生命。
- * PC 生命允许为负（到 -重伤值死亡）；怪物生命不进入负数（HP=0 即死）。
- * 濒死中再次受伤额外累计 1 次死亡豁免失败（批 3-3c）。
- * 自动打上/移除「重伤」「濒死」。返回实际打到生命值的伤害（临时生命吸收的部分不计入，供日志显示吸收量）。 */
-export function dealDamage(c: Combatant, amount: number, opts?: DamageOpts): number {
+/** 造成伤害并返回完整结算明细（B1/B4：界面/日志与实扣共用同一结果）。 */
+export function dealDamageDetailed(c: Combatant, amount: number, opts?: DamageOpts): { dealt: number; result: DamageResult } {
   const r = computeDamage(c, amount, opts);
   let dmg = r.actual;
+  let absorbed = 0;
   if (c.tempHp > 0) {
-    const absorb = Math.min(c.tempHp, dmg);
-    c.tempHp -= absorb;
-    dmg -= absorb;
-    r.absorbed = absorb;
+    absorbed = Math.min(c.tempHp, dmg);
+    c.tempHp -= absorbed;
+    dmg -= absorbed;
+    r.absorbed = absorbed;
   }
-  const wasDying = c.hp <= 0;
   c.hp = c.hp - dmg;
   if (c.kind !== "pc") c.hp = Math.max(0, c.hp); // 怪物 HP=0 直接死亡
-  if (dmg > 0 && wasDying && c.kind === "pc") {
-    c.deathSaveFails = (c.deathSaveFails ?? 0) + 1; // 濒死中受伤：额外 1 次死亡豁免失败
-  }
   syncBloodied(c);
   syncDying(c);
-  return dmg;
+  return { dealt: dmg, result: r };
+}
+
+/** 造成伤害：先按伤害修正管线计算，再扣临时生命（临时生命只吸收一次、不累加），再扣生命。
+ * PC 生命允许为负（到 -重伤值死亡）；怪物生命不进入负数（HP=0 即死）。
+ * 《万律书》濒死与死亡：额外伤害继续降低生命，不等于死亡豁免失败。
+ * 自动打上/移除「重伤」「濒死」。返回实际打到生命值的伤害（临时生命吸收的部分不计入，供日志显示吸收量）。 */
+export function dealDamage(c: Combatant, amount: number, opts?: DamageOpts): number {
+  return dealDamageDetailed(c, amount, opts).dealt;
 }
 
 /** 追加持续伤害：同类型取最高（不同类型各自生效）；saveOn 缺省 end（豁免终止） */
@@ -457,13 +514,19 @@ export function addOngoingDamage(c: Combatant, od: OngoingDamage): void {
 // ---------- 批 6d：灵气状态（auraCondition）到期管理 ----------
 
 /** 统一构造 condUntil 到期条目（单一事实来源）：把「时长文本」映射为边界（at 按是否含「开始」推导 + 可选来源）。
- * 无 dur 且无 source 时返回 undefined（不生成到期条目，供无时长、需手动清除的状态）。用于 triggers 自动结算与详情页手动加状态。 */
-export function condUntilOf(dur?: string, source?: string): NonNullable<Combatant["condUntil"]>[ConditionKey] | undefined {
-  if (!dur && !source) return undefined;
+ * 无 dur / source / saveOn 时返回 undefined（不生成到期条目，供无时长、需手动清除的状态）。
+ * saveOn：豁免终止（P0-5）——带此标记的条目只由豁免结果清除，不由时间边界清除。 */
+export function condUntilOf(
+  dur?: string,
+  source?: string,
+  saveOn?: "end" | "start",
+): NonNullable<Combatant["condUntil"]>[ConditionKey] | undefined {
+  if (!dur && !source && !saveOn) return undefined;
   return {
     at: dur && dur.includes("开始") ? ("start" as const) : ("end" as const),
     ...(dur ? { dur } : {}),
     ...(source ? { source } : {}),
+    ...(saveOn ? { saveOn } : {}),
   } as NonNullable<Combatant["condUntil"]>[ConditionKey];
 }
 
@@ -497,6 +560,7 @@ export function clearExpiredAuraConditions(combatants: Combatant[], actorCid: st
     const next = { ...until } as NonNullable<Combatant["condUntil"]>;
     for (const [key, meta] of Object.entries(until)) {
       const cond = key as ConditionKey;
+      if (meta.saveOn || meta.manualRemoval) continue;
       if (meta.at !== at) continue;
       const boundaryNow = meta.source ? meta.source === actorCid : c.cid === actorCid;
       if (!boundaryNow) continue;
@@ -520,11 +584,10 @@ export function setTempHp(c: Combatant, amount: number): void {
 }
 
 /** 回复生命：最多回到上限，自动移除重伤/濒死。
- * 濒死者先视为 0 再治疗（负数生命不计入治疗收益）；脱离濒死时死亡豁免失败计数清零（批 3-3c）。 */
+ * 濒死者先视为 0 再治疗（负数生命不计入治疗收益）；死亡豁免失败累计到短休息或长休息。 */
 export function heal(c: Combatant, amount: number): void {
   c.hp = Math.min(c.maxHp, Math.max(0, c.hp) + Math.max(0, amount));
   syncBloodied(c);
-  if (c.hp > 0) c.deathSaveFails = 0;
   syncDying(c);
 }
 
@@ -534,6 +597,16 @@ export function useSurge(c: Combatant): boolean {
   c.surgesLeft -= 1;
   heal(c, c.surgeValue);
   return true;
+}
+
+/** 角色卡属性同步时保留场上剩余回复力；旧棋子缺少该字段时才采用卡片记录或新上限。 */
+export function remainingSurgesForStats(
+  current: Pick<CombatantStats, "surgesLeft">,
+  stats: Pick<CombatantStats, "surges" | "surgesLeft">,
+): number | undefined {
+  const remaining = current.surgesLeft ?? stats.surgesLeft ?? stats.surges;
+  if (remaining === undefined) return undefined;
+  return Math.max(0, Math.min(remaining, stats.surges ?? remaining));
 }
 
 // ---------- 批 3-3b：效果挂载与基础动作辅助 ----------
@@ -590,13 +663,12 @@ export function freqShortLabel(freq: string | undefined): string | null {
 }
 
 /**
- * 短休息（批 3-3c）：回复力回满、遭遇/充能威能重置、回气与行动点本回合标记重置、临时生命清空、死亡豁免失败清零。
+ * 短休息（批 3-3c）：保留剩余回复力、遭遇/充能威能重置、回气与行动点本回合标记重置、临时生命清空、死亡豁免失败清零。
  * 不自动回血（玩家用「治疗回复力」自行花回复力）。纯函数，不突变入参。
  */
 export function shortRest(c: Combatant): Combatant {
   const next: Combatant = {
     ...c,
-    surgesLeft: c.surges ?? 0,
     secondWindUsed: false,
     apUsedThisRound: false,
     deathSaveFails: 0,
@@ -617,6 +689,9 @@ export function shortRest(c: Combatant): Combatant {
 export function longRest(c: Combatant): Combatant {
   const next = shortRest(c);
   next.hp = next.maxHp;
+  next.surgesLeft=c.surges??c.surgesLeft;
+  syncBloodied(next);
+  syncDying(next);
   next.actionPoints = 1;
   next.powerUses = undefined;
   return next;
@@ -736,7 +811,7 @@ export function chargePathOf(
 /** 根据当前 HP 与重伤线同步「重伤」状态 */
 export function syncBloodied(c: Combatant): void {
   if (c.hp > 0 && c.hp <= c.bloodied) {
-    if (!c.conditions.includes("bloodied")) c.conditions.push("bloodied");
+    if (!c.conditions.includes("bloodied")) c.conditions = [...c.conditions,"bloodied"];
   } else {
     c.conditions = c.conditions.filter((x) => x !== "bloodied");
   }
@@ -749,7 +824,7 @@ export function syncDying(c: Combatant): void {
   if (c.kind !== "pc") return;
   if (c.hp <= 0) {
     for (const k of ["dying", "unconscious", "helpless", "prone"] as const) {
-      if (!c.conditions.includes(k)) c.conditions.push(k);
+      if (!c.conditions.includes(k)) c.conditions = [...c.conditions,k];
     }
   } else {
     c.conditions = c.conditions.filter((x) => x !== "dying" && x !== "unconscious" && x !== "helpless");
@@ -909,13 +984,17 @@ export { parseTargetSpec } from "./monsterParse";
 export type { TargetSpec } from "./monsterParse";
 
 /** 近程爆发：以使用者整个空间（size×size）为起始格，从每个占用格向所有方向延伸 radius。
- * 万律书：近程威能起始格 = 使用者空间；体型越大起始格越大，爆发也越大。 */
+ * 万律书：近程威能起始格 = 使用者空间；体型越大起始格越大，爆发也越大。
+ * P0-11：近程爆发不包含创造者自身空间（自家格从覆盖集合中剔除）。 */
 export function closeBurstCells(space: Point, size: number, radius: number, cols: number, rows: number): Set<string> {
   const out = new Set<string>();
   for (let dy = 0; dy < size; dy++) {
     for (let dx = 0; dx < size; dx++) {
       for (const k of burstCells({ x: space.x + dx, y: space.y + dy }, radius, cols, rows)) out.add(k);
     }
+  }
+  for (let dy = 0; dy < size; dy++) {
+    for (let dx = 0; dx < size; dx++) out.delete(space.x + dx + "," + (space.y + dy));
   }
   return out;
 }
@@ -934,6 +1013,7 @@ export function forcedMoveReach(
   cols: number,
   rows: number,
   isBlocked: (x: number, y: number) => boolean,
+  walls?: ReadonlySet<string>,
 ): number {
   if (dir.dx === 0 && dir.dy === 0 || maxDist <= 0) return 0;
   let n = 0;
@@ -949,6 +1029,11 @@ export function forcedMoveReach(
         if (isBlocked(gx, gy)) { ok = false; break; }
       }
       if (!ok) break;
+    }
+    if (ok && walls?.size) {
+      // 边框墙体（格边键 V/H）：一步跨越格边墙 或 落点占地内部夹墙 → 该步不可达
+      const prev = { x: from.x + dir.dx * (i - 1), y: from.y + dir.dy * (i - 1) };
+      if (stepCrossesEdge(walls, prev, { x, y }, size) || insideEdge(walls, x, y, size)) ok = false;
     }
     if (!ok) break;
     n = i;
@@ -1074,3 +1159,4 @@ export function wallCellsOwnedBy(zones: Zone[]): Map<string, number> {
   }
   return count;
 }
+import {crossesEdge,insideEdge,stepCrossesEdge} from "./battle/edgeWall";

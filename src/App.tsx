@@ -1,3 +1,8 @@
+import {planProtection,type ProtectionChoice} from "./battle/protection";
+import {BranchHistory} from "./battle/BranchHistory";
+import {recheckAttack,attackBasis} from "./battle/recheckAttack";
+import { PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
+import {forkTimeline,readBranches,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
 // 战斗引擎与交互保留；界面框架改为 六视图(遭遇/怪物/角色卡/万律/设置/导出) + 顶部操作栏 + 左导航。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -23,8 +28,8 @@ import type {
   Zone,
   ZoneBuild,
 } from "./types";
-import { buildPath, dealDamage, heal, makeLog, nextCid, syncBloodied, toggleCondition, useSurge, addEffect, clearTurnStartEffects, basicAttackOf, chargeAttackOf, rushAttackOf, chargePathOf, isDead, freqKindOf, freqLimitOf, isSummoned, addOngoingDamage, applyAuraCondition } from "./engine";
-import { CONDITION_LABEL, isObjectCid, objectIdOf, OBJECT_DEFAULTS, DAMAGE_TYPE_LABEL } from "./types";
+import { buildPath, dealDamage, heal, makeLog, nextCid, syncBloodied, toggleCondition, useSurge, remainingSurgesForStats, addEffect, clearTurnStartEffects, basicAttackOf, chargeAttackOf, rushAttackOf, chargePathOf, isDead, freqKindOf, freqLimitOf, isSummoned, addOngoingDamage, applyAuraCondition } from "./engine";
+import { CONDITION_LABEL, isObjectCid, objectIdOf, OBJECT_DEFAULTS, DAMAGE_TYPE_LABEL, TERRAIN_TOOLS } from "./types";
 import type { DamageType } from "./types";
 import {
   parseRange,
@@ -39,7 +44,6 @@ import {
   centerOf,
   fmtMod,
   effectiveMoveLimit,
-  cellCostOf,
   parseTargetSpec,
   closeBurstCells,
   auraRadius,
@@ -50,52 +54,173 @@ import {
   zoneCellsOf,
   sameTeam,
   teamOf,
+  terrainCostFor,
 } from "./engine";
 import type { CoverLevel, Point, TargetSpec } from "./engine";
 import { loadLibrary, parseMonsterLibrary } from "./data";
-import { buildCharacterCombatant, parseD4eJson, type RawD4e } from "./characterParse";
+import { buildCharacterCombatant, parseD4eJson, type BuildCharContext, type RawD4e } from "./characterParse";
+import { loadCategory } from "./4ebuild/data/loaders";
+import type { Entry } from "./4ebuild/data/types";
 import AttackDialog from "./AttackDialog";
+import ManualAttack, {manualResult, describeManual, type Entry as ManualEntry} from "./battle/ManualAttack";
+import { tickNotes, tokenName } from "./battle/ManualAttack";
+import ManualDesk, {manualHints} from "./battle/ManualDesk";
+import {QuickContext,previewHealth} from "./battle/QuickHealth";
+import {MapTools,footprint,gridSize} from "./battle/MapTools";
+import {validatePath} from "./engine";
+import {rotateEdge,rotateEdgeCCW,validEdge,insideEdge,edgesOfCell} from "./battle/edgeWall";
+import {areaCells,areaReminders,liveAreas} from "./battle/manualAreas";
+import {done,markDone,saveId,settleTask,tasks} from "./battle/ManualTurn";
+import { KIND_LABEL } from "./types";
 import type { AttackResolution } from "./AttackDialog";
 import OABar from "./battle/OABar";
+import NoticeDialog from "./battle/NoticeDialog";
 import type { OAProvoker, OAResult } from "./battle/triggers";
 import EffectDialog from "./EffectDialog";
 import type { EffectApplyTarget, PhaseTriggerHit, BattlePhase } from "./types";
-import { applyEffectToCombatant, effectApplyParts, resolveCombatantHitDamages, objectHitLogText, objectImmuneLogText, hitDamageLogText, attackRollLogText, splitAttackSpecs, collectHitReactions, hasMountableEffect, applyRegenAtTurnStart, applyOngoingAtTurnStart, freshActionBudget, spendAction, actionSlotOf, canSpendAction, rollDeathSave } from "./battle/resolve";
+import { applyEffectToCombatant, effectApplyParts, resolveCombatantHitDamagesWithFlow, objectHitLogText, objectImmuneLogText, hitDamageLogText, damageDetailText, attackRollLogText, splitAttackSpecs, collectHitReactions, hasMountableEffect, applyRegenAtTurnStart, applyOngoingAtTurnStart, freshActionBudget, spendAction, actionSlotOf, canSpendAction, rollDeathSave, rollConditionSaves, rollSavesAtTurnEnd } from "./battle/resolve";
 import type { ActionSlot } from "./battle/resolve";
+import FlowView from "./flow/FlowView";
+import type { TraceNode } from "./flow/types";
+import { saveRoll, priorSaves, replaySave, type SaveSource } from "./battle/saveRoll";
+import { describeRoll } from "./rollHistory";
+import "./flow/flow.css";
+import { canAct, canMove, maxActionsPerTurn, saveModOf, flankingAllyOf } from "./battle/conditionRules";
+import DebugConsole from "./battle/DebugConsole";
+import { parseDebugCommand, debugHelpText } from "./battle/debugCommands";
 import { battleBus } from "./battle/events";
-import { logEvt } from "./diagLog";
+import { logEvt, resetDiagLog } from "./diagLog";
 import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, ownerTriggerCheck, hitReactionDetect, auraEffectTargets, auraCellsOf, applyOaDamage } from "./battle/triggers";
 import SurpriseDialog from "./battle/SurpriseDialog";
+import ManualInitiativeDialog from "./battle/ManualInitiativeDialog";
+import type { ManualInitValue } from "./battle/ManualInitiativeDialog";
+import TurnStartOrderDialog from "./battle/TurnStartOrderDialog";
+import { arrange, needsChoice, type PhaseChoice, type PhaseItem, type PhasePrompt } from "./battle/phaseOrder";
 import EncounterTitle from "./battle/EncounterTitle";
 import AppShell from "./main-shell/AppShell";
 import BattleView from "./battle/BattleView";
+import { buildBattleFlow } from "./flow-view/fromBattle";
+import { refreshOpportunity } from "./battle/resolve";
+import FlowPage from "./flow-view/FlowPage";
+import AnalysisPage from "./analysis/AnalysisPage";
+import { appendFlowNode, makeFlowNode, type FlowNode } from "./core/nodes";
+import { retryInitiative, rollInitiativeGroup, manualInitiativeStep } from "./core/initiativeRolls";
+import type { FlowNodeStep as InitiativeStep } from "./core/nodes";
+import { initiativeOrder } from "./core/initiative";
+import { followActive, reorderInitiative } from "./battle/initiativeEdit";
 import { CELL } from "./MapGrid";
-import { loadLib, saveLib, type EncounterMeta, type EncounterSnapshot, type MapBgAlign } from "./battle/encounterLib";
-import { advanceActor, expiredConditionTargets, settleTurnStart, rollEndSaves, forcedStep } from "./battle/turn";
+import { rotateBgAlignCW, rotateBgAlignCCW, type EncounterMeta, type EncounterSnapshot, type MapBgAlign } from "./battle/encounterLib";
+import { legacyPending, putEncounter, deleteEncounter, migrateLegacyEncounterLib } from "./storage/encounterDb";
+import { saveHotSession, loadHotSession, clearHotSession } from "./storage/hotSession";
+import {
+  hydrateSnapshotPortraits,
+  migrateCharPoolPortraits,
+  stripRawPortraits,
+  stripSnapshotPortraits,
+} from "./battle/portraitStore";
+import { advanceActor, expiredConditionTargets, forcedStep } from "./battle/turn";
+import { runEffectTargetWithFlow } from "./battle/turnFlow";
 import { readFileAsDataUrl, compressDataUrlToBudget } from "./4ebuild/lib/image";
 import { cachePutImage, cacheGetImage, cacheDeleteImage } from "./4ebuild/lib/imageCache";
 import MonstersView from "./MonstersView";
 import CharactersView from "./characters/CharactersView";
 import CarBuildView from "./carbuild/CarBuildView";
-import type { Character } from "./4ebuild/sheet/character";
+import HomebrewPage from "./homebrew/HomebrewPage";
+import { migrateCharacter, type Character } from "./4ebuild/sheet/character";
+import { loadCards, uid, safeSetItem } from "./4ebuild/lib/storage";
+import StorageAlert from "./4ebuild/components/StorageAlert";
 import RulesView from "./RulesView";
 import SettingsView from "./SettingsView";
 import ExportView from "./ExportView";
 import MonsterBuilder from "./MonsterBuilder";
+import { useEncounterWorld } from "./app/useEncounterWorld";
+import {
+  clearCharacterPositions,
+  positionsFromWorld,
+  replaceCharacterPositions,
+  setCharacterPosition,
+} from "./app/characterWorld";
+import { replaceZones, zonesFromWorld } from "./app/zoneWorld";
+import {
+  clearEconomy,
+  economyFromCombatant,
+  patchEconomies,
+  patchEconomy,
+  replaceEconomy,
+  resolveValue,
+  setEconomy,
+  setTurn,
+} from "./app/battleWorld";
 import {
   applySettings,
+  loadChars,
   loadParties,
   loadSettings,
   loadTeams,
+  saveChars,
   saveParties,
   saveSettings,
   saveTeams,
+  SETUP_TABS,
   type MonsterTeam,
   type Settings,
+  type PanelKey,
 } from "./uiPrefs";
 
 function nextPartyId(): string {
   return "p" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+}
+
+const LEGACY_CARDS_MIGRATED_KEY = "es.chars.legacyCardsMigrated.v1";
+
+/** 角色池是唯一角色数据源；首次启动时把旧车卡存档中未入库的卡合并进来。 */
+function loadInitialCharPool(): CombatantStats[] {
+  const saved = loadChars();
+  const recovered: CombatantStats[] = [];
+  if (!saved) {
+    const seen = new Set<string>();
+    for (const party of loadParties()) {
+      for (const member of party.members) {
+        if (member.source !== "pc" || !member.stats?.rawChar || seen.has(member.name)) continue;
+        seen.add(member.name);
+        recovered.push(member.stats);
+      }
+    }
+  }
+
+  const now = Date.now();
+  const pool = (saved ?? recovered).map((stats) => ({
+    ...stats,
+    id: stats.id ?? uid(),
+    updatedAt: stats.updatedAt ?? now,
+  }));
+  let migrated = false;
+  try {
+    migrated = localStorage.getItem(LEGACY_CARDS_MIGRATED_KEY) === "1";
+  } catch {
+    /* ignore */
+  }
+  if (migrated) return pool;
+
+  const emptyCtx: BuildCharContext = {
+    classes: [],
+    classMap: new Map(),
+    raceMap: new Map(),
+    featMap: new Map(),
+    itemMap: new Map(),
+  };
+  for (const card of loadCards()) {
+    const char = migrateCharacter(card.char);
+    const stats = buildCharacterCombatant(char as unknown as RawD4e, emptyCtx);
+    if (pool.some((p) => p.id === card.id || p.name === stats.name)) continue;
+    pool.push({
+      ...stats,
+      id: card.id || uid(),
+      rawChar: char as unknown as Record<string, unknown>,
+      updatedAt: card.updatedAt || now,
+    });
+  }
+  return pool;
 }
 
 /** 历史涂色的本地持久化键 */
@@ -121,11 +246,7 @@ function loadColorHistory(): string[] {
 
 /** 保存历史涂色 */
 function saveColorHistory(h: string[]): void {
-  try {
-    localStorage.setItem(COLOR_HISTORY_KEY, JSON.stringify(h));
-  } catch {
-    /* 存储不可用时静默忽略 */
-  }
+  safeSetItem(COLOR_HISTORY_KEY, JSON.stringify(h), "appearance");
 }
 
 /** 地形格双态开关：有则删、无则加 */
@@ -134,6 +255,27 @@ function toggleCell(set: Set<string>, k: string): Set<string> {
   if (n.has(k)) n.delete(k);
   else n.add(k);
   return n;
+}
+
+/** 参战者 setter 兼容：值或更新函数（世界写作入口用）。 */
+function resolveCombatants(
+  next: Combatant[] | ((prev: Combatant[]) => Combatant[]),
+  prev: Combatant[],
+): Combatant[] {
+  return typeof next === "function" ? next(prev) : next;
+}
+
+/** 棋子只保留自己的账本：位置归永久物、行动经济归 world.economy，写入时清空重复字段。 */
+function normalizeRuntime(c: Combatant): Combatant {
+  if (
+    c.pos === null &&
+    c.actionBudget === undefined &&
+    c.actionPoints === undefined &&
+    c.apUsedThisRound === undefined
+  ) {
+    return c;
+  }
+  return { ...c, pos: null, actionBudget: undefined, actionPoints: undefined, apUsedThisRound: undefined };
 }
 
 /** 地形格移除：无则原样返回，有则删（擦除工具用） */
@@ -172,12 +314,12 @@ function calibMapBgFromRect(
   const dx = (rect.x - align.offsetX) * k;
   const dy = (rect.y - align.offsetY) * k;
   // 让框选方格左上角（= 印刷网格交点）落在最近的网格线交点上
-  const mx = Math.round((align.offsetX + dx) / cell);
-  const my = Math.round((align.offsetY + dy) / cell);
+  const mx = Math.round(rect.x / cell);
+  const my = Math.round(rect.y / cell);
   return {
     ...align, // 保留 baseW：基准宽度与网格 cols 解耦，列数变化不拉伸背景
-    offsetX: Math.round(mx * cell - dx),
-    offsetY: Math.round(my * cell - dy),
+    offsetX: mx * cell - dx,
+    offsetY: my * cell - dy,
     scale,
   };
 }
@@ -208,7 +350,7 @@ function forcedVerb(from: Point, to: Point, attPos: Point | null): "推" | "拉"
 function sizeCondOk(cond: string, grid: number): boolean {
   const m = cond.match(/(超巨型|巨型|大型|中型|小型|微型)(?:或(更大|更小))?/);
   if (!m) return true;
-  const cellBase = m[1] === "超巨型" ? 9 : m[1] === "巨型" ? 4 : m[1] === "大型" ? 2 : 1;
+  const cellBase = footprint(m[1]);
   const dir = m[2] ?? "";
   if (!dir) return grid === cellBase;
   return dir === "更大" ? grid >= cellBase : grid <= cellBase;
@@ -263,8 +405,51 @@ interface MoveOpts {
   costText?: string;
 }
 
+interface BattleFlowSegment {
+  id: number;
+  title: string;
+  trace: TraceNode[];
+}
+
+/** 待裁决弹窗通知（区域/灵气等含 DM 裁决项的提示，D-053 统一弹窗）。 */
+interface PendingNotice {
+  title: string;
+  lines: string[];
+}
+
+/** 逐格移动会话：移动被触发点（借机/区域/灵气裁决）暂停时保存剩余路径。 */
+interface MoveSession {
+  mover: Combatant;
+  remaining: Point[];
+  traveled: Point[];
+  startPos: Point;
+  opts: MoveOpts;
+  /** 本步产生过区域/灵气等副作用 → 等 combatants 落地后重新同步移动者再继续 */
+  needsResync?: boolean;
+  /** 当前一步已裁决。移动到下一格时重置。 */
+  oaChecked?: boolean;
+  /** 本次移动会话已触发过的 zoneId（同一移动里，同一效果只触发一次） */
+  zonesFired?: Set<string>;
+  /** 本次移动会话已触发过的灵气持有者 cid（避免跨格重复触发） */
+  aurasFired?: Set<string>;
+}
+
+/** 遭遇流节点标题截断（详情里保留全文）。 */
+function clipFlowText(text: string, max: number): string {
+  return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** 行动槽位中文名（日志/提示用）。 */
+const ACTION_SLOT_LABEL: Record<string, string> = {
+  standard: "标准",
+  move: "移动",
+  minor: "次要",
+  free: "自由",
+  opportunity: "借机",
+  immediate: "反应",
+};
+
 export default function App() {
-  const [combatants, setCombatants] = useState<Combatant[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [movePreview, setMovePreview] = useState<MovePreview | null>(null);
   const [pendingPlace, setPendingPlace] = useState<string | null>(null);
@@ -272,13 +457,19 @@ export default function App() {
   const [aim, setAim] = useState<{ attackerId: string; attack: AttackOption } | null>(null);
   // 近程爆发的起始格（大型生物可点自身占用格选择；null=默认左上格）
   const [aimOrigin, setAimOrigin] = useState<Point | null>(null);
+  /** P1-4：通用传送落点模式（范围内空格、不引发借机、不走路径） */
+  const [teleportMode, setTeleportMode] = useState<{ cid: string; range: number } | null>(null);
   // 多目标威能（如 一个或两个生物）已点选的目标 cid 列表
   const [aimSel, setAimSel] = useState<string[]>([]);
   // 选择性近程/区域威能：已确定的效果区域（供地图高亮 + 继续点选目标）
-  const [aimArea, setAimArea] = useState<{ cells: Set<string>; label: string } | null>(null);
+  const [aimArea, setAimArea] = useState<{ cells: Set<string>; label: string; anchor?:Point } | null>(null);
   /** 当前展示的灵气（灵气N）：地图高亮环绕持有者的填满区域 */
   const [auraView, setAuraView] = useState<{ attackerId: string; attack: AttackOption; radius: number } | null>(null);
   const [pendingAttack, setPendingAttack] = useState<{
+    manualDamage?:string;
+    anchor?:Point;
+    footprint?:Set<string>;
+    review?:AttackResolution;
     attackerId: string;
     attack: AttackOption;
     targetIds: string[];
@@ -287,6 +478,10 @@ export default function App() {
     forced: boolean;
     /** 逐目标掩护等级（批 2-4）：AttackDialog 据此自动勾选部分/超级掩护调整值 */
     coverByTarget?: Record<string, CoverLevel>;
+    /** P0-9：逐目标是否被夹击（夹击自动 +2） */
+    flankByTarget?: Record<string, boolean>;
+    /** P0-9：逐目标隐蔽等级（迷雾/隐形 → 部分/全隐蔽） */
+    concealByTarget?: Record<string, "partial" | "total">;
   } | null>(null);
   /** 效果型威能：地图「强制移动模式」——8 方向箭头 / 点直线落点，逐个移动目标 */
   const [effectMove, setEffectMove] = useState<{
@@ -319,44 +514,168 @@ export default function App() {
     blockedBy: string;
   } | null>(null);
   const [log, setLog] = useState<LogEntry[]>([]);
+  // 待裁决弹窗队列（D-053）：区域/灵气等含 DM 裁决项的提示，逐条弹出
+  const [notices, setNotices] = useState<(PendingNotice & { id: number })[]>([]);
+  const noticeSeqRef = useRef(0);
+  // 遭遇流节点：随结构化战斗日志写入并随遭遇保存；同一撤回单元（同一次操作）合并成一个节点的多个步骤。
+  const [branches,setBranches]=useState<RollBranch[]>([]);
+  const [flowNodes, setFlowNodes] = useState<FlowNode[]>([]);
+  const resolvedBranches=useMemo(()=>new Set(flowNodes.flatMap(n=>
+    n.steps.map(step=>step.dice?.[0]?.branch).filter((id):id is string=>typeof id==="string")
+  )),[flowNodes]);
+  const flowNodeSeqRef = useRef(0);
+  /** 是否已进入「记录阶段」：新地图确定先攻前为 false，期间不写任何战斗记录。 */
+  const battleRecordEnabledRef = useRef(true);
   // 可撤回操作单元：快照式事务栈（与 combatants/log 平行，供「撤回动作/整回合回滚」）
   const [undoStack, setUndoStack] = useState<UndoUnit[]>([]);
   const undoSeqRef = useRef(0);
   const undoRef = useRef<UndoUnit | null>(null);
-  // 区域效果 zone / 墙（批 2-2b：持久区域效果生命周期；批 2-1 先落数据 + undo 快照）
-  const [zones, setZones] = useState<Zone[]>([]);
+  /** 当前场景绘制手势是否真的改动了图层（D-059：无改动的空手势不产生撤回单元） */
+  const sceneDirtyRef = useRef(false);
   /** 区域效果放置中（批 2-2b）：zone=点中心格落地；wall=连续点选塑形格；null=无放置 */
   const [zoneBuild, setZoneBuild] = useState<ZoneBuild | null>(null);
   /** 放置期校验失败的红标格（如非法墙格），批 2b-4 */
   const [invalidZoneCell, setInvalidZoneCell] = useState<string | null>(null);
   // 借机预判（批 2-3）：检测命中弹统一结算条；oaDeferredRef 存「结算后要执行」的闭包（移动落子 / 原攻击结算）
-  const [pendingOA, setPendingOA] = useState<{ kind: "move" | "power" | "reaction"; mover: Combatant; provokers: OAProvoker[] } | null>(null);
+  const [pendingOA, setPendingOA] = useState<{ protecting?:boolean; protectedOnce?:boolean; kind: "move" | "power" | "reaction"; mover: Combatant; provokers: OAProvoker[] } | null>(null);
   const oaDeferredRef = useRef<((results: OAResult[] | null) => void) | null>(null);
-  const [turnOrder, setTurnOrder] = useState<string[]>([]);
-  const [turnIndex, setTurnIndex] = useState(0);
-  const [round, setRound] = useState(1);
+  // 保存已经确认的检定。等待最新世界提交后只消费一次，不重新打开攻击骰面板。
+  const resumePower = useRef<{ attack: AttackResolution; actor: string; basis:Map<string,string> } | null>(null);
   // 批 4-4a-2：召唤兽绑定召出者模式——bindTarget=待绑定的召唤兽 cid；激活时点棋子绑定、点空格取消
   const [bindTarget, setBindTarget] = useState<string | null>(null);
   // 批 6f：守护者绑定主人模式——bindMaster=待绑定的守护者 cid；激活时点棋子设置为主人、点空格取消
   const [bindMaster, setBindMaster] = useState<string | null>(null);
-  // 回合阶段：开始 → 动作 → 结束（手动结算，DM 点按钮推进）
-  const [phase, setPhase] = useState<"start" | "action" | "end">("start");
   // 突袭轮：弹窗开关 + 突袭状态
   const [surpriseDlgOpen, setSurpriseDlgOpen] = useState(false);
   const [surpriseView, setSurpriseView] = useState<{ attackers: string[]; active: boolean } | null>(null);
+  // 手动录入先攻：弹窗开关
+  const [manualInitDlgOpen, setManualInitDlgOpen] = useState(false);
   const [mapCols, setMapCols] = useState(20);
   const [mapRows, setMapRows] = useState(20);
   const [monsters, setMonsters] = useState<CombatantStats[]>([]);
   const [ready, setReady] = useState(false);
+  // 私设资源包变更后递增：触发角色派生属性重算（官方数据本身有缓存，重读用户层开销很小）
+  const [dataRev, setDataRev] = useState(0);
   const [error, setError] = useState<string | null>(null);
   // 场景图层：墙(障碍) / 困难 / 遮蔽(轻雾/重雾/暗)，三者语义正交
-  const [obstacles, setObstacles] = useState<Set<string>>(new Set());
-  const [difficult, setDifficult] = useState<Set<string>>(new Set());
+  // 静态地形（墙/困难/水域/坠落/陷阱）与区域 zones 已迁入同一个 World，这里只取投影值与兼容 setter
+  const {
+    world,
+    updateWorld,
+    obstacles,
+    difficult,
+    water,
+    chasm,
+    traps,
+    zones,
+    setObstacles,
+    setDifficult,
+    setWater,
+    setChasm,
+    setTraps,
+    setZones,
+  } = useEncounterWorld(mapCols, mapRows);
+
+  // 边框墙体拖动笔画：整段按下→抬起合并成一个撤回单元；obstaclesRef 保证同一帧内连续命中格边时都基于最新集合
+  const edgeStrokeRef = useRef(false);
+  const obstaclesRef = useRef(obstacles);
+  obstaclesRef.current = obstacles;
+
+  // 回合指针与行动经济唯一来源：同一个 World（第 4 阶段）。这里只读投影 + 兼容 setter。
+  const { order: turnOrder, index: turnIndex, round, phase } = world.turn;
+  const updateTurn = useCallback(
+    (fn: (turn: typeof world.turn) => typeof world.turn) => {
+      updateWorld((w) => setTurn(w, fn(w.turn)));
+    },
+    [updateWorld],
+  );
+  const setTurnOrder = useCallback(
+    (next: string[] | ((prev: string[]) => string[])) =>
+      updateTurn((t) => {
+        const order = resolveValue(next, t.order);
+        return order === t.order ? t : { ...t, order };
+      }),
+    [updateTurn],
+  );
+  const setTurnIndex = useCallback(
+    (next: number | ((prev: number) => number)) =>
+      updateTurn((t) => {
+        const index = resolveValue(next, t.index);
+        return index === t.index ? t : { ...t, index };
+      }),
+    [updateTurn],
+  );
+  const setRound = useCallback(
+    (next: number | ((prev: number) => number)) =>
+      updateTurn((t) => {
+        const round = resolveValue(next, t.round);
+        return round === t.round ? t : { ...t, round };
+      }),
+    [updateTurn],
+  );
+  const setPhase = useCallback(
+    (next: typeof world.turn.phase | ((prev: typeof world.turn.phase) => typeof world.turn.phase)) =>
+      updateTurn((t) => {
+        const phase = resolveValue(next, t.phase);
+        return phase === t.phase ? t : { ...t, phase };
+      }),
+    [updateTurn],
+  );
+
+  /** 写一个角色的行动经济（动作预算/行动点），世界为唯一账本。 */
+  const writeEconomy = useCallback(
+    (cid: string, patch: { actionBudget?: Combatant["actionBudget"]; actionPoints?: number; apUsedThisRound?: boolean }) => {
+      updateWorld((w) => patchEconomy(w, cid, patch));
+    },
+    [updateWorld],
+  );
+
+  // 参战者唯一来源：World.combatants（第 5 阶段）。setCombatants 保留原签名，内部写回世界。
+  const setCombatants = useCallback(
+    (next: Combatant[] | ((prev: Combatant[]) => Combatant[])) => {
+      updateWorld((w) => {
+        const resolved = resolveCombatants(next, w.combatants);
+        if (resolved === w.combatants) return w;
+        // 清掉重复账本字段（只对真正带字段的棋子新建对象，未变化的保持原引用）。
+        let dirty = false;
+        const normalized = resolved.map((c) => {
+          const n = normalizeRuntime(c);
+          if (n !== c) dirty = true;
+          return n;
+        });
+        return { ...w, combatants: dirty ? normalized : resolved, version: w.version + 1 };
+      });
+    },
+    [updateWorld],
+  );
+
+  // 位置唯一来源：World 里的 app:char: 永久物（未放置 → null）；行动经济叠加世界值。
+  const characterPositions = useMemo(() => positionsFromWorld(world), [world]);
+  const combatants = useMemo(
+    () =>
+      world.combatants.map((c) => ({
+        ...c,
+        ...(world.economy.get(c.cid) ?? {}),
+        pos: characterPositions.get(c.cid) ?? null,
+      })),
+    [world, characterPositions],
+  );
+
+  /** 写世界位置与占地（pos=null 表示回到未放置）。 */
+  const setCombatantPos = useCallback(
+    (cid: string, pos: Point | null, size = 1) => {
+      updateWorld((w) => setCharacterPosition(w, cid, pos, size));
+    },
+    [updateWorld],
+  );
+  /** 从世界移除角色（棋子离场/被移除时保持账本干净）。 */
+  const removeCombatantPos = useCallback(
+    (cid: string) => {
+      updateWorld((w) => setCharacterPosition(w, cid, null));
+    },
+    [updateWorld],
+  );
   const [fog, setFog] = useState<Record<string, FogLevel>>({});
-  // 新增场景类型：水域 / 坠落地形 / 陷阱
-  const [water, setWater] = useState<Set<string>>(new Set());
-  const [chasm, setChasm] = useState<Set<string>>(new Set());
-  const [traps, setTraps] = useState<Set<string>>(new Set());
   // 涂色图层：格 "x,y" → 用户涂抹的地图底色；mapColor 为涂色工具的当前画笔颜色
   const [cellColors, setCellColors] = useState<Record<string, string>>({});
   const [mapColor, setMapColor] = useState("#9e9e9e");
@@ -376,27 +695,72 @@ export default function App() {
   const [view, setView] = useState<AppView>("battle");
   // 遭遇视图阶段：manage=管理遭遇(封存后进入，中心显示存档库卡片) / run=进行遭遇(完整地图)
   const [stage, setStage] = useState<"manage" | "run">("manage");
-  // 遭遇存档库（提升到 App，供管理阶段卡片与存档库共用）
-  const [encLib, setEncLib] = useState<EncounterMeta[]>(loadLib);
+  // 遭遇存档库（提升到 App，供管理阶段卡片与存档库共用）。
+  // 快照体积大，存 IndexedDB（storage/encounterDb），不再写 localStorage。
+  const [encLib, setEncLib] = useState<EncounterMeta[]>([]);
+  const [encLibReady, setEncLibReady] = useState(false);
+  const [libraryError,setLibraryError] = useState(false);
+  const [libraryAttempt,retryLibrary] = useState(0);
+  const saveDialog = useRef<HTMLDialogElement>(null);
+  const libraryBusy = useRef(false);
   // 当前正在进行的遭遇（从存档库打开时记录其 id/name；新建地图则重置）。用于结束遭遇时更新而非重复新增
   const [currentEnc, setCurrentEnc] = useState<{ id: string; name: string } | null>(null);
   useEffect(() => {
-    saveLib(encLib);
-  }, [encLib]);
+    let active = true;
+    let failed = false;
+    void migrateLegacyEncounterLib(()=>{ failed = true; }).then((lib) => {
+      if (!active) return;
+      const sorted = [...lib].sort((a, b) => (a.savedAt < b.savedAt ? 1 : -1));
+      setEncLib(sorted);
+      setLibraryError(failed);
+      setEncLibReady(!failed);
+    });
+    return () => {
+      active = false;
+    };
+  }, [libraryAttempt]);
+
   // 万律页预填搜索词（供「场景棋子栏·万律条目」跳转）
   const [rulesPrefill, setRulesPrefill] = useState<string>("");
   // 遭遇视图左/右栏开关（迁移到顶部操作栏控制）
   const [leftTab, setLeftTab] = useState<"setup" | "turn">("setup");
+  const [turnOpen,setTurnOpen]=useState(false);
   const [leftOpen, setLeftOpen] = useState(true);
   const [sideOpen, setSideOpen] = useState(true);
-  // 右栏 tab 预留：当前仅 "token"，将来可扩展更多面板
-  const [sideTab, setSideTab] = useState<"token">("token");
+  // 左栏布置区 tab（场景 / 怪物 / 角色 / 棋子详情）
+  const [leftSetupTab, setLeftSetupTab] = useState<PanelKey>("scene");
+  // 右栏 tab（场景 / 怪物 / 角色 / 怪物详情 / 角色详情，按面板设置停靠）
+  const [sideTab, setSideTab] = useState<PanelKey>("monsterDetail");
   // 底部「全员数据」数据栏开关（默认常驻显示）
   const [rosterOpen, setRosterOpen] = useState(true);
-  const [settings, setSettings] = useState<Settings>(loadSettings);
+  // B5 调试指令窗口展开态：入口已移至左侧导航栏（遭遇流上方），仅战斗进行阶段可用
+  const [debugOpen, setDebugOpen] = useState(false);
+  // 离开战斗进行阶段时自动收起，避免下次进入时残留展开态
+  useEffect(() => {
+    if (!(view === "battle" && stage === "run")) setDebugOpen(false);
+  }, [view, stage]);
+  // 旧「工作流」trace 查看器：顶部入口已移除（与遭遇流重复），采集继续保留；
+  // 排查结算时把初始值临时改为 true 即可打开对话框。
+  const [flowSegments, setFlowSegments] = useState<BattleFlowSegment[]>([]);
+  const [flowOpen, setFlowOpen] = useState(false);
+  const flowSeqRef = useRef(0);
+  const [preferences, setSettings] = useState<Settings>(loadSettings);
+  const manual = !!preferences.manualMode;
+  const [desk,setDesk]=useState<boolean|string>(false);
+  const [reviewEnd,setReviewEnd]=useState(false);
+  const settings = useMemo<Settings>(()=>manual ? {...preferences, auto:{
+    attack:{roll:false,mods:false,hit:false,critFail:false,damage:false,effects:false},
+    turn:{ongoing:false,regen:false,saveEnd:false,deathSave:false,actionBudget:false,stateExpire:true,manualOrder:false},
+    life:{bloodied:true,condMods:false,damageMods:false},
+    trigger:{aura:false,oppDetect:false,oppResolve:false,provoke:false,zone:false},
+    resource:{actionPoint:false}
+  }} : preferences,[preferences,manual]);
   const [teams, setTeams] = useState<MonsterTeam[]>(loadTeams);
   const [parties, setParties] = useState<Party[]>(loadParties);
-  const [charPool, setCharPool] = useState<CombatantStats[]>([]);
+  // 角色池是角色卡界面与车卡存档的唯一数据源；旧版本可从队伍和独立车卡存档回收角色。
+  const [charPool, setCharPool] = useState<CombatantStats[]>(loadInitialCharPool);
+  const charPoolRef = useRef(charPool);
+  charPoolRef.current = charPool;
   const loadEncRef = useRef<HTMLInputElement>(null);
   // 地图背景图（导入地图功能）：图片字节存 IndexedDB，遭遇快照只存缓存键；对齐参数随快照保存
   const [mapBg, setMapBg] = useState<string | null>(null);
@@ -408,32 +772,382 @@ export default function App() {
   const bgSeq = useRef(0);
   const mapBgRef = useRef<HTMLInputElement>(null);
 
+  // 立绘迁移：旧存档把立绘 data URL 直接塞在 es.chars 里。
+  // 首次启动把图片字节搬到 IndexedDB，rawChar 只保留引用键，localStorage 只存索引。
+  const [charPortraitsReady, setCharPortraitsReady] = useState(false);
+  useEffect(() => {
+    let active = true;
+    void migrateCharPoolPortraits(charPoolRef.current).then((next) => {
+      if (!active) return;
+      if (next !== charPoolRef.current) setCharPool(next);
+      setCharPortraitsReady(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  // 角色池落盘（导入/改卡/玩家名/速览写回后同步保存）；等立绘迁移完成再写，避免先把大图写回去
+  useEffect(() => {
+    if (!charPortraitsReady) return;
+    saveChars(charPool);
+    try {
+      localStorage.setItem(LEGACY_CARDS_MIGRATED_KEY, "1");
+    } catch {
+      /* ignore */
+    }
+  }, [charPool, charPortraitsReady]);
+
   // 应用 UI 设置（主题色 / 棋子圆角 / 网格）
   useEffect(() => {
     applySettings(settings);
   }, [settings]);
 
-  const classMap = useRef<Map<string, unknown>>(new Map());
-  const raceMap = useRef<Map<string, unknown>>(new Map());
+  // 角色推导词条（与速览页 useGlance 同源同缓存）：class / race / feat / item
+  const classesRef = useRef<Entry[]>([]);
+  const classMap = useRef<Map<string, Entry>>(new Map());
+  const raceMap = useRef<Map<string, Entry>>(new Map());
+  const featMap = useRef<Map<string, Entry>>(new Map());
+  const itemMap = useRef<Map<string, Entry>>(new Map());
+
+  /** buildCharacterCombatant 所需的词条上下文快照（取各 ref 当前值） */
+  const buildCtx = useCallback((): BuildCharContext => ({
+    classes: classesRef.current,
+    classMap: classMap.current,
+    raceMap: raceMap.current,
+    featMap: featMap.current,
+    itemMap: itemMap.current,
+  }), []);
+
+  /** 重新读取角色推导词条（含已启用的私设资源包），并触发角色派生属性重算。 */
+  const reloadCharCategories = useCallback(async () => {
+    const [classes, races, feats, items] = await Promise.all([
+      loadCategory("class"),
+      loadCategory("race"),
+      loadCategory("feat"),
+      loadCategory("equipment"),
+    ]);
+    classesRef.current = classes;
+    classMap.current.clear();
+    raceMap.current.clear();
+    featMap.current.clear();
+    itemMap.current.clear();
+    for (const c of classes) classMap.current.set(c.id, c);
+    for (const r of races) raceMap.current.set(r.id, r);
+    for (const f of feats) featMap.current.set(f.id, f);
+    for (const i of items) itemMap.current.set(i.id, i);
+    setDataRev((v) => v + 1);
+  }, []);
+
+  // D-063：角色池里每张 PC 卡的「实时派生属性」（以 rawChar 为准，与速览页同一函数）。
+  // 角色池/队伍/遭遇快照里存的 AC 等可能是旧口径的陈旧值，这里统一现算，避免出现两套数字。
+  const pcDerived = useMemo(() => {
+    const m = new Map<string, CombatantStats>();
+    if (!ready) return m;
+    const ctx = buildCtx();
+    for (const p of charPool) {
+      const derived = p.rawChar
+        ? { ...buildCharacterCombatant(p.rawChar, ctx), id: p.id, rawChar: p.rawChar }
+        : p;
+      m.set(p.name, derived);
+      // 同时按稳定卡片 id 建索引：改名后，队伍旧快照与场上棋子仍指向同一张卡。
+      if (p.id) m.set(`id:${p.id}`, derived);
+    }
+    return m;
+  }, [ready, charPool, buildCtx, dataRev]);
 
   useEffect(() => {
-    loadLibrary().then((lib) => {
+    loadLibrary().then(async (lib) => {
       if (!lib.ready) {
         setError(lib.error ?? "数据加载失败");
         return;
       }
-      for (const c of lib.classes) classMap.current.set(c.id, c);
-      for (const r of lib.races) raceMap.current.set(r.id, r);
+      // 怪物库走 loadLibrary（creatures / creatureClass）
       setMonsters(parseMonsterLibrary(lib.creatures, lib.creatureClass));
+      // 角色推导词条走 loadCategory：与速览页共用缓存、含用户自制条目，保证两边计算口径一致
+      await reloadCharCategories();
       setReady(true);
     });
-  }, []);
+  }, [reloadCharCategories]);
+
+  // 离开私设页时重读用户层词条：刚导入/编辑/停用的资源包立即反映到角色卡与战斗棋子。
+  const prevViewRef = useRef<AppView>(view);
+  useEffect(() => {
+    const prev = prevViewRef.current;
+    prevViewRef.current = view;
+    if (prev === "homebrew" && view !== "homebrew") void reloadCharCategories();
+  }, [view, reloadCharCategories]);
+
+  // D-062：数据就绪后，用角色卡（rawChar）重算「角色池」的派生属性。
+  // 旧版角色池把 AC 等派生值存成了快照（漏算装备加值），刷新页面/读档后仍是旧值；
+  // 这里统一按当前口径重算，避免用户必须手动重新“加入角色池”。
+  useEffect(() => {
+    if (!ready || charPool.length === 0) return;
+    const ctx = buildCtx();
+    let changed = false;
+    const next = charPool.map((p) => {
+      if (!p.rawChar) return p;
+      const s = buildCharacterCombatant(p.rawChar, ctx);
+      if (
+        s.level === p.level && s.ac === p.ac && s.fort === p.fort && s.ref === p.ref && s.will === p.will &&
+        s.maxHp === p.maxHp && s.surgeValue === p.surgeValue && s.surges === p.surges &&
+        s.speed === p.speed && s.init === p.init
+      ) return p;
+      changed = true;
+      return { ...p, ...s, rawChar: p.rawChar, playerName: p.playerName };
+    });
+    if (changed) setCharPool(next);
+  }, [ready, charPool, buildCtx, dataRev]);
+
+  // D-063：遭遇中同名 PC 的派生属性始终以车卡器推导（pcDerived）为准。
+  // 角色池 / 队伍 / 遭遇快照里存的旧值都会在这里被纠正；当前 HP / 位置 / 状态 / 效果保持不变。
+  useEffect(() => {
+    if (!ready || pcDerived.size === 0) return;
+    setCombatants((prev) => {
+      let changed = false;
+      const next = prev.map((c) => {
+        if (c.kind !== "pc") return c;
+        const s = (c.id ? pcDerived.get(`id:${c.id}`) : undefined) ?? pcDerived.get(c.name) ??
+          (c.rawChar ? buildCharacterCombatant(c.rawChar, buildCtx()) : undefined);
+        if (!s) return c;
+        const surgesLeft = remainingSurgesForStats(c, s);
+        if (
+          (s.id ?? c.id) === c.id && s.name === c.name && s.level === c.level && (c.sizeOverride || s.size === c.size) &&
+          s.ac === c.ac && s.fort === c.fort && s.ref === c.ref && s.will === c.will &&
+          s.maxHp === c.maxHp && s.bloodied === c.bloodied && s.surgeValue === c.surgeValue && s.surges === c.surges &&
+          surgesLeft === c.surgesLeft && s.speed === c.speed && s.init === c.init
+        ) return c;
+        changed = true;
+        return {
+          ...c,
+          id: s.id ?? c.id,
+          name: s.name,
+          level: s.level,
+          size: c.sizeOverride?c.size:s.size,
+          sizeClass:c.sizeOverride?c.sizeClass:s.sizeClass,
+          maxHp: s.maxHp,
+          bloodied: s.bloodied,
+          surgeValue: s.surgeValue,
+          surges: s.surges,
+          surgesLeft,
+          ac: s.ac,
+          fort: s.fort,
+          ref: s.ref,
+          will: s.will,
+          init: s.init,
+          speed: s.speed,
+          attacks: s.attacks,
+          char: s.char,
+          hp: Math.min(c.hp, s.maxHp),
+        };
+      });
+      return changed ? next : prev;
+    });
+  }, [ready, pcDerived, combatants, setCombatants, buildCtx]);
 
   // 战斗日志（带元数据：轮次/当前行动者/阶段）
   const pushLog = useCallback((text: string, tone: LogEntry["tone"] = "normal") => {
+    // 新地图确定先攻前不记录任何信息：本场遭遇的第一段记录必须是先攻顺序
+    if (!battleRecordEnabledRef.current) return;
     const undo = undoRef.current?.id;
     logEvt("battle", text);
     setLog((prev) => [...prev.slice(-199), makeLog(text, tone, undo ? { undo } : undefined)]);
+  }, []);
+
+  /** 旋转整张地图 90°（dir=1 顺时针，dir=-1 逆时针）：网格宽高互换，地形/迷雾/涂色/区域/物体/棋子/背景图一起旋转。
+   *  旧撤回快照同步换算到新坐标系，保证旋转前操作仍能正确撤回；旋转本身可用「再转 3 次」还原。 */
+  const rotateMap = useCallback(async (dir: 1 | -1) => {
+    if (oaDeferredRef.current || resumePower.current || moveSessionRef.current) {
+      pushLog("请先完成当前移动或触发裁决，再旋转地图。", "warn");
+      return;
+    }
+    const oldCols = mapCols;
+    const oldRows = mapRows;
+    if (oldCols <= 0 || oldRows <= 0) return;
+
+    const rotKey = (key: string): string => {
+      if(validEdge(key,oldCols,oldRows))return dir === 1 ? rotateEdge(key, oldRows) : rotateEdgeCCW(key, oldCols);
+      const i = key.indexOf(",");
+      if (i < 0) return key;
+      const x = Number(key.slice(0, i));
+      const y = Number(key.slice(i + 1));
+      if (!Number.isInteger(x) || !Number.isInteger(y)) return key;
+      return dir === 1 ? `${oldRows - 1 - y},${x}` : `${y},${oldCols - 1 - x}`;
+    };
+    // 大型生物按整块占地旋转：锚点(左上) 随占地矩形一起转
+    const rotPos = (p: Point, size: number): Point => dir === 1
+      ? { x: oldRows - p.y - Math.max(1, size || 1), y: p.x }
+      : { x: p.y, y: oldCols - p.x - Math.max(1, size || 1) };
+    const rotRecord = <T,>(rec: Record<string, T>): Record<string, T> => {
+      const out: Record<string, T> = {};
+      for (const [k, v] of Object.entries(rec)) out[rotKey(k)] = v;
+      return out;
+    };
+    const rotObjects = (rec: Record<string, ObjectTarget>): Record<string, ObjectTarget> => {
+      const out: Record<string, ObjectTarget> = {};
+      for (const o of Object.values(rec)) {
+        const nx = dir === 1 ? oldRows - 1 - o.y : o.y;
+        const ny = dir === 1 ? o.x : oldCols - 1 - o.x;
+        const id = objectIdOf(o.kind, nx, ny);
+        out[id] = { ...o, id, x: nx, y: ny };
+      }
+      return out;
+    };
+
+    // 背景图：先补齐自然宽高比，再按「可视外框左上角」换算新偏移与累计旋转角。
+    // 注意：即使此刻图片还没从缓存读出来（mapBg 为空）也要跟着转——旧实现遇到这种情况会整段跳过，
+    // 结果板子转了、图没转，保存/重启后就是「底板转了、插入的图片没跟着转」的错位。
+    let bgAspect = mapBgAlign.aspect;
+    if (!bgAspect && mapBg) {
+      try {
+        const s = await imageSizeOf(mapBg);
+        bgAspect = s.naturalHeight / s.naturalWidth;
+      } catch {
+        /* 尺寸读不到：aspect 保持未知，等图片真正加载后再补正（见 backfillBgAspect） */
+      }
+    }
+
+    // 撤销栈里的快照仍是旧坐标系：全部换算，避免撤回把旧坐标写回旋转后的地图
+    if (oaDeferredRef.current || resumePower.current || moveSessionRef.current) return;
+    setUndoStack((prev) =>
+      prev.map((u) => ({
+        ...u,
+        before: Object.fromEntries(
+          Object.entries(u.before).map(([cid, c]) => [cid, c.pos ? { ...c, pos: rotPos(c.pos, c.size ?? 1) } : c]),
+        ),
+        zonesBefore: u.zonesBefore?.map((z) => ({ ...z, cells: z.cells.map(rotKey) })),
+        obstaclesBefore: u.obstaclesBefore?.map(rotKey),
+        waterBefore: u.waterBefore?.map(rotKey),
+        chasmBefore: u.chasmBefore?.map(rotKey),
+        trapsBefore: u.trapsBefore?.map(rotKey),
+        difficultBefore: u.difficultBefore?.map(rotKey),
+        fogBefore: u.fogBefore ? rotRecord(u.fogBefore) : undefined,
+        cellColorsBefore: u.cellColorsBefore ? rotRecord(u.cellColorsBefore) : undefined,
+        objectsBefore: u.objectsBefore ? rotObjects(u.objectsBefore) : undefined,
+      })),
+    );
+
+    // 世界（地形 + 区域 + 角色位置）一次性旋转：尺寸与新坐标同时写入，避免被 resizeMap 丢弃
+    const sizes = new Map(combatants.map((c) => [c.cid, c.size ?? 1]));
+    updateWorld((w) => {
+      const rotSet = (s: Set<string>) => new Set(Array.from(s, rotKey));
+      let next = {
+        ...w,
+        map: {
+          ...w.map,
+          width: oldRows,
+          height: oldCols,
+          obstacles: rotSet(w.map.obstacles),
+          sightBlocking: rotSet(w.map.sightBlocking),
+          transparent: rotSet(w.map.transparent),
+          difficult: rotSet(w.map.difficult),
+          water: rotSet(w.map.water),
+          chasm: rotSet(w.map.chasm),
+          traps: rotSet(w.map.traps),
+        },
+        version: w.version + 1,
+      };
+      const zs = zonesFromWorld(w);
+      if (zs.length > 0) next = replaceZones(next, zs.map((z) => ({ ...z, cells: z.cells.map(rotKey) })));
+      const chars: [string, Point, number][] = [];
+      for (const [cid, pos] of positionsFromWorld(w)) {
+        const size = sizes.get(cid) ?? 1;
+        chars.push([cid, rotPos(pos, size), size]);
+      }
+      if (chars.length > 0) next = replaceCharacterPositions(next, chars);
+      return next;
+    });
+
+    setMapCols(oldRows);
+    setMapRows(oldCols);
+    setFog((prev) => rotRecord(prev));
+    setCellColors((prev) => rotRecord(prev));
+    setObjects((prev) => rotObjects(prev));
+    // 背景图对齐参数无条件和板子一起旋转：图片缺失/还没加载完时也不能跳过，否则两者会脱钩
+    setMapBgAlign(
+      dir === 1
+        ? rotateBgAlignCW({ ...mapBgAlign, aspect: bgAspect }, oldCols, oldRows, CELL)
+        : rotateBgAlignCCW({ ...mapBgAlign, aspect: bgAspect }, oldCols, oldRows, CELL),
+    );
+    // 所有指向旧坐标的临时交互全部取消
+    setAim(null);
+    setAimOrigin(null);
+    setAimSel([]);
+    setAimArea(null);
+    setMovePreview(null);
+    setPendingPlace(null);
+    setTeleportMode(null);
+    setEffectMove(null);
+    setZoneBuild(null);
+    setPendingAttack(null);
+    setPendingOA(null);
+    setBindTarget(null);
+    setBindMaster(null);
+    setMapBgCalib(false);
+    pushLog(dir === 1 ? "地图顺时针旋转 90°：网格、地形、棋子与背景图已一起旋转。" : "地图逆时针旋转 90°：网格、地形、棋子与背景图已一起旋转。", "normal");
+  }, [mapCols, mapRows, mapBg, mapBgAlign, combatants, updateWorld, pushLog]);
+  /** 顺时针旋转整张地图 90°（缩放条按钮） */
+  const rotateMapCW = useCallback(() => { void rotateMap(1); }, [rotateMap]);
+  /** 逆时针旋转整张地图 90°（缩放条按钮） */
+  const rotateMapCCW = useCallback(() => { void rotateMap(-1); }, [rotateMap]);
+
+  /** 待裁决提示入队（弹窗逐条处理）。 */
+  const enqueueNotices = useCallback((items: PendingNotice[]) => {
+    if (items.length === 0) return;
+    setNotices((prev) => [...prev, ...items.map((n) => ({ ...n, id: ++noticeSeqRef.current }))]);
+  }, []);
+
+  /** 把一条带元数据的战斗日志记为遭遇流节点（同一次操作的后续记录并成步骤）。 */
+  useEffect(() => battleBus.onLimit(chain => {
+    pushLog("触发链过长，已截断后续分发。请 DM 核对："+chain.map(e=>e.type+"("+e.cid+")").join(" → "),"warn");
+  }),[pushLog]);
+  const recordFlowNode = useCallback(
+    (entry: LogEntry) => {
+      const actorId = entry.actorId ?? entry.turnCid;
+      const targetIds = entry.targetIds ?? [];
+      const kind: FlowNode["kind"] =
+        entry.phase === "start"
+          ? "turn-start"
+          : entry.phase === "end"
+            ? "turn-end"
+            : entry.phase === "interrupt"
+              ? "trigger"
+              : entry.phase === "system"
+                ? "system"
+                : "action";
+      flowNodeSeqRef.current += 1;
+      setFlowNodes((prev) =>
+        appendFlowNode(prev, {
+          id: `n${flowNodeSeqRef.current}`,
+          kind,
+          round: entry.round ?? 1,
+          actorId,
+          targetIds: targetIds.length > 0 ? targetIds : undefined,
+          label: entry.power ? `【${entry.power}】` : clipFlowText(entry.text, 36),
+          detail: entry.text,
+          trigger: entry.phase === "interrupt" ? { code: "interrupt", label: "中断 / 反应" } : undefined,
+          steps: [{ label: entry.text, ...(entry.dice ? {dice:entry.dice} : {}), ...(entry.tone === "warn" ? { status: "manual" as const } : {}) }],
+          undoUnitId: entry.undo,
+        }),
+      );
+    },
+    [combatants],
+  );
+
+  /** 本场遭遇的第一段记录：先攻顺序 / 突袭轮开始（系统节点，不参与撤回）。 */
+  const recordEncounterStartNode = useCallback((label: string, lines: string[], steps?: InitiativeStep[]) => {
+    flowNodeSeqRef.current += 1;
+    const node = makeFlowNode({
+      id: `n${flowNodeSeqRef.current}`,
+      kind: "system",
+      round: 1,
+      label,
+      detail: lines.join("；"),
+      steps: steps ?? lines.map((line) => ({ label: line })),
+    });
+    // 先攻之前不应存在任何战斗节点；以本节点作为时间线起点
+    setBranches([]);
+    setFlowNodes([node]);
   }, []);
 
   // ---------- 可撤回操作单元（快照式事务） ----------
@@ -442,15 +1156,33 @@ export default function App() {
   const beginUndo = useCallback(
     (round: number, turnCid: string | undefined, label: string) => {
       // 批 2-1：zones/obstacles 全量快照（zone 放置/墙落地/到期并入同一 undo 单元）
-      undoRef.current = { id: ++undoSeqRef.current, round, turnCid, label, before: {}, zonesBefore: zones, obstaclesBefore: [...obstacles], phase };
+      // D-059：场景图层（迷雾/涂色/水域/深渊/陷阱/物体/困难地形）一并快照，随场景绘制可撤回
+      undoRef.current = {
+        id: ++undoSeqRef.current,
+        activeCid:turnOrder[turnIndex],surpriseBefore:surpriseView,
+        round,
+        turnCid,
+        label,
+        before: {},
+        zonesBefore: zones,
+        obstaclesBefore: [...obstacles],
+        fogBefore: { ...fog },
+        cellColorsBefore: { ...cellColors },
+        waterBefore: [...water],
+        chasmBefore: [...chasm],
+        trapsBefore: [...traps],
+        objectsBefore: { ...objects },
+        difficultBefore: [...difficult],
+        phase,
+      };
     },
-    [zones, obstacles, phase],
+    [zones, obstacles, phase, fog, cellColors, water, chasm, traps, objects, difficult,turnOrder,turnIndex,surpriseView],
   );
   const snapBefore = useCallback((cid: string) => {
     const u = undoRef.current;
     if (!u || u.before[cid]) return;
     const c = combatants.find((x) => x.cid === cid);
-    if (c) u.before[cid] = { ...c };
+    if (c) u.before[cid] = { ...c, conditions:[...c.conditions] };
   }, [combatants]);
   const commitUndo = useCallback(
     (label?: string, zonesNow?: Zone[], obstaclesNow?: Set<string>) => {
@@ -470,6 +1202,24 @@ export default function App() {
     [zones, obstacles],
   );
 
+  // ---------- 场景绘制手势（D-059） ----------
+  // 一次按下→抬起 = 一个撤回单元；单击与拖动涂抹都覆盖。
+  const beginSceneStroke = useCallback(() => {
+    if (!sceneTool) return;
+    const label = TERRAIN_TOOLS.find((t) => t.key === sceneTool)?.label ?? "地形";
+    beginUndo(round, undefined, `场景绘制【${label}】`);
+    sceneDirtyRef.current = false;
+  }, [sceneTool, round, beginUndo]);
+
+  const commitSceneStroke = useCallback(() => {
+    const u = undoRef.current;
+    undoRef.current = null;
+    if (!u) return;
+    if (!sceneDirtyRef.current) return; // 空手势（没实际改动）不产生撤回单元
+    sceneDirtyRef.current = false;
+    setUndoStack((prev) => [...prev.slice(-199), u]);
+  }, []);
+
   // 撤回：回滚到指定操作单元之前（丢弃该单元及之后所有单元，按反序还原快照并清除其日志）。
   const rewindUndo = useCallback(
     (fromUnitId: number) => {
@@ -482,21 +1232,69 @@ export default function App() {
       for (let i = dropped.length - 1; i >= 0; i--) {
         for (const [cid, snap] of Object.entries(dropped[i].before)) restore.set(cid, snap);
       }
-      if (restore.size > 0) setCombatants((prev) => prev.map((c) => restore.get(c.cid) ?? c));
+      if (restore.size > 0) {
+        setCombatants((prev) => prev.map((c) => restore.get(c.cid) ?? c));
+        // 位置与行动经济以世界为账本：撤回时把快照里的坐标/预算一起写回世界。
+        updateWorld((w) => {
+          let next = w;
+          for (const [cid, snap] of restore) {
+            next = setCharacterPosition(next, cid, snap.pos, snap.size);
+            next = setEconomy(next, cid, economyFromCombatant(snap));
+          }
+          return next;
+        });
+      }
       // 批 2-1：zones/obstacles 恢复为目标单元（dropped[0]）操作前的快照
       const zBefore = dropped[0].zonesBefore;
       if (zBefore) setZones(zBefore);
       const oBefore = dropped[0].obstaclesBefore;
       if (oBefore) setObstacles(new Set(oBefore));
+      // D-059：场景图层恢复为目标单元操作前的全量快照（迷雾/涂色/水域/深渊/陷阱/物体/困难地形）
+      const fBefore = dropped[0].fogBefore;
+      if (fBefore) setFog({ ...fBefore });
+      const cBefore = dropped[0].cellColorsBefore;
+      if (cBefore) setCellColors({ ...cBefore });
+      const wBefore = dropped[0].waterBefore;
+      if (wBefore) setWater(new Set(wBefore));
+      const chBefore = dropped[0].chasmBefore;
+      if (chBefore) setChasm(new Set(chBefore));
+      const tpBefore = dropped[0].trapsBefore;
+      if (tpBefore) setTraps(new Set(tpBefore));
+      const objBefore = dropped[0].objectsBefore;
+      if (objBefore) setObjects({ ...objBefore });
+      const dBefore = dropped[0].difficultBefore;
+      if (dBefore) setDifficult(new Set(dBefore));
       const ids = new Set(dropped.map((u) => u.id));
-      setLog((prev) => prev.filter((e) => !(e.undo !== undefined && ids.has(e.undo))));
+      setLog(prev=>{
+        const cut=prev.findIndex(e=>e.undo!==undefined&&ids.has(e.undo));
+        return cut<0?prev:prev.slice(0,cut);
+      });
+      const first=dropped[0];
+      const index=first.activeCid?turnOrder.indexOf(first.activeCid):-1;
+      if(index>=0 && first.phase){
+        settledStartRef.current.clear();
+        setStartOrderPrompt(null);
+        setTurnIndex(index);
+        setRound(first.round);
+        setSelectedId(first.activeCid!);
+        setPhase(first.phase);
+        if(first.surpriseBefore!==undefined)setSurpriseView(first.surpriseBefore);
+      }
+      const branch=forkTimeline(flowNodes,ids);
+      if(branch) setBranches(prev=>[...prev,branch]);
+      setFlowNodes((prev) => {
+        const cut = prev.findIndex((n) => n.undoUnitId !== undefined && ids.has(n.undoUnitId));
+        return cut >= 0 ? prev.slice(0, cut) : prev;
+      });
       setUndoStack((prev) => prev.filter((u) => !ids.has(u.id)));
     },
-    [undoStack],
+    [undoStack, updateWorld, flowNodes,turnOrder,setTurnIndex,setRound,setPhase],
   );
 
   /** 回合开始结算唯一性守卫（与回合开始 effect 共用） */
   const settledStartRef = useRef<Set<string>>(new Set());
+  /** 回合开始顺序待选：再生与持续伤害同时存在时弹窗，选完才继续结算 */
+  const [startOrderPrompt, setStartOrderPrompt] = useState<PhasePrompt | null>(null);
 
   /** 撤回后还原回合指针/阶段：从被回滚角色的整回合或「回合开始」单元，退到上一个角色的「回合结束」阶段。
    *  即该回合开始前的状态；再点下一回合可重新结算本回合的开始。 */
@@ -551,26 +1349,51 @@ export default function App() {
       tone: LogEntry["tone"],
       phase: NonNullable<LogEntry["phase"]>,
       cidOverride?: string,
-      opts?: { act?: AttackKind; power?: string },
+      opts?: { act?: AttackKind; power?: string; actorId?: string; targetIds?: string[]; dice?: LogEntry["dice"] },
     ) => {
+      // 先攻确定前不写战斗记录（与 pushLog 同一道门槛）
+      if (!battleRecordEnabledRef.current) return;
       const cid = cidOverride ?? turnOrder[turnIndex];
       const who = combatants.find((x) => x.cid === cid);
       const undo = undoRef.current?.id;
       logEvt("battle", `${who ? who.name + "：" : ""}${text}`);
-      setLog((prev) => [
-        ...prev.slice(-199),
-        makeLog(text, tone, {
-          round,
-          turnCid: cid,
-          phase,
-          ...(who ? { hp: `${who.hp}/${who.maxHp}` } : {}),
-          ...(opts?.act ? { act: opts.act } : {}),
-          ...(opts?.power ? { power: opts.power } : {}),
-          ...(undo ? { undo } : {}),
-        }),
-      ]);
+      const entry = makeLog(text, tone, {
+        round,
+        turnCid: cid,
+        phase,
+        ...(who ? { hp: `${who.hp}/${who.maxHp}` } : {}),
+        ...(opts?.act ? { act: opts.act } : {}),
+        ...(opts?.power ? { power: opts.power } : {}),
+        ...(opts?.actorId ? { actorId: opts.actorId } : {}),
+        ...(opts?.targetIds ? { targetIds: opts.targetIds } : {}),
+        ...(opts?.dice ? { dice:opts.dice } : {}),
+        ...(undo ? { undo } : {}),
+      });
+      setLog((prev) => [...prev.slice(-199), entry]);
+      recordFlowNode(entry);
     },
-    [combatants, round, turnIndex, turnOrder],
+    [combatants, round, turnIndex, turnOrder, recordFlowNode],
+  );
+
+  /** 借机/反应额度过滤：动作预算开启时，已用完额度的生物不再进入结算条（并留一条日志）。 */
+  const filterTriggersByEconomy = useCallback(
+    (plan: OAProvoker[], slot: "opportunity" | "immediate"): OAProvoker[] => {
+      return plan.filter((p) => {
+        if (p.enemyCid === turnOrder[turnIndex]) return false;
+        const u = combatants.find((c) => c.cid === p.enemyCid);
+        if (!u || isDead(u)) return false;
+        if(powerPayment(p.power,u.powerUses).status==="exhausted"){
+          pushLog(u.name+" 的【"+p.power.name+"】已用尽或次数无效，跳过触发。","warn");
+          return false;
+        }
+        if (!settings.auto.turn.actionBudget) return true;
+        const b = u.actionBudget ?? freshActionBudget();
+        const ok = slot === "opportunity" ? b.opportunity !== false : b.immediate !== false;
+        if (!ok) pushLog(`${u.name} 本回合的${slot === "opportunity" ? "借机" : "反应"}动作已用完，本次不触发。`, "warn");
+        return ok;
+      });
+    },
+    [combatants, settings.auto.turn.actionBudget, pushLog, turnOrder, turnIndex],
   );
 
   const selected = combatants.find((c) => c.cid === selectedId) ?? null;
@@ -605,6 +1428,8 @@ export default function App() {
     // 这里在校正后把指针夹在合法区间，并对「指针之前被移除」回退一位，守住对齐。
     const removed = turnOrder.indexOf(cid);
     setCombatants((prev) => prev.filter((x) => x.cid !== cid));
+    removeCombatantPos(cid);
+    updateWorld((w) => setEconomy(w, cid, null));
     setTurnOrder((prev) => prev.filter((x) => x !== cid));
     setSelectedId((prev) => (prev === cid ? null : prev));
     setPendingPlace((prev) => (prev === cid ? null : prev));
@@ -614,7 +1439,7 @@ export default function App() {
         return Math.max(0, base);
       });
     }
-  }, [turnIndex, turnOrder]);
+  }, [turnIndex, turnOrder, removeCombatantPos, updateWorld]);
 
   /** 棋子死亡联动（批 4-4a-2）：死者是召出者 → 级联移除其召唤兽；死者自身是召唤兽 → 保留死亡棋子（仅解除召唤才离场）。由各伤害路径在 isDead 后调用。 */
   const onCombatantDied = useCallback(
@@ -639,18 +1464,28 @@ export default function App() {
    * 布置分组时传入：怪物编队传 `mt:${teamId}`、角色队伍成员传 `pt:${partyId}`。 */
   const addCombatant = useCallback(
     (stats: CombatantStats, color?: string, team?: string) => {
+      // D-063：PC 入库前用角色卡实时推导覆盖派生属性（角色池/队伍里可能存着旧口径快照）
+      const derived =
+        stats.kind === "pc"
+          ? (stats.id ? pcDerived.get(`id:${stats.id}`) : undefined) ?? pcDerived.get(stats.name) ??
+            (stats.rawChar ? buildCharacterCombatant(stats.rawChar, buildCtx()) : undefined)
+          : undefined;
+      const fresh = derived ? { ...stats, ...derived } : stats;
       const c: Combatant = {
-        ...stats,
+        ...fresh,
+        size:gridSize(fresh),
         cid: nextCid(),
         pos: null,
         conditions: [],
         initResult: null,
         actionBudget: freshActionBudget(),
-        ...(stats.kind === "pc" ? { actionPoints: 1 } : {}),
+        ...(fresh.kind === "pc" ? { actionPoints: 1, surgesLeft: remainingSurgesForStats(fresh, fresh) ?? 0 } : {}),
         ...(color ? { color } : {}),
         ...(team ? { team } : {}),
       };
       setCombatants((prev) => [...prev, c]);
+      // 行动经济写入世界（世界为唯一账本）
+      updateWorld((w) => setEconomy(w, c.cid, economyFromCombatant(c)));
       setSceneToolState(null); // 进入放置模式时退出场景画笔，避免画墙拦截点击
       setPendingPlace(c.cid);
       setMovePreview(null);
@@ -660,6 +1495,54 @@ export default function App() {
         pushLog(`${c.name} 是召唤兽：放置后可右键棋子 →「绑定召出者」。`, "normal");
       }
     },
+    [pushLog, updateWorld, pcDerived, buildCtx],
+  );
+
+  /** 角色卡写回时刷新对应棋子；稳定 id 优先，previousName 用于改名前的旧快照。保留战斗运行时数据。 */
+  const refreshCombatantsByName = useCallback(
+    (name: string, stats: CombatantStats, previousName?: string) => {
+      let refreshed = false;
+      setCombatants((prev) => {
+        const next = prev.map((c) => {
+          if (c.kind !== "pc") return c;
+          const matched = (!!stats.id && c.id === stats.id) || c.name === name || (!!previousName && c.name === previousName);
+          if (!matched) return c;
+          refreshed = true;
+          const merged: Combatant = {
+            ...c,
+            id: stats.id ?? c.id,
+            name: stats.name,
+            level: stats.level,
+            size: c.sizeOverride?c.size:stats.size,
+            sizeClass:c.sizeOverride?c.sizeClass:stats.sizeClass,
+            maxHp: stats.maxHp,
+            bloodied: stats.bloodied,
+            surgeValue: stats.surgeValue,
+            surges: stats.surges,
+            surgesLeft: remainingSurgesForStats(c, stats),
+            ac: stats.ac,
+            fort: stats.fort,
+            ref: stats.ref,
+            will: stats.will,
+            init: stats.init,
+            speed: stats.speed,
+            attacks: stats.attacks,
+            char: stats.char,
+            rawChar: stats.rawChar ?? c.rawChar,
+            resistances: stats.resistances ?? c.resistances,
+            vulnerabilities: stats.vulnerabilities ?? c.vulnerabilities,
+            immunities: stats.immunities ?? c.immunities,
+            insubstantial: stats.insubstantial ?? c.insubstantial,
+            movementModes: stats.movementModes ?? c.movementModes,
+            // 当前 HP 保留，但不超过新上限；tempHp / conditions / pos / initResult / actionBudget / effects 等运行时字段原样保留
+            hp: Math.min(c.hp, stats.maxHp),
+          };
+          return merged;
+        });
+        return refreshed ? next : prev;
+      });
+      if (refreshed) pushLog(`已用角色池最新属性刷新「${name}」的战斗棋子（生命/位置/状态保持不变）。`, "normal");
+    },
     [pushLog],
   );
 
@@ -668,39 +1551,63 @@ export default function App() {
     (files: File[]) => {
       for (const f of files) {
         const reader = new FileReader();
-        reader.onload = () => {
+        reader.onload = async () => {
           const parsed = parseD4eJson(String(reader.result));
           if (!parsed.ok || !parsed.char) {
             pushLog(parsed.error ?? "导入失败", "warn");
             return;
           }
-          const stats = buildCharacterCombatant(parsed.char, classMap.current, raceMap.current);
-          setCharPool((prev) => [...prev, { ...stats, rawChar: parsed.char as Record<string, unknown> }]);
+          const id = uid();
+          // 立绘字节搬到 IndexedDB，rawChar 只留引用键
+          const raw = await stripRawPortraits(parsed.char as Record<string, unknown>, id);
+          const stats = buildCharacterCombatant(raw as RawD4e, buildCtx());
+          const entry: CombatantStats = { ...stats, id, rawChar: raw, updatedAt: Date.now() };
+          setCharPool((prev) => [...prev, entry]);
+          refreshCombatantsByName(entry.name, entry);
           pushLog(`已导入角色卡「${stats.name}」→ 角色池。`);
         };
         reader.readAsText(f);
       }
     },
-    [pushLog],
+    [pushLog, buildCtx, refreshCombatantsByName],
   );
 
   // ---------- 车卡视图：加入角色池 / 改卡种子 ----------
   const [carSeed, setCarSeed] = useState<Record<string, unknown> | null>(null);
 
-  // 车卡器「加入角色池」：与 .d4e.json 导入相同的解析管道；同名角色替换（改卡回写），异名追加
-  const addCharToPool = useCallback(
-    (char: Character) => {
-      // Character（interface 无索引签名）与 RawD4e 运行时同构，显式收窄类型
-      const raw = char as unknown as RawD4e;
-      const stats = buildCharacterCombatant(raw, classMap.current, raceMap.current);
+  // 车卡存档直接写入角色池。按稳定 id 更新，重命名时不会误建另一张卡。
+  // 同一张卡连续保存时只应用最后一次异步立绘迁移结果。
+  const charSaveSeqRef = useRef(new Map<string, number>());
+  const saveCharCard = useCallback(
+    async (id: string, char: Character) => {
+      const old = charPoolRef.current.find((p) => p.id === id) ?? charPoolRef.current.find((p) => p.name === char.name);
+      const stableId = old?.id ?? (id || uid());
+      const seq = (charSaveSeqRef.current.get(stableId) ?? 0) + 1;
+      charSaveSeqRef.current.set(stableId, seq);
+      // 编辑器回存时通常不再携带图片字节，继承旧引用键，避免立绘丢失
+      const inherited: Record<string, unknown> = {};
+      if (old?.rawChar) {
+        if (typeof old.rawChar.portraitOriginalKey === "string") inherited.portraitOriginalKey = old.rawChar.portraitOriginalKey;
+        if (typeof old.rawChar.portraitCroppedKey === "string") inherited.portraitCroppedKey = old.rawChar.portraitCroppedKey;
+      }
+      const raw = await stripRawPortraits({ ...inherited, ...(char as unknown as Record<string, unknown>) }, stableId);
+      if (charSaveSeqRef.current.get(stableId) !== seq) return;
+      const stats = buildCharacterCombatant(raw as RawD4e, buildCtx());
+      const entry: CombatantStats = {
+        ...stats,
+        id: stableId,
+        rawChar: raw,
+        playerName: old?.playerName,
+        updatedAt: Date.now(),
+      };
       setCharPool((prev) => {
-        const idx = prev.findIndex((p) => p.name === stats.name);
-        const entry: CombatantStats = { ...stats, rawChar: raw as Record<string, unknown> };
+        const byId = prev.findIndex((p) => p.id === entry.id);
+        const idx = byId >= 0 ? byId : prev.findIndex((p) => p.name === (old?.name ?? entry.name));
         return idx >= 0 ? prev.map((p, i) => (i === idx ? entry : p)) : [...prev, entry];
       });
-      pushLog(`车卡「${stats.name}」已加入角色池。`);
+      refreshCombatantsByName(entry.name, entry, old?.name);
     },
-    [pushLog],
+    [buildCtx, refreshCombatantsByName],
   );
 
   // 角色池「改卡」：带入车卡视图编辑（车卡视图内同名卡更新为池内最新版并激活）
@@ -709,20 +1616,44 @@ export default function App() {
     setView("carbuild");
   }, []);
 
-  // 角色卡速览写回：速览面板（OverviewView）编辑后的完整角色数据落回角色池同名条目，
-  // 与 addCharToPool 同一解析管道重算派生数值（hpNow 覆盖随之生效）；静默、去重（不打日志）
-  const updateCharRaw = useCallback((raw: Record<string, unknown>) => {
-    const name = typeof raw.name === "string" ? raw.name.trim() : "";
-    if (!name) return;
-    setCharPool((prev) => {
-      const idx = prev.findIndex((p) => p.name === name);
-      if (idx < 0) return prev;
-      const old = prev[idx];
-      if (old.rawChar && JSON.stringify(old.rawChar) === JSON.stringify(raw)) return prev;
-      const stats = buildCharacterCombatant(raw as RawD4e, classMap.current, raceMap.current);
-      return prev.map((p, i) => (i === idx ? { ...stats, rawChar: raw } : p));
-    });
+  // 角色池「删除」：按角色名移除卡片（只动角色池，不涉及已放入遭遇的棋子）
+  const deleteCharFromPool = useCallback((name: string) => {
+    setCharPool((prev) => prev.filter((p) => p.name !== name));
+    pushLog(`已从角色池删除「${name}」（已放入遭遇的棋子不受影响）。`);
+  }, [pushLog]);
+
+  // 角色池「玩家名」：卡片右下角输入框实时写回（静默，不打日志）
+  const setCharPlayerName = useCallback((name: string, playerName: string) => {
+    setCharPool((prev) => prev.map((p) => (p.name === name ? { ...p, playerName } : p)));
   }, []);
+
+  // 角色卡速览写回：速览面板（OverviewView）编辑后的完整角色数据落回角色池同名条目，
+  // 与车卡存档同一解析管道重算派生数值（hpNow 覆盖随之生效）；写回角色池本身静默去重，
+  // 但若遭遇中已有该角色的棋子，会同步刷新其派生属性并打一条日志（D-058）
+  const updateCharRaw = useCallback(
+    async (raw: Record<string, unknown>) => {
+      const name = typeof raw.name === "string" ? raw.name.trim() : "";
+      if (!name) return;
+      const old = charPoolRef.current.find((p) => p.name === name);
+      if (!old || (old.rawChar && JSON.stringify(old.rawChar) === JSON.stringify(raw))) return;
+      const stableId = old.id ?? name;
+      const seq = (charSaveSeqRef.current.get(stableId) ?? 0) + 1;
+      charSaveSeqRef.current.set(stableId, seq);
+      // 速览写回同样继承旧立绘引用键，避免把 IndexedDB 中的图片引用弄丢
+      const inherited: Record<string, unknown> = {};
+      if (old.rawChar) {
+        if (typeof old.rawChar.portraitOriginalKey === "string") inherited.portraitOriginalKey = old.rawChar.portraitOriginalKey;
+        if (typeof old.rawChar.portraitCroppedKey === "string") inherited.portraitCroppedKey = old.rawChar.portraitCroppedKey;
+      }
+      const stored = await stripRawPortraits({ ...inherited, ...raw }, stableId);
+      if (charSaveSeqRef.current.get(stableId) !== seq) return;
+      const stats = buildCharacterCombatant(stored as RawD4e, buildCtx());
+      const entry: CombatantStats = { ...stats, id: old.id, rawChar: stored, playerName: old.playerName, updatedAt: Date.now() };
+      setCharPool((prev) => prev.map((p) => (p === old || (!!old.id && p.id === old.id) ? entry : p)));
+      refreshCombatantsByName(name, entry, old.name);
+    },
+    [buildCtx, refreshCombatantsByName],
+  );
 
   // ---------- 角色队伍管理 ----------
   const mutateParties = useCallback((fn: (prev: Party[]) => Party[]) => {
@@ -792,19 +1723,40 @@ export default function App() {
 
   const openCharacter = useCallback(
     (c: Combatant) => {
-      const base = (settings.charcraftUrl || "http://localhost:5173").replace(/\/+$/, "");
+      const base = (settings.charcraftUrl || "http://localhost:5174").replace(/\/+$/, "");
+      // 地址指向模拟器自身时，开新标签只会再加载一份模拟器（旧默认值 localhost:5173 就是这种情况），
+      // 配合下面超长 hash 的 URL 会直接卡死；改为在应用内车卡视图打开。
+      let sameOrigin = false;
+      try {
+        sameOrigin = new URL(base).origin === window.location.origin;
+      } catch {
+        /* 地址无效时交给下面的 window.open 处理 */
+      }
+      if (sameOrigin) {
+        pushLog(`车卡器地址指向了模拟器自身（${base}），已改在应用内打开车卡视图；可在设置里填写 4E NEXT 地址。`, "warn");
+        if (c.rawChar) editCharInCarBuild(c.rawChar);
+        return;
+      }
       if (!c.rawChar) {
         window.open(base, "_blank");
         pushLog(`【${c.name}】无车卡原始数据，已打开车卡器首页。`, "normal");
         return;
       }
-      // Unicode 安全 → base64 → URL 编码后放于 hash，供车卡器 #import= 读取（单向带入）
+      // Unicode 安全 → base64 → URL 编码后放于 hash，供车卡器 #import= 读取（单向带入）。
+      // 角色 json 含头像 base64，常达数百 KB，编码后 URL 可到 0.5–1MB；过长的地址在导航时可能把标签页拖死，
+      // 因此超过阈值时只打开车卡器首页，不附带数据。
       const json = JSON.stringify(c.rawChar);
       const b64 = btoa(unescape(encodeURIComponent(json)));
-      window.open(base + "#import=" + encodeURIComponent(b64), "_blank");
+      const hash = "#import=" + encodeURIComponent(b64);
+      if (base.length + hash.length > 100_000) {
+        window.open(base, "_blank");
+        pushLog(`【${c.name}】角色数据过大（URL ${Math.round((base.length + hash.length) / 1024)}KB），已只打开车卡器、未附带角色数据。`, "warn");
+        return;
+      }
+      window.open(base + hash, "_blank");
       pushLog(`【${c.name}】已打开车卡器并在新标签页载入该角色数据。`, "normal");
     },
-    [settings.charcraftUrl, pushLog],
+    [settings.charcraftUrl, pushLog, editCharInCarBuild],
   );
 
   // ---------- 地图点击 ----------
@@ -842,25 +1794,76 @@ export default function App() {
     },
     [combatants, obstacles],
   );
-  /** 支付动作槽（开关关闭 = 免检）：返回扣除后的新预算；不足返回 null */
+  /** P0-9：逐目标夹击判定（近战由 AttackDialog 按射程类型取用） */
+  const flankForTargets = useCallback(
+    (attacker: Combatant, targetIds: string[]): Record<string, boolean> => {
+      const out: Record<string, boolean> = {};
+      for (const tid of targetIds) {
+        const t = combatants.find((c) => c.cid === tid);
+        if (t && flankingAllyOf(attacker, t, combatants, undefined, obstacles)) out[tid] = true;
+      }
+      return out;
+    },
+    [combatants, obstacles],
+  );
+  /** P0-9：逐目标隐蔽等级（迷雾/隐形；近程与远程攻击才适用，由 AttackDialog 判断） */
+  const concealForTargets = useCallback(
+    (targetIds: string[]): Record<string, "partial" | "total"> => {
+      const out: Record<string, "partial" | "total"> = {};
+      for (const tid of targetIds) {
+        const t = combatants.find((c) => c.cid === tid);
+        if (!t?.pos) continue;
+        // 隐形/隐蔽效果优先：隐形=全隐蔽；「获得隐蔽」=部分隐蔽
+        const effs = t.effects ?? [];
+        if (effs.some((e) => /隐形/.test(e.label) || /隐形/.test(e.raw ?? ""))) {
+          out[tid] = "total";
+          continue;
+        }
+        if (effs.some((e) => /隐蔽/.test(e.label) || /隐蔽/.test(e.raw ?? ""))) {
+          out[tid] = "partial";
+          continue;
+        }
+        // 迷雾/黑暗：按目标占格取最严重者（重雾/黑暗=全隐蔽；轻雾=部分隐蔽）
+        let level: "partial" | "total" | null = null;
+        for (let dy = 0; dy < t.size; dy++) {
+          for (let dx = 0; dx < t.size; dx++) {
+            const f = fog[t.pos.x + dx + "," + (t.pos.y + dy)];
+            if (f === "heavy" || f === "dark") level = "total";
+            else if (f === "light" && level === null) level = "partial";
+          }
+        }
+        if (level) out[tid] = level;
+      }
+      return out;
+    },
+    [combatants, fog],
+  );
+  /** 支付动作槽（开关关闭 = 免检）：返回扣除后的新预算；不足返回 null。
+   * P0-6：晕眩（dazed）只能做一个动作 → 支付一次后所有槽位清空。 */
   const paySlot = useCallback(
     (c: Combatant, slot: ActionSlot): { standard: boolean; move: boolean; minor: boolean } | null => {
       if (!settings.auto.turn.actionBudget) return c.actionBudget ?? freshActionBudget();
-      return spendAction(c.actionBudget ?? freshActionBudget(), slot);
+      const spent = spendAction(c.actionBudget ?? freshActionBudget(), slot);
+      if (!spent) return null;
+      if (maxActionsPerTurn(c) <= 1) return { standard: false, move: false, minor: false };
+      return spent;
     },
     [settings.auto.turn.actionBudget],
   );
   const settleAttack = useCallback(
-    (attacker: Combatant, attack: AttackOption, targetIds: string[], rangeText: string, anchorOverride?: Point) => {
+    (attacker: Combatant, attack: AttackOption, targetIds: string[], rangeText: string, anchorOverride?: Point, footprint?:Set<string>) => {
       const forced = parseTargetSpec(attack.target).forced;
       // 批 2-4：掩护自动计算（近战/远程用攻击者中心；近程用起始格；区域用区域中心）
       const coverByTarget = coverForTargets(attacker, attack, targetIds, anchorOverride);
-      setPendingAttack({ attackerId: attacker.cid, attack, targetIds, rangeText, forced, coverByTarget });
+      // P0-9：夹击 + 隐蔽（迷雾/隐形）
+      const flankByTarget = flankForTargets(attacker, targetIds);
+      const concealByTarget = concealForTargets(targetIds);
+      setPendingAttack({ footprint, anchor:anchorOverride, attackerId: attacker.cid, attack, targetIds, rangeText, forced, coverByTarget, flankByTarget, concealByTarget });
       setAim(null);
       setAimSel([]);
       setAimArea(null);
     },
-    [coverForTargets],
+    [coverForTargets, flankForTargets, concealForTargets],
   );
 
   // 多目标（近战/远程 / 选择性近程区域）确认：在 min≤已选<max 时由确认按钮触发
@@ -876,8 +1879,8 @@ export default function App() {
     const pr = parseRange(aim.attack.range);
     const sharedDmg = pr.type === "close" || pr.type === "area";
     const rangeText = `已选 ${aimSel.length} 个目标（各目标独立掷攻击骰${sharedDmg ? "，共享伤害骰" : "与伤害骰"}）`;
-    settleAttack(attacker, aim.attack, aimSel, rangeText);
-  }, [aim, aimSel, combatants, pushLog, settleAttack]);
+    settleAttack(attacker, aim.attack, aimSel, rangeText, aimArea?.anchor, aimArea?.cells);
+  }, [aim, aimSel, aimArea, combatants, pushLog, settleAttack]);
 
   // 目标清单条：移除一个已选目标（点已选目标=取消选中的快捷入口）
   const onRemoveAimSel = useCallback(
@@ -922,6 +1925,10 @@ export default function App() {
           const isTrap = traps.has(k);
           if (isWall || isTrap) {
             const kind = isWall ? "wall" : "trap";
+            const line=new Set(obstacles);
+            line.delete(k);
+            const reason=recheckAttack(aim.attack.range,attacker,{pos:{x,y},size:1},line);
+            if(reason){pushLog("物体不可攻击："+reason,"warn");return;}
             const oid = objectIdOf(kind, x, y);
             if (!objects[oid]) {
               // 首次点选：按物体属性表定值创建（DM 可后续在数据栏调整）
@@ -965,16 +1972,23 @@ export default function App() {
         // 冲锋（批 3-3b）：自动移动至目标邻接格（≥2 格、每格更近、不超移动力）+ 挂「冲锋 AC -2」+ 发起基本近战攻击
         if (aim.attack.key === "es-act-charge") {
           if (!target.pos) return;
+          const gate = canMove(attacker);
+          if (!gate.ok) {
+            pushLog(`${attacker.name} ${gate.reason}，无法冲锋。`, "warn");
+            return;
+          }
           const blockedC = new Set(obstacles);
+          if (attacker.movementModes?.fly !== true) for (const k of chasm) blockedC.add(k);
+          const byCidC = new Map(combatants.map((c) => [c.cid, c]));
           for (const c of combatants) {
-            if (c.pos && c.cid !== attacker.cid) {
+            if (c.pos && c.cid !== attacker.cid && !sameTeam(c, attacker, byCidC)) {
               for (let ox = c.pos.x; ox < c.pos.x + c.size; ox++)
                 for (let oy = c.pos.y; oy < c.pos.y + c.size; oy++) blockedC.add(ox + "," + oy);
             }
           }
           const ml = effectiveMoveLimit(attacker);
           const cp = ml > 0
-            ? chargePathOf(attacker.pos, target.pos, target.size, ml, mapCols, mapRows, blockedC, new Set(obstacles), cellCostOf(difficult), attacker.size)
+            ? chargePathOf(attacker.pos, target.pos, target.size, ml, mapCols, mapRows, blockedC, new Set(obstacles), terrainCostFor(attacker, difficult, water), attacker.size)
             : null;
           if (!cp) {
             pushLog(`无法冲锋 ${target.name}：需与目标至少相距 2 格、每格更近、且不超当前移动力（${ml} 点）。`, "warn");
@@ -984,7 +1998,9 @@ export default function App() {
           beginUndo(round, attacker.cid, `${attacker.name} 冲锋 ${target.name}`);
           snapBefore(attacker.cid);
           const pay = paySlot(attacker, "standard");
-          patchCombatant(attacker.cid, (x) => addEffect({ ...x, ...(pay ? { actionBudget: pay } : {}), pos: end }, {
+          setCombatantPos(attacker.cid, end, attacker.size);
+          if (pay) writeEconomy(attacker.cid, { actionBudget: pay });
+          patchCombatant(attacker.cid, (x) => addEffect(x, {
             kind: "buff",
             label: "冲锋",
             source: "冲锋",
@@ -1057,7 +2073,8 @@ export default function App() {
         }
         const origin = aimOrigin ?? attacker.pos;
         let cells: Set<string>;
-        if (pr.areaKind === "blast") {
+        if (aimArea?.anchor && aimSel.length) cells=aimArea.cells;
+        else if (pr.areaKind === "blast") {
           const sq = blastSquare(attacker.pos, attacker.size, pr.dist, { x, y }, mapCols, mapRows);
           if (!sq) {
             pushLog("冲击区域超出地图边界，请靠近攻击者点击。", "warn");
@@ -1076,7 +2093,7 @@ export default function App() {
         }
         if (spec.forced) {
           const rangeText = `${pr.areaKind === "blast" ? `近程冲击 ${pr.dist}` : `近程爆发 ${pr.dist}`}，影响 ${affected.length} 个目标`;
-          settleAttack(attacker, aim.attack, affected.map((c) => c.cid), rangeText, origin);
+          settleAttack(attacker, aim.attack, affected.map((c) => c.cid), rangeText, origin, cells);
           return;
         }
         const clicked = occupantAt(x, y);
@@ -1095,20 +2112,21 @@ export default function App() {
           }
           const next = [...aimSel, clicked.cid];
           setAimSel(next);
+          setAimArea({anchor:origin,cells,label:"近程区域"});
           if (next.length >= spec.max) {
-            settleAttack(attacker, aim.attack, next, `已选 ${next.length} 个目标（各目标独立掷攻击骰，共享伤害骰）`, origin);
+            settleAttack(attacker, aim.attack, next, `已选 ${next.length} 个目标（各目标独立掷攻击骰，共享伤害骰）`, origin, cells);
           } else {
             pushLog(`已选 ${next.length}/${spec.max} 个目标，继续点击范围内的目标。`, "normal");
           }
           return;
         }
-        setAimArea({ cells, label: `${pr.areaKind === "blast" ? "近程冲击" : "近程爆发"} ${pr.dist}` });
+        setAimArea({ anchor:origin, cells, label: `${pr.areaKind === "blast" ? "近程冲击" : "近程爆发"} ${pr.dist}` });
         pushLog(`已确定${pr.areaKind === "blast" ? "冲击" : "爆发"}区域，点击区域内的目标生物（目标词条：${aim.attack.target}）。`, "normal");
         return;
       }
 
       // 3) 区域（区域N爆发M）
-      const center = { x, y };
+      const center = aimSel.length && aimArea?.anchor ? aimArea.anchor : { x, y };
       const aCenter = centerOf(attacker.pos, attacker.size);
       const centerDist = tokenDistance(attacker.pos, attacker.size, center, 1);
       if (centerDist > pr.dist) {
@@ -1152,6 +2170,7 @@ export default function App() {
         }
         const next = [...aimSel, clicked.cid];
         setAimSel(next);
+        setAimArea({anchor:center,cells:acells,label:"区域爆发"});
         if (next.length >= spec.max) {
           settleAttack(attacker, aim.attack, next, `已选 ${next.length} 个目标（各目标独立掷攻击骰，共享伤害骰）`, center);
         } else {
@@ -1159,15 +2178,17 @@ export default function App() {
         }
         return;
       }
-      setAimArea({ cells: acells, label: `区域爆发 ${pr.areaSize ?? pr.dist}` });
+      setAimArea({ anchor:center, cells: acells, label: `区域爆发 ${pr.areaSize ?? pr.dist}` });
       pushLog(`已确定区域，点击区域内的目标生物（目标词条：${aim.attack.target}）。`, "normal");
     },
-    [aim, aimOrigin, aimSel, combatants, obstacles, mapCols, mapRows, occupantAt, pushLog, settleAttack, difficult, paySlot, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, round, objects],
+    [aim, aimOrigin, aimArea, aimSel, combatants, obstacles, chasm, water, mapCols, mapRows, occupantAt, pushLog, settleAttack, difficult, paySlot, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, round, objects, writeEconomy],
   );
 
   const paintTerrain = useCallback(
     (x: number, y: number, apply?: boolean) => {
+      if (sceneTool === "edgeWall") return; // 边框墙体由 MapTools.EdgeLayer 沿格边捕获，不走格绘制手势
       const k = x + "," + y;
+      sceneDirtyRef.current = true; // D-059：本手势有改动 → 抬起时提交撤回单元
       if (sceneTool === "wall") {
         setObstacles((prev) => {
           const n = new Set(prev);
@@ -1243,11 +2264,15 @@ export default function App() {
         });
       } else if (sceneTool === "erase") {
         // 擦除工具：一键清除该格全部地形与涂色（墙/困难/水域/坠落/迷雾）；墙体被擦除 → 物体目标数据一并清理
+        // 边框墙体：同时清除该格四条边上的格边墙（V/H 键）
+        const rim = edgesOfCell(x, y);
         setObstacles((prev) => {
-          if (!prev.has(k)) return prev;
+          const hasWall = prev.has(k), hasRim = rim.some((e) => prev.has(e));
+          if (!hasWall && !hasRim) return prev;
           const n = new Set(prev);
           n.delete(k);
-          setObjects((prev2) => {
+          for (const e of rim) n.delete(e);
+          if (hasWall) setObjects((prev2) => {
             const oid = objectIdOf("wall", x, y);
             if (!prev2[oid]) return prev2;
             const n2 = { ...prev2 };
@@ -1303,40 +2328,53 @@ export default function App() {
         createdTurnIndex: turnIndex,
         duration: "untilOwnerTurnEnd",
       };
+      const owner=combatants.find(c=>c.cid===zb.attackerId);
+      const usage=zb.alreadyDeclared?undefined:powerPayment(zb.attack,owner?.powerUses);
+      if(!owner || usage?.status==="exhausted"){
+        pushTurnLog("区域未放置，施放者已离场或次数不足。","warn","action",zb.attackerId);
+        setZoneBuild(null);
+        return;
+      }
       beginUndo(round, zb.attackerId, `放置区域效果【${zb.attack.name}】`);
       // 批 3-3a：效果型威能（区域/墙）落地时消耗动作槽（仅当前行动者）
-      if (zb.attackerId === turnOrder[turnIndex]) {
+      if (!zb.alreadyDeclared && zb.attackerId === turnOrder[turnIndex]) {
         const s = actionSlotOf(zb.attack.kind);
         if (s) {
-          const spent = spendAction(combatants.find((c) => c.cid === zb.attackerId)?.actionBudget ?? freshActionBudget(), s);
+          const zbAttacker = combatants.find((c) => c.cid === zb.attackerId);
+          const spent = spendAction(zbAttacker?.actionBudget ?? freshActionBudget(), s);
           if (spent) {
+            // P0-6：晕眩只能做一个动作 → 支付后清空全部槽位
+            const budget = zbAttacker && maxActionsPerTurn(zbAttacker) <= 1 ? { standard: false, move: false, minor: false } : spent;
             snapBefore(zb.attackerId);
-            patchCombatant(zb.attackerId, (x) => ({ ...x, actionBudget: spent }));
+            writeEconomy(zb.attackerId, { actionBudget: budget });
           }
         }
       }
       // 批 3-3c：威能频率计数（区域/墙放置同样计入遭遇/每日/充能）
-      {
-        const fk3 = freqKindOf(zb.attack.freq);
-        if (fk3 === "encounter" || fk3 === "daily" || fk3 === "recharge") {
-          snapBefore(zb.attackerId);
-          patchCombatant(zb.attackerId, (x) => ({
-            ...x,
-            powerUses: { ...(x.powerUses ?? {}), [zb.attack.key]: ((x.powerUses ?? {})[zb.attack.key] ?? 0) + 1 },
-          }));
-        }
+      if(usage?.count!==undefined){
+        const count=usage.count;
+        snapBefore(zb.attackerId);
+        patchCombatant(zb.attackerId,x=>({...x,powerUses:{...x.powerUses,[zb.attack.key]:count}}));
+        pushTurnLog(owner.name+" 宣告【"+zb.attack.name+"】，已用 "+count+"/"+usage.limit+" 次。","normal","action",owner.cid);
       }
-      const nextZones = [...zones, z];
+      if(zb.manualArea){
+        z.manualArea=zb.manualArea;
+        z.trigger="none";
+        z.duration="manual";
+        z.effect={kind:"manual",raw:zb.attack.effectText};
+      }
+      const nextZones = zb.movingId?zones.map(old=>old.id===zb.movingId?{...old,cells}:old):[...zones,z];
       const nextObs = new Set(obstacles);
       if (zb.kind === "wall") for (const k of cells) nextObs.add(k);
       setZones(nextZones);
       if (zb.kind === "wall") setObstacles(nextObs);
-      pushTurnLog(`【${zb.attack.name}】${zb.kind === "wall" ? "墙" : "区域效果"}已放置（${cells.length} 格），进入触发、至持有者回合结束。`, "normal", "action", zb.attackerId);
-      commitUndo(`放置区域效果【${zb.attack.name}】`, nextZones, nextObs);
+      const action=zb.movingId?"移动":"放置";
+      pushTurnLog(`【${zb.attack.name}】${zb.kind === "wall" ? "墙" : "区域效果"}已${action}（${cells.length} 格）`+(zb.manualArea?"，手动移除。":"，进入触发、至持有者回合结束。"), "normal", "action", zb.attackerId);
+      commitUndo(action+"区域效果【"+zb.attack.name+"】",nextZones,nextObs);
       setZoneBuild(null);
       setInvalidZoneCell(null);
     },
-    [zones, obstacles, round, turnIndex, beginUndo, commitUndo, pushTurnLog, combatants, turnOrder, snapBefore, patchCombatant],
+    [zones, obstacles, round, turnIndex, beginUndo, commitUndo, pushTurnLog, combatants, turnOrder, snapBefore, patchCombatant, writeEconomy],
   );
 
   /** 批 2b-4：放置期点击格。zone=点中心（距离+效果线校验）后选格集；wall=连续塑形（起始格校验 + 正交相邻 + 不占生物格 + 三定律 + 最大长度）。 */
@@ -1344,6 +2382,10 @@ export default function App() {
     (x: number, y: number) => {
       if (!zoneBuild) return;
       const zb = zoneBuild;
+      if(zb.manualArea){
+        setZoneBuild({...zb,seq:[...areaCells(zb.manualArea,{x,y},mapCols,mapRows)]});
+        return;
+      }
       const attacker = combatants.find((c) => c.cid === zb.attackerId && c.pos);
       if (!attacker || !attacker.pos) {
         setZoneBuild(null);
@@ -1423,6 +2465,21 @@ export default function App() {
         pushLog("墙不能建在生物占据的格子上。", "warn");
         return;
       }
+      // P0-11：墙的后续格同样校验射程与效果线（每一格都须在施法距离内且不被遮挡）
+      {
+        const aCenter = centerOf(attacker.pos, attacker.size);
+        const cellDist = tokenDistance(attacker.pos, attacker.size, { x, y }, 1);
+        if (cellDist > dist) {
+          setInvalidZoneCell(key);
+          pushLog(`墙的第 ${zb.seq.length + 1} 格距攻击者 ${cellDist} 格，超出施法距离 ${dist} 格。`, "warn");
+          return;
+        }
+        if (losBlocked(aCenter, { x, y }, new Set(obstacles))) {
+          setInvalidZoneCell(key);
+          pushLog(`墙的第 ${zb.seq.length + 1} 格效果线被障碍遮挡，无法塑形。`, "warn");
+          return;
+        }
+      }
       if (zb.seq.length >= maxLen) {
         pushLog(`墙最长 ${maxLen} 格，已达上限，点「完成」落地。`, "warn");
         return;
@@ -1473,40 +2530,115 @@ export default function App() {
   }, [pushLog]);
 
   /** 批 2b-2/2b-5：落子后进入 zone / 灵气的副作用结算（同一 undo 单元内增量应用，不破坏前序修改）。
-   * 由 finishMove / 强制移动落子点调用：zone 进入（trigger=enter）+ 进入触发型灵气（emit enterAura）。 */
+   * 由 finishMove / 强制移动落子点调用：zone 进入（trigger=enter）+ 进入触发型灵气（emit enterAura）。
+   * fired 可选：传入本次移动会话已触发过的 zoneId/灵气持有者 cid，同一效果只触发一次（用户口径）。 */
   const applyEnterSideEffects = useCallback(
-    (mover: Combatant, from: Point, to: Point, moverNext: Combatant) => {
+    (
+      mover: Combatant,
+      from: Point,
+      to: Point,
+      moverNext: Combatant,
+      fired?: { zones?: Set<string>; auras?: Set<string> },
+    ): {
+      notices: PendingNotice[];
+      touched: boolean;
+      /** 本次新触发的 zoneId 与灵气持有者 cid，供调用方合并进会话 */
+      firedNow: { zones: string[]; auras: string[] };
+    } => {
+      // D-053：可自动结算的效果照旧自动结算并记日志；含 DM 裁决项的进入通过弹窗提示（返回给调用方入队）
+      const notices: PendingNotice[] = [];
+      let touched = false;
+      const firedZones = fired?.zones ?? new Set<string>();
+      const firedAuras = fired?.auras ?? new Set<string>();
+      const firedNow: { zones: string[]; auras: string[] } = { zones: [], auras: [] };
       if (settings.auto.trigger.zone) {
         const enteredZones = zoneEnterDetect(from, to, mover.size ?? 1, zones);
         for (const z of enteredZones) {
+          if (firedZones.has(z.id)) continue; // 同一次移动，同一效果只触发一次
+          firedNow.zones.push(z.id);
+          touched = true;
           // 顶层收窄提取 target，避免闭包内类型收窄丢失
           const zt = z.effect.kind === "auto" ? z.effect.target : null;
           if (zt) {
             const label = effectApplyParts(zt).join("、") || "效果";
             snapBefore(moverNext.cid);
-            patchCombatant(moverNext.cid, (curc) => applyEffectToCombatant(curc, { ...zt, cid: moverNext.cid }));
+            patchCombatant(moverNext.cid, (curc) => applyEffectToCombatant(curc, { ...zt, cid: moverNext.cid }, settings.auto.life.damageMods ? undefined : { noMod: true }));
             pushTurnLog(`${mover.name} 进入区域【${z.source.name}】：${label}。`, "warn", "action", mover.cid, { act: "move" });
+            try {
+              const ft = runEffectTargetWithFlow({ ...zt, cid: moverNext.cid }, combatants, turnOrder, round, undefined, `区域【${z.source.name}】→ ${mover.name}`);
+              if (ft.length) {
+                flowSeqRef.current += 1;
+                setFlowSegments((prev) => [...prev, { id: flowSeqRef.current, title: `第${round}轮 · 区域【${z.source.name}】→ ${mover.name}（FightFlow）`, trace: ft }].slice(-20));
+              }
+            } catch (err) { logEvt("op", `FightFlow zone trace 收集失败：${err instanceof Error ? err.message : err}`); }
           } else {
             pushTurnLog(`${mover.name} 进入区域【${z.source.name}】（含 DM 裁决项，请手动结算）。`, "warn", "action", mover.cid, { act: "move" });
+            notices.push({
+              title: `进入区域【${z.source.name}】`,
+              lines: [`${mover.name} 进入区域【${z.source.name}】（${to.x + 1}, ${to.y + 1}）。`, "该区域含无法自动结算的效果，请 DM 手动结算后继续。"],
+            });
           }
         }
       }
       if (settings.auto.trigger.aura) {
-        const enteredAuras = auraEnterDetect(moverNext, from, to, combatants, mapCols, mapRows);
+        const enteredAuras = auraEnterDetect(moverNext, from, to, combatants, mapCols, mapRows, obstacles);
         for (const ea of enteredAuras) {
+          if (firedAuras.has(ea.owner.cid)) continue; // 同一次移动，同一灵气只触发一次
+          firedNow.auras.push(ea.owner.cid);
+          touched = true;
           battleBus.emit({ type: "enterAura", cid: moverNext.cid, auraOwner: ea.owner.cid, power: ea.power });
           const eff = auraEffectTargets(ea.owner, ea.power);
           if (eff) {
             snapBefore(moverNext.cid);
-            patchCombatant(moverNext.cid, (curc) => applyEffectToCombatant(curc, { ...eff, cid: moverNext.cid }));
+            patchCombatant(moverNext.cid, (curc) => applyEffectToCombatant(curc, { ...eff, cid: moverNext.cid }, settings.auto.life.damageMods ? undefined : { noMod: true }));
             pushTurnLog(`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】：${effectApplyParts({ ...eff, cid: moverNext.cid }).join("、")}。`, "warn", "action", mover.cid, { act: "move" });
+            try {
+              const ft = runEffectTargetWithFlow({ ...eff, cid: moverNext.cid }, combatants, turnOrder, round, ea.owner.cid, `灵气【${ea.power.name}】→ ${mover.name}`);
+              if (ft.length) {
+                flowSeqRef.current += 1;
+                setFlowSegments((prev) => [...prev, { id: flowSeqRef.current, title: `第${round}轮 · ${ea.owner.name} 灵气【${ea.power.name}】→ ${mover.name}（FightFlow）`, trace: ft }].slice(-20));
+              }
+            } catch (err) { logEvt("op", `FightFlow aura trace 收集失败：${err instanceof Error ? err.message : err}`); }
           } else {
             pushTurnLog(`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】（含 DM 裁决项，请手动结算）。`, "warn", "action", mover.cid, { act: "move" });
+            notices.push({
+              title: `进入灵气【${ea.power.name}】`,
+              lines: [`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】（${to.x + 1}, ${to.y + 1}）。`, "该灵气含无法自动结算的效果，请 DM 手动结算后继续。"],
+            });
           }
         }
       }
+      return { notices, touched, firedNow };
     },
-    [zones, combatants, mapCols, mapRows, settings, snapBefore, patchCombatant, pushTurnLog],
+    [zones, combatants, mapCols, mapRows, obstacles, settings, snapBefore, patchCombatant, pushTurnLog],
+  );
+
+  /** P0-10/P1-4：强制移动落入深渊/落差格 → 标记「坠落」，伤害与后果交 DM（不自动扣血，无高度层）。 */
+  const markChasmFall = useCallback(
+    (mover: Combatant, to: Point) => {
+      if (mover.movementModes?.fly === true) return;
+      let inChasm = false;
+      for (let dy = 0; dy < (mover.size ?? 1) && !inChasm; dy++) {
+        for (let dx = 0; dx < (mover.size ?? 1); dx++) {
+          if (chasm.has(to.x + dx + "," + (to.y + dy))) {
+            inChasm = true;
+            break;
+          }
+        }
+      }
+      if (!inChasm) return;
+      patchCombatant(mover.cid, (c) =>
+        addEffect(c, {
+          kind: "other",
+          label: "坠落（深渊/落差）",
+          source: "地形",
+          duration: "DM 处理",
+          raw: "落入深渊/落差格：坠落伤害与后果由 DM 裁决",
+        }),
+      );
+      pushTurnLog(`${mover.name} 落入深渊/落差格 (${to.x + 1},${to.y + 1})：已标记「坠落」，坠落伤害由 DM 处理。`, "warn", "action", mover.cid, { act: "move" });
+    },
+    [chasm, patchCombatant, pushTurnLog],
   );
 
   /** 强制移动直线落点落子（正常 / 停在障碍前 / DM 裁决距离共用，批 3 收尾）：
@@ -1519,9 +2651,11 @@ export default function App() {
       const verb = forcedVerb(from, to, attacker?.pos ?? null);
       beginUndo(round, mover.cid, `${mover.name} 被【${effectMove.attack.name}】强制移动`);
       snapBefore(mover.cid);
-      patchCombatant(mover.cid, (c) => ({ ...c, pos: to }));
+      setCombatantPos(mover.cid, to, mover.size);
       // 批 2b-2/2b-5：强制移动同样进入 zone / 灵气（推入毒云应触发）
       applyEnterSideEffects(mover, from, to, { ...mover, pos: to });
+      // P0-10：推入深渊/落差格 → 标记坠落（DM 处理伤害）
+      markChasmFall(mover, to);
       pushTurnLog(
         `${mover.name} 被【${effectMove.attack.name}】${verb}${dist} 格，至 (${to.x + 1},${to.y + 1})（强制移动不引发借机攻击）。`,
         "normal",
@@ -1534,7 +2668,18 @@ export default function App() {
         m ? { ...m, moved: m.moved.includes(mover.cid) ? m.moved : [...m.moved, mover.cid], mover: null } : m,
       );
     },
-    [effectMove, combatants, round, beginUndo, snapBefore, patchCombatant, applyEnterSideEffects, pushTurnLog, commitUndo],
+    [effectMove, combatants, round, beginUndo, snapBefore, patchCombatant, applyEnterSideEffects, markChasmFall, pushTurnLog, commitUndo, setCombatantPos],
+  );
+
+  /** P1-4：进入通用传送落点模式（范围内空格；不引发借机、不走路径、不受困难地形影响）。 */
+  const startTeleport = useCallback(
+    (c: Combatant, range: number) => {
+      if (!c.pos) return;
+      setTeleportMode({ cid: c.cid, range });
+      setAimArea({ cells: burstCells(c.pos, range, mapCols, mapRows), label: `传送落点（${range} 格内空格）` });
+      pushLog(`【传送】点击 ${range} 格内的空格作为 ${c.name} 的落点（不引发借机攻击，右键取消）。`, "normal");
+    },
+    [mapCols, mapRows, pushLog],
   );
 
   const onCellClick = useCallback(
@@ -1640,6 +2785,50 @@ export default function App() {
         return;
       }
 
+      // 0.45) 传送落点模式（P1-4）：范围内空格，不引发借机、不走路径
+      if (teleportMode) {
+        const mover = combatants.find((c) => c.cid === teleportMode.cid);
+        if (!mover?.pos) {
+          setTeleportMode(null);
+          setAimArea(null);
+          return;
+        }
+        const dest = { x, y };
+        if (tokenDistance(mover.pos, mover.size, dest, 1) > teleportMode.range) {
+          pushLog(`落点超出传送距离 ${teleportMode.range} 格。`, "warn");
+          return;
+        }
+        const occupied = occupantAt(x, y);
+        if (occupied && occupied.cid !== mover.cid) {
+          pushLog("传送落点必须是没有其它棋子的空格。", "warn");
+          return;
+        }
+        let hasObstacle = false;
+        for (let dy = 0; dy < mover.size && !hasObstacle; dy++) {
+          for (let dx = 0; dx < mover.size; dx++) {
+            if (obstacles.has(x + dx + "," + (y + dy))) {
+              hasObstacle = true;
+              break;
+            }
+          }
+        }
+        if (hasObstacle) {
+          pushLog("传送落点包含障碍，无法落位。", "warn");
+          return;
+        }
+        const from = mover.pos;
+        beginUndo(round, mover.cid, `${mover.name} 传送`);
+        snapBefore(mover.cid);
+        setCombatantPos(mover.cid, dest, mover.size);
+        applyEnterSideEffects(mover, from, dest, { ...mover, pos: dest });
+        pushTurnLog(`${mover.name} 传送至 (${x + 1},${y + 1})（不引发借机攻击）。`, "normal", "action", mover.cid, { act: "move" });
+        commitUndo();
+        setTeleportMode(null);
+        setAimArea(null);
+        setSelectedId(mover.cid);
+        return;
+      }
+
       // 0.5) 瞄准模式：点选目标 / 区域中心
       if (aim) {
         handleAimPick(x, y);
@@ -1682,7 +2871,7 @@ export default function App() {
             pushLog(reason, "warn");
             return;
           }
-          patchCombatant(target.cid, (c) => ({ ...c, pos: { x, y } }));
+          setCombatantPos(target.cid, { x, y }, target.size);
           const next = combatants.find((c) => c.pos == null && c.cid !== target.cid);
           setPendingPlace(next ? next.cid : null);
           pushLog(`${target.name} 已放置于 (${x + 1}, ${y + 1})。`);
@@ -1707,24 +2896,157 @@ export default function App() {
         setMovePreview(null);
       }
     },
-    [combatants, occupantAt, patchCombatant, pendingPlace, pushLog, selected, sceneTool, paintTerrain, obstacles, mapCols, mapRows, aim, handleAimPick, effectMove, applyForcedMoveStraight, beginUndo, snapBefore, commitUndo, round, pushTurnLog, applyEnterSideEffects, zoneBuild, handleZoneBuildClick, bindTarget, bindMaster],
+    [combatants, occupantAt, patchCombatant, pendingPlace, pushLog, selected, sceneTool, paintTerrain, obstacles, mapCols, mapRows, aim, handleAimPick, effectMove, applyForcedMoveStraight, beginUndo, snapBefore, commitUndo, round, pushTurnLog, applyEnterSideEffects, zoneBuild, handleZoneBuildClick, bindTarget, bindMaster, teleportMode, setCombatantPos],
   );
 
-  /** 批 2-3：统一落子（点击/拖拽/快步共用）。results=null → 无借机直接移动；
-   * results 非空 → 借机伤害打到 mover + 命中即停（final=最早命中者的离开格），同一 undo 单元一步撤回。 */
-  const finishMove = useCallback(
-    (mover: Combatant, path: Point[], results: OAResult[] | null, opts: MoveOpts) => {
-      const end = path[path.length - 1];
-      const applied = results?.filter((r) => r.applied) ?? [];
-      beginUndo(round, mover.cid, `${mover.name} 移动${applied.length > 0 ? "（被借机拦截）" : ""}`);
-      snapBefore(mover.cid);
-      let finalPos = end;
-      let next = { ...mover };
-      // 批 3-3a：自愿移动消耗「移动」动作（快步同为移动动作；强制移动不经本函数）。预算不足 → 拦截。
+  // ---------- 逐格移动（D-053：触发点暂停 + 弹窗裁决后继续剩余路径） ----------
+  // 一次移动 = 一个撤回单元 + 一次移动动作；逐格推进，遇借机/含裁决项的区域或灵气即暂停。
+  const moveSessionRef = useRef<MoveSession | null>(null);
+  const runMoveSessionRef = useRef<() => void>(() => {});
+
+  /** 收尾：写移动日志/事件、提交撤回单元、清理预览与弹窗。stopped=被借机命中停住；aborted=DM 取消剩余路径。 */
+  const finalizeMoveSession = useCallback(
+    (stopped: boolean, aborted = false) => {
+      const s = moveSessionRef.current;
+      if (!s) return;
+      const mover = s.mover;
+      const finalPos = mover.pos;
+      moveSessionRef.current = null;
+      setPendingOA(null);
+      setMovePreview(null);
+      if (finalPos && (s.traveled.length > 0 || stopped)) {
+        battleBus.emit({ type: "move", cid: mover.cid, from: s.startPos, to: finalPos, forced: false, path: s.traveled, shift: s.opts.shift ?? false });
+        const text =
+          stopped && s.traveled.length === 0
+            ? `${mover.name} 被借机拦截，未能移动。`
+            : `${mover.name} 移动 ${s.traveled.length} 格${!stopped && s.opts.costText !== undefined ? `（${s.opts.costText} 点移动力）` : ""}至 (${finalPos.x + 1}, ${finalPos.y + 1})${stopped ? "，被借机拦截" : aborted ? "（DM 取消剩余移动）" : s.opts.limited ? "（超出速度，停在最远可达点）" : ""}。`;
+        pushTurnLog(text, "normal", "action", mover.cid, { act: "move" });
+      }
+      commitUndo();
+    },
+    [commitUndo, pushTurnLog],
+  );
+
+  /** 结算当前格的借机，存活时继续。 */
+  const resumeMoveAfterOA = useCallback(
+    (results: OAResult[] | null) => {
+      const s = moveSessionRef.current;
+      if (!s) return;
+      const next = { ...s.mover };
+      // 执行动作即消耗额度，放弃时 results 为空。
+      if (results && settings.auto.turn.actionBudget) {
+        for (const r of results) {
+          const user = combatants.find((c) => c.cid === r.provoker.enemyCid);
+          if (!user) continue;
+          const spent = spendAction(user.actionBudget ?? freshActionBudget(), "opportunity");
+          if (spent) {
+            snapBefore(user.cid);
+            writeEconomy(user.cid, { actionBudget: spent });
+          }
+        }
+      }
+      for (const r of results ?? []) {
+        if (r.damage > 0) {
+          // 结算条已计算抗性、虚弱等修正，这里只扣临时生命和 HP。
+          dealDamage(next, r.damage, { noMod: true });
+          battleBus.emit({ type: "takeDamage", cid: next.cid, amount: r.damage, source: r.provoker.enemyCid });
+          if (next.hp <= 0) battleBus.emit({ type: "hpZero", cid: next.cid, hp: next.hp });
+        }
+        pushTurnLog(
+          `${r.enemyName} 对 ${next.name} 借机攻击：d20 ${r.d20} ${fmtMod(r.attackBonus)} = ${r.total} vs ${r.defenseLabel} ${r.defense}，${r.hit ? "命中 " + r.damage + " 点伤害" : "未命中"}。`,
+          r.hit ? "hit" : "miss",
+          "interrupt",
+          next.cid,
+          { actorId: r.provoker.enemyCid, targetIds: [next.cid], dice:r.rolls },
+        );
+      }
+      moveSessionRef.current = { ...s, mover: next, oaChecked: true, needsResync: true };
+      setCombatants((prev) => prev.map((c) => c.cid === next.cid ? next : c));
+      if (next.hp <= 0) finalizeMoveSession(true);
+    },
+    [combatants, settings.auto.turn.actionBudget, writeEconomy, pushTurnLog, finalizeMoveSession, snapBefore],
+  );
+
+  /** 逐格推进，直到路径走完或遇到需要裁决的触发点（区域/灵气）。
+   * 每次只提示本步的触发者，避免提前消耗后续格的动作。 */
+  const runMoveSession = useCallback(() => {
+    const ctx = { combatants, cols: mapCols, rows: mapRows, obstacles };
+    let s = moveSessionRef.current;
+    while (s && s.remaining.length > 0) {
+      const mover = s.mover;
+      const from = mover.pos;
+      if (!from || mover.hp <= 0) break;
+      const to = s.remaining[0];
+      if (!s.oaChecked && settings.auto.trigger.oppDetect && !s.opts.shift) {
+        const plan = filterTriggersByEconomy(detectMoveOA(mover, [to], ctx), "opportunity");
+        if (plan.length) {
+          oaDeferredRef.current = resumeMoveAfterOA;
+          setPendingOA({ kind: "move", mover, provokers: plan });
+          return;
+        }
+      }
+      // 1) 进入这一格（只写位置，保留效果等其他字段的并发修改）
+      const stepped: Combatant = { ...mover, pos: to };
+      setCombatants((prev) => prev.map((c) => (c.cid === stepped.cid ? { ...c, pos: to } : c)));
+      setCombatantPos(stepped.cid, to, stepped.size);
+      // 2) 本格的区域/灵气进入；有副作用就先暂停，等状态落地/弹窗处理完再继续
+      //    同一移动会话内，同一区域/灵气效果只触发一次（firedNow 合并回 MoveSession 供后续步过滤）
+      const enter = applyEnterSideEffects(stepped, from, to, stepped, { zones: s.zonesFired, auras: s.aurasFired });
+      const nextZonesFired = new Set<string>(s.zonesFired ?? []);
+      for (const id of enter.firedNow.zones) nextZonesFired.add(id);
+      const nextAurasFired = new Set<string>(s.aurasFired ?? []);
+      for (const id of enter.firedNow.auras) nextAurasFired.add(id);
+      s = { ...s, oaChecked: false, mover: stepped, remaining: s.remaining.slice(1), traveled: [...s.traveled, to], zonesFired: nextZonesFired, aurasFired: nextAurasFired };
+      moveSessionRef.current = s;
+      if (enter.touched) {
+        if (enter.notices.length > 0) enqueueNotices(enter.notices);
+        moveSessionRef.current = { ...s, needsResync: true };
+        return;
+      }
+    }
+    if (s) finalizeMoveSession(false);
+  }, [combatants, mapCols, mapRows, obstacles, settings.auto.trigger.oppDetect, filterTriggersByEconomy, resumeMoveAfterOA, setCombatantPos, applyEnterSideEffects, enqueueNotices, finalizeMoveSession]);
+
+  useEffect(() => {
+    runMoveSessionRef.current = runMoveSession;
+  }, [runMoveSession]);
+
+  // 逐格移动的“副作用落地后再继续”：等 combatants 反映本步的区域/灵气结算后，用最新移动者继续剩余路径
+  useEffect(() => {
+    const s = moveSessionRef.current;
+    if (!s?.needsResync) return;
+    if (pendingOA || notices.length > 0) return;
+    const latest = combatants.find((c) => c.cid === s.mover.cid);
+    if (!latest) {
+      moveSessionRef.current = null;
+      return;
+    }
+    moveSessionRef.current = { ...s, mover: latest, needsResync: false };
+    runMoveSessionRef.current();
+  }, [combatants, pendingOA, notices]);
+
+  /** 开始一次自愿移动：整个移动只扣一次移动动作、只开一个撤回单元，随后逐格推进。 */
+  const beginMove = useCallback(
+    (mover: Combatant, path: Point[], opts: MoveOpts) => {
+      if (pendingOA || moveSessionRef.current) return;
+      // P0-6：状态约束移动（定身/束缚/震慑/无助/失去意识/石化/支配）
+      const gate = canMove(mover);
+      if (!gate.ok) {
+        setMovePreview(null);
+        setPendingOA(null);
+        pushLog(`${mover.name} ${gate.reason}。`, "warn");
+        return;
+      }
+      if (path.length === 0 || !mover.pos) return;
+      const check=validatePath([mover.pos,...path],new Set(),mapCols,mapRows,mover.size,obstacles);
+      if(!check.ok){pushLog(check.reason??"路径被墙阻挡","warn");return}
+      // 批 3-3a：自愿移动消耗「移动」动作（快步同为移动动作；强制移动不经本函数）
       if (mover.cid === turnOrder[turnIndex]) {
         const spent = spendAction(mover.actionBudget ?? freshActionBudget(), "move");
         if (spent) {
-          next = { ...next, actionBudget: spent };
+          // P0-6：晕眩只能做一个动作 → 支付后清空主动作槽位（借机/即时/自由额度保留）
+          const budget = maxActionsPerTurn(mover) <= 1 ? { ...spent, standard: false, move: false, minor: false } : spent;
+          writeEconomy(mover.cid, { actionBudget: budget });
         } else if (settings.auto.turn.actionBudget) {
           setMovePreview(null);
           setPendingOA(null);
@@ -1732,122 +3054,74 @@ export default function App() {
           return;
         }
       }
-      if (applied.length > 0) {
-        finalPos = applied[0].provoker.fromCell; // 命中即停：停在被离开的威胁格
-        for (const r of applied) {
-          if (r.damage <= 0) continue;
-          dealDamage(next, r.damage);
-          battleBus.emit({ type: "takeDamage", cid: mover.cid, amount: r.damage, source: r.provoker.enemyCid });
-          if (next.hp <= 0) battleBus.emit({ type: "hpZero", cid: mover.cid, hp: next.hp });
-        }
-      }
-      next = { ...next, pos: finalPos };
-      setCombatants((prev) => prev.map((c) => (c.cid === mover.cid ? next : c)));
-      battleBus.emit({ type: "move", cid: mover.cid, from: mover.pos!, to: finalPos, forced: false, path, shift: opts.shift ?? false });
-      // 批 2b-2/2b-5：落子后进入 zone / 灵气副作用（同一 undo 单元）
-      applyEnterSideEffects(mover, mover.pos!, finalPos, next);
-      for (const r of applied) {
-        pushTurnLog(
-          `${r.enemyName} 对 ${mover.name} 借机攻击：d20 ${r.d20} ${fmtMod(r.attackBonus)} = ${r.total} vs ${r.defenseLabel} ${r.defense}，命中 ${r.damage} 点伤害。`,
-          "warn",
-          "interrupt",
-          mover.cid,
-        );
-      }
-      pushTurnLog(
-        `${mover.name} 移动 ${opts.dist} 格${opts.costText !== undefined ? `（${opts.costText} 点移动力）` : ""}至 (${finalPos.x + 1}, ${finalPos.y + 1})${applied.length > 0 ? "，被借机拦截" : opts.limited ? "（超出速度，停在最远可达点）" : ""}。`,
-        "normal",
-        "action",
-        mover.cid,
-        { act: "move" },
-      );
-      commitUndo();
-      setMovePreview(null);
+      beginUndo(round, mover.cid, `${mover.name} 移动`);
+      snapBefore(mover.cid);
+      moveSessionRef.current = { mover, remaining: path, traveled: [], startPos: mover.pos, opts };
+      runMoveSessionRef.current();
     },
-    [round, beginUndo, snapBefore, commitUndo, pushTurnLog, applyEnterSideEffects, turnOrder, turnIndex, settings, pushLog],
+    [pendingOA, turnOrder, turnIndex, settings.auto.turn.actionBudget, writeEconomy, beginUndo, snapBefore, round, pushLog,mapCols,mapRows,obstacles],
   );
 
+  /** 关闭一条待裁决弹窗；若有暂停中的逐格移动，由副作用同步 effect 负责继续。 */
+  const closeNotice = useCallback(() => {
+    setNotices((prev) => prev.slice(1));
+  }, []);
+
   const confirmMove = useCallback(() => {
-    if (pendingOA) return; // 借机结算中，屏蔽重复移动入口
+    if (pendingOA || moveSessionRef.current) return; // 裁决/逐格移动中，屏蔽重复移动入口
     if (!movePreview || !selected) return;
     const mover = combatants.find((c) => c.cid === movePreview.cid);
     if (!mover || !mover.pos) return;
-    const path = movePreview.path;
-    const opts: MoveOpts = { dist: movePreview.dist, limited: movePreview.limited, shift: movePreview.shift };
-    // 批 3-3a：动作预算预检（移动动作；快步同）——不足直接拦截，不进入借机预判
-    if (
-      mover.cid === turnOrder[turnIndex] &&
-      settings.auto.turn.actionBudget &&
-      !canSpendAction(mover.actionBudget ?? freshActionBudget(), "move")
-    ) {
-      setMovePreview(null);
-      pushLog(`${mover.name} 已无可用移动动作（动作预算用尽）。`, "warn");
-      return;
-    }
-    // 批 2-3：移动借机预判（快步不引发；oppDetect 关闭则直接移动）
-    if (settings.auto.trigger.oppDetect && !movePreview.shift) {
-      const oaPlan = detectMoveOA(mover, path, { combatants, cols: mapCols, rows: mapRows, obstacles });
-      if (oaPlan.length > 0) {
-        oaDeferredRef.current = (results) => finishMove(mover, path, results, opts);
-        setPendingOA({ kind: "move", mover, provokers: oaPlan });
-        return;
-      }
-    }
-    finishMove(mover, path, null, opts);
-  }, [movePreview, selected, combatants, settings, mapCols, mapRows, obstacles, finishMove, pendingOA, turnOrder, turnIndex, pushLog]);
+    // 逐格推进：借机/区域/灵气触发会在对应格子暂停并弹窗
+    beginMove(mover, movePreview.path, { dist: movePreview.dist, limited: movePreview.limited, shift: movePreview.shift });
+  }, [movePreview, selected, combatants, pendingOA, beginMove]);
 
   const cancelMove = useCallback(() => setMovePreview(null), []);
 
   // ---------- 拖拽移动 ----------
   const moveTokenTo = useCallback(
     (cid: string, end: { x: number; y: number }, path?: Point[], shift?: boolean) => {
-      if (pendingOA) return; // 借机结算中，屏蔽重复移动入口
+      if (pendingOA || moveSessionRef.current) return; // 裁决/逐格移动中，屏蔽重复移动入口
       const mover = combatants.find((c) => c.cid === cid);
       if (!mover || !mover.pos) return;
-      const ctx = { combatants, cols: mapCols, rows: mapRows, obstacles };
+      const gate = canMove(mover);
+      if (!gate.ok) {
+        pushTurnLog(`${mover.name} ${gate.reason}。`, "warn", "action", cid, { act: "move" });
+        return;
+      }
       if (path && path.length > 0) {
-        const opts: MoveOpts = { dist: path.length, limited: false, shift };
-        // 批 2-3：移动借机预判（快步/强制不引发；oppDetect 关闭则直接移动）
-        if (settings.auto.trigger.oppDetect && !shift) {
-          const oaPlan = detectMoveOA(mover, path, ctx);
-          if (oaPlan.length > 0) {
-            oaDeferredRef.current = (results) => finishMove(mover, path, results, opts);
-            setPendingOA({ kind: "move", mover, provokers: oaPlan });
-            setSelectedId(cid);
-            return;
-          }
-        }
-        finishMove(mover, path, null, opts);
+        // 逐格推进（含借机预判与区域/灵气进入，触发即暂停弹窗）
+        beginMove(mover, path, { dist: path.length, limited: false, shift });
         setSelectedId(cid);
         return;
       }
       const blocked = new Set(obstacles);
+      // P0-10：深渊普通移动不可进入（飞行可越过）
+      if (mover.movementModes?.fly !== true) for (const k of chasm) blocked.add(k);
+      const byCid = new Map(combatants.map((c) => [c.cid, c]));
       for (const c of combatants) {
-        if (c.pos && c.cid !== cid) {
-          for (let ox = c.pos.x; ox < c.pos.x + c.size; ox++) {
-            for (let oy = c.pos.y; oy < c.pos.y + c.size; oy++) blocked.add(ox + "," + oy);
-          }
+        if (!c.pos || c.cid === cid) continue;
+        // P1-2：4E 允许穿过盟友空间（不能停在其上）；敌人仍阻挡
+        if (sameTeam(c, mover, byCid)) continue;
+        for (let ox = c.pos.x; ox < c.pos.x + c.size; ox++) {
+          for (let oy = c.pos.y; oy < c.pos.y + c.size; oy++) blocked.add(ox + "," + oy);
         }
       }
+      // 终点不能停在其它棋子（含盟友）身上
+      const destOccupant = occupantAt(end.x, end.y);
+      if (destOccupant && destOccupant.cid !== cid) {
+        pushLog(`${destOccupant.name} 占据该格，不能停在其上。`, "warn");
+        return;
+      }
       const ml = effectiveMoveLimit(mover);
+      const costOf = terrainCostFor(mover, difficult, water);
       const bp =
         ml > 0
-          ? buildPath(mover.pos, end, ml, mapCols, mapRows, blocked, new Set(obstacles), cellCostOf(difficult), mover.size)
+          ? buildPath(mover.pos, end, ml, mapCols, mapRows, blocked, new Set(obstacles), costOf, mover.size)
           : { path: [], cost: 0, dist: 0, limited: true };
       if (!bp.limited && bp.path.length > 0) {
-        const opts: MoveOpts = { dist: bp.dist, limited: false, shift, costText: String(bp.cost) };
-        // 批 2-3：自动寻路同样预判移动借机
-        if (settings.auto.trigger.oppDetect && !shift) {
-          const oaPlan = detectMoveOA(mover, bp.path, ctx);
-          if (oaPlan.length > 0) {
-            oaDeferredRef.current = (results) => finishMove(mover, bp.path, results, opts);
-            setPendingOA({ kind: "move", mover, provokers: oaPlan });
-            setMovePreview(null);
-            setSelectedId(cid);
-            return;
-          }
-        }
-        finishMove(mover, bp.path, null, opts);
+        // 自动寻路同样逐格推进（含借机与区域/灵气触发）
+        beginMove(mover, bp.path, { dist: bp.dist, limited: false, shift, costText: String(bp.cost) });
       } else if (ml <= 0) {
         pushTurnLog(`${mover.name} 处于定身或束缚状态，无法移动。`, "warn", "action", cid, { act: "move" });
       } else {
@@ -1856,44 +3130,122 @@ export default function App() {
       setMovePreview(null);
       setSelectedId(cid);
     },
-    [combatants, obstacles, difficult, mapCols, mapRows, pushTurnLog, pushLog, settings, finishMove, pendingOA],
+    [combatants, obstacles, chasm, water, difficult, mapCols, mapRows, occupantAt, pushTurnLog, pushLog, settings, beginMove, pendingOA],
   );
 
   // ---------- 先攻 / 回合 ----------
-  const rollInitiative = useCallback(() => {
-    // 同类怪物（同名同阵营）共享一次 d20 掷骰；分组后再各加先攻修正排序
-    const d20Cache = new Map<string, number>();
-    const rolled = combatants.map((c) => {
-      const key = c.kind + "|" + c.name;
-      let d20 = d20Cache.get(key);
-      if (d20 === undefined) {
-        d20 = 1 + Math.floor(Math.random() * 20);
-        d20Cache.set(key, d20);
-      }
-      return { c, total: d20 + c.init, d20 };
-    });
-    const byId = new Map(rolled.map((r) => [r.c.cid, r]));
-    // 批 4-4a-2：召唤兽先攻与召出者相同（「先攻 和召出者一样」）——已绑定召出者时沿用其先攻总值
-    for (const r of rolled) {
-      if (isSummoned(r.c) && r.c.summonerCid && byId.has(r.c.summonerCid)) {
-        r.total = byId.get(r.c.summonerCid)!.total;
-      }
-    }
+  const initiativeEntries = useMemo(() => combatants.map(c => ({
+      cid:c.cid, name:c.name, kind:c.kind, init:c.init,
+      summonerCid:isSummoned(c) ? c.summonerCid : undefined
+    })), [combatants]);
+  const beginInitiative = useCallback((rolled: ReturnType<typeof rollInitiativeGroup>, history: RollBranch[] = []) => {
+    const byId = new Map(rolled.map(r => [r.c.cid, r]));
     const order = [...rolled].sort((a, b) => b.total - a.total || b.c.init - a.c.init).map((r) => r.c.cid);
+    // 确定先攻 = 本场遭遇记录开始：清掉建图/放置阶段的临时日志，先攻顺序成为第一段记录
+    battleRecordEnabledRef.current = true;
+    setLog([]);
+    resetDiagLog();
+    settledStartRef.current.clear();
+    setStartOrderPrompt(null);
+    setPhase("start");
     setTurnOrder(order);
     setTurnIndex(0);
     setRound(1);
-    // 把掷出的先攻结果写回棋子，供「全员数据」栏展示真实先攻值；并重置全员动作预算
-    setCombatants((prev) =>
-      prev.map((c) => (byId.has(c.cid) ? { ...c, initResult: byId.get(c.cid)!.total, actionBudget: freshActionBudget() } : { ...c, actionBudget: freshActionBudget() })),
-    );
-    for (const cid of order) {
-      const r = byId.get(cid)!;
-      pushLog(`${r.c.name}：先攻 ${r.d20} + ${r.c.init} = ${r.total}`, "normal");
-    }
+    // 把掷出的先攻结果写回棋子，供「全员数据」栏展示真实先攻值；并重置全员动作预算（写入世界）
+    setCombatants((prev) => prev.map((c) => (byId.has(c.cid) ? { ...c, initResult: byId.get(c.cid)!.total } : c)));
+    updateWorld((w) => patchEconomies(w, combatants.map((c) => c.cid), () => ({ actionBudget: freshActionBudget() })));
+    const steps = order.map(cid => byId.get(cid)!.step);
+    const lines = steps.map(step => step.label);
+    for (const line of lines) pushLog(line, "normal");
+    recordEncounterStartNode("先攻顺序", lines, steps);
+    if (history.length) setBranches(history);
     logEvt("op", "用户点击【投掷先攻】完成，先攻顺序已按从高到低排定");
     snapshotCombatants("投掷先攻完成后的当前画面");
-  }, [combatants, pushLog, snapshotCombatants]);
+  }, [combatants, pushLog, recordEncounterStartNode, snapshotCombatants, updateWorld]);
+
+  const [initReview,setInitReview] = useState<{
+    rows: ReturnType<typeof rollInitiativeGroup>;
+    history: RollBranch[];
+  } | null>(null);
+  const rollInitiative = useCallback(() => {
+    if (turnOrder.length || initReview) return;
+    beginInitiative(rollInitiativeGroup(initiativeEntries));
+  },[turnOrder.length,initReview,beginInitiative,initiativeEntries]);
+
+  const reviseInitiative = (choice: "correct" | "new", form: HTMLFormElement) => {
+    if (!initReview) return;
+    const steps = initReview.rows.map(row=>row.step);
+    const id = crypto.randomUUID();
+    try {
+      if (!form.reportValidity()) return;
+      const inputs = new FormData(form);
+      const entries = initiativeEntries.map(c => {
+        const value = inputs.get("mod-"+c.cid);
+        return value === null ? c : {...c,init:Number(value)};
+      });
+      const rows = retryInitiative(entries,steps,id,choice);
+      const node = makeFlowNode({id:"init-"+id,kind:"system",round:1,label:"先攻顺序",steps});
+      setInitReview({rows,history:[...initReview.history,{id,nodes:[node]}]});
+    } catch (error) {
+      pushLog(String(error),"warn");
+    }
+  };
+
+  /** 手动录入先攻：以 DM 填写的先攻总值为准排序，其余流程与自动掷先攻一致。 */
+  const startManualInitiative = useCallback((values: ManualInitValue[]) => {
+    const byId = new Map(values.map((v) => [v.cid, v.total]));
+    const modOf = new Map(combatants.map((c) => [c.cid, c.init]));
+    const order = initiativeOrder(
+      values.map((v) => ({ id: v.cid, initiative: v.total, modifier: modOf.get(v.cid) ?? 0 })),
+    );
+    if (order.length === 0) {
+      setManualInitDlgOpen(false);
+      return;
+    }
+    // 确定先攻 = 本场遭遇记录开始：先攻顺序成为第一段记录
+    battleRecordEnabledRef.current = true;
+    setLog([]);
+    resetDiagLog();
+    settledStartRef.current.clear();
+    setStartOrderPrompt(null);
+    setPhase("start");
+    setTurnOrder(order);
+    setTurnIndex(0);
+    setRound(1);
+    setCombatants((prev) => prev.map((c) => (byId.has(c.cid) ? { ...c, initResult: byId.get(c.cid)! } : c)));
+    updateWorld((w) => patchEconomies(w, combatants.map((c) => c.cid), () => ({ actionBudget: freshActionBudget() })));
+    const steps = order.map(cid => manualInitiativeStep(cid, combatants.find(c=>c.cid===cid)?.name ?? cid, byId.get(cid)!));
+    const lines = steps.map(step => step.label);
+    for (const line of lines) pushLog(line, "normal");
+    recordEncounterStartNode("先攻顺序", lines, steps);
+    logEvt("op", "用户手动录入先攻，先攻顺序已按从高到低排定");
+    snapshotCombatants("手动录入先攻完成后的当前画面");
+    setManualInitDlgOpen(false);
+  }, [combatants, pushLog, recordEncounterStartNode, snapshotCombatants, updateWorld]);
+
+  /** 战斗数据栏右键修改先攻：更新 initResult；若已在先攻轮序中则按新值重排并保持当前行动者不变。 */
+  const onSetInitiative = useCallback((cid: string, total: number) => {
+    const c = combatants.find((x) => x.cid === cid);
+    if (!c || !Number.isFinite(total)) return;
+    const next = Math.trunc(total);
+    if (c.initResult === next) return;
+    const byCid = new Map(combatants.map((x) => [x.cid, x]));
+    const nextOrder = reorderInitiative(
+      turnOrder,
+      (id) => (id === cid ? next : byCid.get(id)?.initResult ?? byCid.get(id)?.init ?? 0),
+      (id) => byCid.get(id)?.init ?? 0,
+      cid,
+      next,
+    );
+    const activeCid = turnOrder[turnIndex];
+    patchCombatant(cid, (x) => ({ ...x, initResult: next }));
+    if (nextOrder.length > 0 && nextOrder.some((id, i) => id !== turnOrder[i])) {
+      const nextIndex = followActive(nextOrder, activeCid, turnIndex);
+      updateTurn((t) => ({ ...t, order: nextOrder, index: nextIndex }));
+    }
+    const before = c.initResult != null ? String(c.initResult) : fmtMod(c.init);
+    pushTurnLog(`${c.name} 的先攻由 ${before} 改为 ${next}`, "normal", "system");
+  }, [combatants, turnOrder, turnIndex, patchCombatant, updateTurn, pushTurnLog]);
 
   /** 批 2b-3：zone 到期移除（墙按引用计数清 obstacles；并入 undo 单元，一步撤回 zones+obstacles 恢复） */
   const expireZones = useCallback((ids: string[], label: string, phase: "end" | "system", cidOverride?: string) => {
@@ -1931,13 +3283,14 @@ export default function App() {
     // 批 3-3a：新行动者回合开始重置动作预算（突袭轮内突袭者仅 1 个标准动作）；
     // 批 3-3b：同时清除该行动者「直到下回合开始」的效果（奔跑/全防御/回气/冲锋）
     const surpriseBudget = surpriseView?.active && surpriseView.attackers.includes(cid);
-    setCombatants((prev) =>
-      prev.map((c) =>
-        c.cid === cid
-          ? { ...clearTurnStartEffects(c), actionBudget: surpriseBudget ? { standard: true, move: false, minor: false } : freshActionBudget(), apUsedThisRound: false }
-          : c,
-      ),
-    );
+    setCombatants((prev) => prev.map((c) => (c.cid === cid ? clearTurnStartEffects(c) : c)));
+    updateWorld(w => patchEconomies(w, combatants.map(c => c.cid), (prev, id) => {
+      if (id !== cid) return prev.actionBudget ? { actionBudget: refreshOpportunity(prev.actionBudget) } : {};
+      return {
+        actionBudget: surpriseBudget ? { standard: true, move: false, minor: false } : freshActionBudget(),
+        apUsedThisRound: false,
+      };
+    }));
     setTurnIndex(next);
     // 回合切到该角色时，右栏跟随展示其数据/状态
     setSelectedId(cid);
@@ -1952,42 +3305,48 @@ export default function App() {
     setPhase("start");
     const c = combatants.find((x) => x.cid === cid);
     if (c) {
-      setLog((prev) => [...prev.slice(-199), makeLog(`→ 轮到 ${c.name} 行动`, "normal", { round: newRound, turnCid: cid, phase: "system", hp: `${c.hp}/${c.maxHp}` })]);
+      const entry = makeLog(`→ 轮到 ${c.name} 行动`, "normal", { round: newRound, turnCid: cid, phase: "system", hp: `${c.hp}/${c.maxHp}` });
+      setLog((prev) => [...prev.slice(-199), entry]);
+      recordFlowNode(entry);
     }
-  }, [combatants, pushLog, round, surpriseView, turnIndex, turnOrder, zones, expireZones]);
+  }, [combatants, pushLog, round, surpriseView, turnIndex, turnOrder, zones, expireZones, updateWorld, recordFlowNode]);
 
   // ---------- 死亡豁免（批 3-3c） ----------
 
   /** 对指定濒死棋子执行一次死亡豁免（不管理 undo，调用方负责）：天然20 花回复力求生 / 3 次失败死亡 */
   const doDeathSave = useCallback(
-    (c: Combatant) => {
+    (c: Combatant, change: (id:string, fn:(x:Combatant)=>Combatant)=>void = patchCombatant,
+      report?: (text:string,tone:LogEntry["tone"],id:string)=>void, recordRoll?: (roll:ReturnType<typeof saveRoll>)=>void, supplied?:ReturnType<typeof saveRoll>) => {
+      const record = (text:string,tone:LogEntry["tone"],_at:string,id:string) =>
+        report ? report(text,tone,id) : pushTurnLog((check.event.branch?(check.event.choice==="correct"?"纠正":"新尝试")+" · 来源 "+check.event.branch+" · ":"")+text,tone,"action",id,{dice:[check.event]});
       if (c.kind !== "pc" || isDead(c) || c.hp > 0) return false;
-      const ds = rollDeathSave(c, () => 1 + Math.floor(Math.random() * 20));
+      const check = supplied ?? saveRoll(c.cid+":死亡豁免");
+      const ds = rollDeathSave(c, () => check.value);
+      recordRoll?.(check);
       if (ds.outcome === "revive") {
         snapBefore(c.cid);
-        patchCombatant(c.cid, (x) => {
+        change(c.cid, (x) => {
           const n = { ...x };
-          if (ds.surgeUsed) {
-            n.surgesLeft = (n.surgesLeft ?? 0) - 1;
-            heal(n, x.surgeValue);
-          } else {
-            n.deathSaveFails = 0;
-          }
+          n.surgesLeft = (n.surgesLeft ?? 0) - 1;
+          heal(n, x.surgeValue);
           return n;
         });
-        pushTurnLog(`${c.name} 死亡豁免：天然 20！${ds.surgeUsed ? `花费 1 次回复力，恢复 ${c.surgeValue} 点生命脱离濒死。` : "无回复力，稳定在 0（不再作死亡豁免）。"}`, "normal", "start", c.cid);
+        record(`${c.name} 死亡豁免：天然 20！花费 1 次回复力，恢复 ${c.surgeValue} 点生命脱离濒死。`, "normal", "end", c.cid);
+      } else if (ds.outcome === "success") {
+        // 无回复力：本次视为豁免成功，不记新失败，也不清空之前累计的失败
+        record(`${c.name} 死亡豁免：天然 20！但没有回复力，本次视为豁免成功（失败保持 ${ds.fails}/3，仍需继续豁免）。`, "normal", "end", c.cid);
       } else if (ds.dead) {
         snapBefore(c.cid);
-        patchCombatant(c.cid, (x) => ({ ...x, deathSaveFails: 0, hp: -x.bloodied - 1 }));
-        pushTurnLog(`☠ ${c.name} 死亡豁免第三次失败，死亡。`, "crit", "start", c.cid);
+        change(c.cid, (x) => ({ ...x, deathSaveFails: 0, hp: -x.bloodied - 1 }));
+        record(`☠ ${c.name} 死亡豁免：d20 ${ds.d20}，累计三次失败，死亡。`, "crit", "end", c.cid);
         battleBus.emit({ type: "hpZero", cid: c.cid, hp: -c.bloodied - 1 });
       } else {
-        const label = ds.outcome === "fail2" ? "天然 1！记 2 次失败" : ds.outcome === "fail" ? `d20 ${ds.d20}（≤9）记 1 次失败` : `d20 ${ds.d20}（10–19）无变化`;
+        const label = ds.outcome === "fail" ? `d20 ${ds.d20}（≤9）记 1 次失败` : `d20 ${ds.d20}（10–19）无变化`;
         if (ds.outcome !== "none") {
           snapBefore(c.cid);
-          patchCombatant(c.cid, (x) => ({ ...x, deathSaveFails: ds.fails }));
+          change(c.cid, (x) => ({ ...x, deathSaveFails: ds.fails }));
         }
-        pushTurnLog(`${c.name} 死亡豁免：${label}（失败 ${ds.fails}/3）${ds.fails >= 2 ? "，濒临死亡！" : ""}`, ds.outcome === "none" ? "normal" : "warn", "start", c.cid);
+        record(`${c.name} 死亡豁免：${label}（失败 ${ds.fails}/3）${ds.fails >= 2 ? "，濒临死亡！" : ""}`, ds.outcome === "none" ? "normal" : "warn", "end", c.cid);
       }
       return true;
     },
@@ -1995,25 +3354,43 @@ export default function App() {
   );
 
   /** 手动死亡豁免（顶栏按钮，自动开关关闭时由 DM 点掷） */
-  const onDeathSave = useCallback(() => {
-    const cur = combatants.find((x) => x.cid === turnOrder[turnIndex]);
-    if (!cur) return;
-    if (cur.kind !== "pc" || cur.hp > 0 || isDead(cur)) {
-      pushLog(`${cur.name} 未濒死，无需死亡豁免。`, "warn");
-      return;
+  const deathDialog=useRef<HTMLDialogElement>(null);
+  const deathActor=combatants.find(c=>c.cid===turnOrder[turnIndex]);
+  const deathKey=(deathActor?.cid??"")+":死亡豁免";
+  const deathSources=useMemo(()=>priorSaves(branches,deathKey,resolvedBranches),[branches,deathKey,resolvedBranches]);
+  const runDeathSave=(source?:SaveSource,choice?:"correct"|"new")=>{
+    const cur=deathActor;
+    if(!cur || cur.kind!=="pc" || cur.hp>0 || isDead(cur)){
+      pushLog("当前角色无需死亡豁免。","warn");return;
     }
-    beginUndo(round, cur.cid, `${cur.name} 死亡豁免`);
-    doDeathSave(cur);
+    if(undoRef.current || pendingOA || pendingAttack){
+      pushLog("请先完成当前动作。","warn");return;
+    }
+    let check;
+    if(source && choice){
+      if(!deathDialog.current?.open || !deathSources.includes(source))return;
+      try{check=replaySave(deathKey,0,source,choice)}
+      catch{pushLog("旧豁免记录无法校验，已阻止纠正。","warn");return}
+      deathDialog.current.close();
+    }else if(deathSources.length){
+      deathDialog.current?.showModal();return;
+    }
+    beginUndo(round,cur.cid,cur.name+" 死亡豁免");
+    snapBefore(cur.cid);
+    doDeathSave(cur,undefined,undefined,undefined,check);
     commitUndo();
-  }, [combatants, turnOrder, turnIndex, round, beginUndo, commitUndo, doDeathSave, pushLog]);
+  };
+  const onDeathSave=()=>runDeathSave();
 
   // ---------- 批 7：阶段检查命中结算（灵气回合触发 + 回合边界类反应威能） ----------
   /** 结算一次阶段检查的命中结果（auraDamage/auraHeal/auraOngoing/auraCondition/immediate）。
    * phase：当前检查的战斗阶段（turnStart/turnEnd）；hit.target 为受影响棋子。
    * 返回是否发生任何结算（供「无效果待结算」日志判断）。不自行 commitUndo。 */
   const applyPhaseHits = useCallback(
-    (phase: BattlePhase, hits: PhaseTriggerHit[]): boolean => {
+    (phase: BattlePhase, hits: PhaseTriggerHit[], change:(id:string,fn:(x:Combatant)=>Combatant)=>void,
+      report:(text:string,tone:LogEntry["tone"],id:string)=>void): boolean => {
       const logPhase = phase === "turnStart" ? ("start" as const) : ("end" as const);
+      const record = (text:string,tone:LogEntry["tone"],_at:string,id:string)=>report(text,tone,id);
       let any = false;
       for (const hit of hits) {
         const t = hit.target;
@@ -2022,22 +3399,23 @@ export default function App() {
           case "auraDamage": {
             if (!settings.auto.trigger.aura) break;
             any = true;
+            const dmgOpts = { ...(hit.type ? { type: hit.type } : {}), ...(settings.auto.life.damageMods ? {} : { noMod: true }) };
             snapBefore(t.cid);
-            patchCombatant(t.cid, (x) => {
-              dealDamage(x, hit.dmg!, hit.type ? { type: hit.type } : undefined);
+            change(t.cid, (x) => {
+              dealDamage(x, hit.dmg!, dmgOpts);
               return x;
             });
             const after = { ...t };
-            const applied = dealDamage(after, hit.dmg!, hit.type ? { type: hit.type } : undefined);
+            const applied = dealDamage(after, hit.dmg!, dmgOpts);
             const dmgLabel = (hit.type ? DAMAGE_TYPE_LABEL[hit.type as DamageType] ?? hit.type : "") || "";
-            pushTurnLog(
+            record(
               `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，受到 ${applied}${dmgLabel}伤害${hit.bloodied ? "（持有者重伤）" : ""}，HP ${after.hp}/${after.maxHp}。`,
               "warn",
               logPhase,
               t.cid,
             );
             if (isDead(after)) {
-              pushTurnLog(`☠ ${tname} 生命降至 ${after.hp}（重伤线 -${after.bloodied}），死亡。`, "crit", logPhase, t.cid);
+              record(`☠ ${tname} 生命降至 ${after.hp}（重伤线 -${after.bloodied}），死亡。`, "crit", logPhase, t.cid);
               onCombatantDied(after, logPhase);
             }
             break;
@@ -2045,13 +3423,13 @@ export default function App() {
           case "auraHeal": {
             any = true;
             snapBefore(t.cid);
-            patchCombatant(t.cid, (x) => {
+            change(t.cid, (x) => {
               heal(x, hit.heal!);
               return x;
             });
             const after = { ...t };
             heal(after, hit.heal!);
-            pushTurnLog(
+            record(
               `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，恢复 ${hit.heal} 点生命${hit.targetBloodied ? "（目标重伤）" : ""}，HP ${after.hp}/${after.maxHp}。`,
               "normal",
               logPhase,
@@ -2062,12 +3440,12 @@ export default function App() {
           case "auraOngoing": {
             any = true;
             snapBefore(t.cid);
-            patchCombatant(t.cid, (x) => {
+            change(t.cid, (x) => {
               addOngoingDamage(x, { value: hit.value!, saveOn: hit.saveOn ?? "end", ...(hit.type ? { type: hit.type } : {}) });
               return x;
             });
             const typeLabel = hit.type ? (DAMAGE_TYPE_LABEL[hit.type as DamageType] ?? hit.type) : "";
-            pushTurnLog(
+            record(
               `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，挂载 ${hit.value} 点${typeLabel}持续伤害（豁免终止）${hit.bloodied ? "（持有者重伤）" : ""}。`,
               "warn",
               logPhase,
@@ -2087,20 +3465,20 @@ export default function App() {
             } else if (hit.expires === "end" && phase === "turnStart") {
               p = 2;
             }
-            patchCombatant(t.cid, (x) => applyAuraCondition(x, hit.condition!, hit.expires ?? "start", { source: hit.expiryOwner ? hit.owner.cid : undefined, phase: p }));
+            change(t.cid, (x) => applyAuraCondition(x, hit.condition!, hit.expires ?? "start", { source: hit.expiryOwner ? hit.owner.cid : undefined, phase: p }));
             const condLabel = CONDITION_LABEL[hit.condition as ConditionKey] ?? hit.condition;
             const suffix = `直到${hit.expiryOwner ? `${hit.owner.name}的` : "其"}下回合${hit.expires === "start" ? "开始" : "结束"}${hit.note ? `（且不能${hit.note}）` : ""}`;
             if (hit.spec?.ownerTrigger) {
-              pushTurnLog(`${hit.owner.name} 的灵气【${hit.power.name}】标记 ${tname}：${condLabel}${suffix}。`, "warn", logPhase, t.cid);
+              record(`${hit.owner.name} 的灵气【${hit.power.name}】标记 ${tname}：${condLabel}${suffix}。`, "warn", logPhase, t.cid);
             } else {
-              pushTurnLog(`${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，${condLabel}${suffix}。`, "warn", logPhase, t.cid);
+              record(`${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，${condLabel}${suffix}。`, "warn", logPhase, t.cid);
             }
             break;
           }
           case "immediate": {
             // 回合边界类反应威能：触发条件满足，提示 DM 裁决（受 trigger.provoke 控制；命中类由借机结算条自动承接）
             if (!settings.auto.trigger.provoke) break;
-            pushTurnLog(
+            record(
               `${tname} 的回合${phase === "turnStart" ? "开始" : "结束"}，${hit.owner.name} 的反应威能【${hit.power.name}】触发条件满足（DM 裁决）。`,
               "warn",
               logPhase,
@@ -2115,190 +3493,328 @@ export default function App() {
     [snapBefore, patchCombatant, pushTurnLog, onCombatantDied, turnIndex, turnOrder, settings],
   );
 
-  // ---------- 回合开始结算（持续伤害 + 再生 + 灵气 + 区域效果 + 死亡豁免，手动） ----------
-  const runTurnStart = useCallback(() => {
+  // 为这次边界建立执行计划。弹窗只保存描述，确认时按当前状态重新校验。
+  const runBoundary = useCallback((at: "start" | "end", choice?: PhaseChoice) => {
     const cur = turnOrder[turnIndex];
-    const c = combatants.find((x) => x.cid === cur);
-    if (!cur || !c) return;
-    const name = c.name;
-    beginUndo(round, cur, `${name} 回合开始结算`);
-    // 批 6d：状态/标记到期清理（at=start）：轮到目标自身回合开始 → 清除「直到其下回合开始」；
-    // 轮到持有者回合开始 → 清除锚定持有者「直到该X下回合开始」的状态（phase=2 跳过本次边界）。
-    // 由 turn.stateExpire 独立门控，避免关闭灵气结算时「被标记」等状态滞留（不再依赖 trigger.aura）。
-    // 阶段 0 重构：待清理棋子由纯函数算出（battle/turn.expiredConditionTargets）
-    if (settings.auto.turn.stateExpire) {
-      const cleared = expiredConditionTargets(combatants, cur, "start");
-      if (cleared.length > 0) {
-        for (const nc of cleared) {
-          snapBefore(nc.cid);
-          patchCombatant(nc.cid, () => nc);
+    const actor = combatants.find(x => x.cid === cur);
+    if (!actor) return false;
+    const key = `${round}:${cur}`;
+    const start = at === "start";
+    if (start && settledStartRef.current.has(key)) return false;
+    const title = actor.name + (start ? " 回合开始" : " 回合结束");
+    const auto = settings.auto;
+    const dmg = auto.life.damageMods ? undefined : {noMod:true};
+    const rows: (PhaseItem & { run: () => void })[] = [];
+    const trace: TraceNode[] = [];
+    const local = new Map(combatants.map(c => [c.cid,c]));
+    const get = (id = cur) => local.get(id)!;
+    const change = (id:string, fn:(c:Combatant)=>Combatant) => {
+      const before = get(id);
+      const after = fn(structuredClone(before));
+      snapBefore(id);
+      local.set(id,after);
+      patchCombatant(id, () => after);
+    };
+    let node: TraceNode;
+    const log = (text:string, tone:LogEntry["tone"]="normal", id=cur) => {
+      const dice=node.rolls?.flatMap(r=>r.event?[r.event]:[]);
+      const roll=dice?.[0];
+      if(roll?.branch)text=(roll.choice==="correct"?"纠正":"新尝试")+" · 来源 "+roll.branch+" · "+text;
+      pushTurnLog(text,tone,at,cur,{targetIds:[id],...(dice?.length?{dice}:{})});
+      node.detail = [node.detail,text].filter(Boolean).join("\n");
+    };
+    const add = (label:string, source:string, run:()=>void, flags:Partial<Pick<PhaseItem,"scope"|"manual"|"optional">>={}) => {
+      rows.push({id:JSON.stringify([rows.length,label,source,flags]),label,source,run,...flags});
+    };
+    const occurrences=new Map<string,number>();
+    const addSave=(label:string,baseKey:string,enabled:boolean,run:(roll:(mod:number)=>ReturnType<typeof saveRoll>)=>void)=>{
+      const ordinal=(occurrences.get(baseKey)??0)+1;
+      occurrences.set(baseKey,ordinal);
+      const saveKey=ordinal===1?baseKey:JSON.stringify([baseKey,ordinal]);
+      const sources=enabled?priorSaves(branches,saveKey,resolvedBranches).filter(s=>s.round===round):[];
+      const id=JSON.stringify([rows.length,label,saveKey]);
+      rows.push({id,label,source:actor.name,scope:cur,manual:!enabled,
+        saveSources:sources.map(source=>{
+          let valid=true;
+          try{replaySave(saveKey,0,source,"correct")}catch{valid=false}
+          return {id:source.id,face:valid?source.event.total:0,valid};
+        }),
+        run:()=>run(mod=>{
+          const selected=choice?.saves?.[id];
+          const source=sources.find(s=>s.id===selected?.id);
+          snapBefore(cur);
+          return source && selected?replaySave(saveKey,mod,source,selected.mode):saveRoll(saveKey,mod);
+        })});
+    };
+    const saveResult = (check:ReturnType<typeof saveRoll>, ok:boolean, label:string) => {
+      node.rolls = [check];
+      log(`${actor.name} 豁免 · ${label}：d20 ${check.value} ${fmtMod(check.modifier)} = ${check.total}，${ok?"成功":"失败"}`,ok?"normal":"warn");
+    };
+    if (auto.turn.stateExpire) {
+      for (const target of expiredConditionTargets(combatants,cur,at)) {
+        const original = get(target.cid);
+        const keys = Object.keys(original.condUntil ?? {}).filter(k => {
+          const state = k as ConditionKey;
+          return JSON.stringify(original.condUntil?.[state]) !== JSON.stringify(target.condUntil?.[state]);
+        }) as ConditionKey[];
+        for (const k of keys) {
+          const meta = target.condUntil?.[k];
+          add((meta ? "更新时限 · " : "到期移除 · ") + (CONDITION_LABEL[k] ?? k),original.name,()=>{
+            change(target.cid,x=>{
+              const until = {...x.condUntil};
+              if (JSON.stringify(until[k]) !== JSON.stringify(original.condUntil?.[k])) return x;
+              if (meta) until[k]=meta;
+              else { delete until[k]; x.conditions = x.conditions.filter(v=>v!==k); }
+              return {...x,condUntil:until};
+            });
+            log(original.name+" · "+node.label,"normal",target.cid);
+          },{scope:target.cid});
         }
-        pushTurnLog(`${name} 的回合开始：${cleared.length} 个灵气状态到期移除。`, "normal", "start", cur);
       }
     }
-    // 阶段 0 重构：再生 + 持续伤害一次算全（battle/turn.settleTurnStart），复用其 final 状态做死亡/死亡豁免判定，消除重复 applyOngoingAtTurnStart 调用
-    const settle = settleTurnStart(c);
-    if (settle.regenHealed !== 0) {
-      snapBefore(cur);
-      patchCombatant(cur, (x) => applyRegenAtTurnStart(x).next);
-      pushTurnLog(`${name} 再生 ${settle.regenHealed > 0 ? "+" + settle.regenHealed : settle.regenHealed} 生命。`, settle.regenHealed > 0 ? "normal" : "warn", "start", cur);
+    for(const target of combatants){
+      const due=target.effects?.filter(e=>e.manualTimer?.owner===cur && e.manualTimer.at===at);
+      if(!due?.length) continue;
+      const labels=due.filter(e=>!e.manualTimer?.skip).map(e=>e.label);
+      add(labels.length?"到期移除 · "+labels.join("、"):"更新效果时限",target.name,()=>{
+        change(target.cid,c=>tickNotes(c,cur,at));
+        log(target.name+" · "+node.label,"normal",target.cid);
+      },{scope:target.cid});
     }
-    // 持续伤害：不同类型各自生效各自结算；同类型取最高已在 addOngoingDamage 保证
-    if (settle.ongoingTotal > 0) {
-      snapBefore(cur);
-      patchCombatant(cur, (x) => applyOngoingAtTurnStart(x).next);
-      pushTurnLog(`${name} 受到${settle.ongoingParts.join("、")}。`, "warn", "start", cur);
-      // 批 4-4a-2：持续伤害致死——怪物/召唤兽直接死亡离场（PC 走死亡豁免）；ongoingOnly=仅持续伤害 on 原态，语义与改前一致
-      if (isDead(settle.ongoingOnly)) {
-        pushTurnLog(`☠ ${name} 生命降至 ${settle.ongoingOnly.hp}（重伤线 -${settle.ongoingOnly.bloodied}），死亡。`, "crit", "start", cur);
-        onCombatantDied(settle.ongoingOnly, "start");
+    const saves = () => {
+      for (const k of Object.keys(actor.condUntil ?? {}) as ConditionKey[]) {
+        if (actor.condUntil?.[k]?.saveOn !== at) continue;
+        if(settings.manualMode && done(actor,round,"save:"+k))continue;
+        const label = CONDITION_LABEL[k] ?? k;
+        addSave("豁免 · "+label,cur+":"+at+":"+label,auto.turn.saveEnd,rollCheck=>{
+          const x = get();
+          if (x.condUntil?.[k]?.saveOn !== at) return;
+          if (!auto.turn.saveEnd) return log("请手动豁免 "+label,"warn");
+          const mod = saveModOf(x);
+          const check = rollCheck(mod);
+          const result = rollConditionSaves({...x,condUntil:{[k]:x.condUntil[k]}},()=>check.value,mod,at);
+          const roll = result.rolls[0];
+          if (roll.ok) change(cur,c=>{
+            const until = {...c.condUntil}; delete until[k];
+            return {...c,condUntil:until,conditions:c.conditions.filter(v=>v!==k)};
+          });
+          saveResult(check,roll.ok,label);
+        });
       }
-    }
-    // 死亡豁免（批 3-3c）：再生+持续伤害结算后仍濒死的 PC 在回合开始掷死亡豁免（自动开关；关闭则手动按钮）
-    if (settings.auto.turn.deathSave && c.kind === "pc" && !isDead(c) && settle.curState.hp <= 0) doDeathSave(settle.curState);
-    // 灵气自动结算（批 2b-2）：持有者灵气对覆盖范围内目标应用效果（auto.trigger.aura；增量应用避免覆盖前序）
-    let tickAny = false;
-    if (settings.auto.trigger.aura) {
-      const at = auraTurnStartTick(c, combatants, mapCols, mapRows);
-      if (at && at.inside.length > 0) {
-        tickAny = true;
-        if (at.eff) {
-          for (const t of at.inside) {
-            snapBefore(t.cid);
-            patchCombatant(t.cid, (curc) => applyEffectToCombatant(curc, { ...at.eff!, cid: t.cid }));
-            pushTurnLog(`${name} 的灵气【${at.aura.name}】影响 ${t.name}：${effectApplyParts({ ...at.eff, cid: t.cid }).join("、")}。`, "warn", "start", cur);
+      for (const od of actor.ongoingDamage ?? []) {
+        if ((od.saveOn ?? "end") !== at) continue;
+        if(settings.manualMode && done(actor,round,saveId(od)))continue;
+        const label = "持续"+(od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : "")+"伤害 "+od.value;
+        addSave("豁免 · "+label,cur+":"+at+":"+label,auto.turn.saveEnd,rollCheck=>{
+          const x = get();
+          const idx = x.ongoingDamage?.findIndex(v=>v.type===od.type && v.value===od.value && (v.saveOn??"end")===at) ?? -1;
+          if (idx<0) return;
+          if (!auto.turn.saveEnd) return log("请手动豁免 "+label,"warn");
+          const mod = saveModOf(x);
+          const check = rollCheck(mod);
+          const roll = rollSavesAtTurnEnd({...x,ongoingDamage:[od]},()=>check.value,mod,at).rolls[0];
+          if (roll.ok) change(cur,c=>({...c,ongoingDamage:c.ongoingDamage?.filter((_,i)=>i!==idx)}));
+          saveResult(check,roll.ok,label);
+        });
+      }
+    };
+    if (start) {
+      saves();
+      if (actor.regeneration) add("再生 "+fmtMod(actor.regeneration),actor.name,()=>{
+        if (!auto.turn.regen) return log("请手动处理再生","warn");
+        const before = get().hp;
+        change(cur,x=>applyRegenAtTurnStart(x).next);
+        log(actor.name+" 再生 HP "+before+" → "+get().hp);
+      },{scope:cur,manual:!auto.turn.regen});
+      for (const od of actor.ongoingDamage ?? []) {
+        const label = "持续"+(od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : "")+"伤害 "+od.value;
+        add(label,actor.name,()=>{
+          if (!auto.turn.ongoing) return log("请手动处理"+label,"warn");
+          if (!get().ongoingDamage?.some(v=>v.type===od.type && v.value===od.value)) {
+            node.status="skipped"; return log(label+" 已解除，跳过");
           }
-        } else {
-          for (const t of at.inside) pushTurnLog(`${name} 的灵气【${at.aura.name}】影响 ${t.name}（含 DM 裁决项，请手动结算）。`, "warn", "start", cur);
-        }
+          const before = get().hp;
+          change(cur,x=>({...applyOngoingAtTurnStart({...x,ongoingDamage:[od]},dmg).next,ongoingDamage:x.ongoingDamage}));
+          log(actor.name+" "+label+"，HP "+before+" → "+get().hp,"warn");
+          if (isDead(get())) onCombatantDied(get(),at);
+        },{scope:cur,manual:!auto.turn.ongoing});
       }
     }
-    // 阶段检查（批 7）：目标回合开始，收集影响它的全部灵气触发（伤害/治疗/持续/状态）+ 回合边界类反应威能
-    // 由灵气持有者视角改为目标视角统一检查：任何在该灵气内开始回合的敌人由目标自己的回合开始触发，不再挂持有者回合
-    if (settings.auto.trigger.aura) {
-      if (applyPhaseHits("turnStart", phaseTriggerCheck("turnStart", c, combatants, mapCols, mapRows))) tickAny = true;
-      // 持有者侧检查（批 7/17b-6）：c 的灵气中 ownerTrigger 的 auraCondition 对灵气内目标触发
-      if (applyPhaseHits("turnStart", ownerTriggerCheck(c, combatants, mapCols, mapRows))) tickAny = true;
+    if(settings.manualMode){
+      const prefix=start?"回合开始":"回合结束";
+      for(const msg of areaReminders(liveAreas(zones,combatants,mapCols,mapRows),actor)){
+        if(msg.startsWith(prefix))add("区域提醒",actor.name,()=>log(actor.name+" · "+msg,"warn"),{scope:cur,manual:true});
+      }
     }
-    // 区域效果轮开始触发（批 2b-5）：trigger=start 的 zone 对覆盖范围内棋子结算（auto.trigger.zone）
-    if (settings.auto.trigger.zone) {
+    let mayTakeDamage = false;
+    const area = (label:string,targets:Combatant[],eff:Parameters<typeof effectApplyParts>[0] | null | undefined) => {
+      for (const target of targets) {
+        const id = target.cid;
+        const spec = eff ? {...eff,cid:id} : undefined;
+        if (id===cur && (spec?.damage ?? 0)>0) mayTakeDamage = true;
+        const detail = spec ? effectApplyParts(spec).join("、") : "需裁定";
+        add(label+" · "+detail,target.name,()=>{
+          if (spec) change(id,x=>applyEffectToCombatant(x,spec,dmg));
+          log(label+" 影响 "+target.name+"："+detail,"warn",id);
+        },{manual:!spec});
+      }
+    };
+    if (start && auto.trigger.aura) {
+      const tick = auraTurnStartTick(actor,combatants,mapCols,mapRows,obstacles);
+      if (tick) area("灵气【"+tick.aura.name+"】",tick.inside,tick.eff);
+    }
+    const boundary: BattlePhase = start ? "turnStart" : "turnEnd";
+    const hits = phaseTriggerCheck(boundary,actor,combatants,mapCols,mapRows,obstacles);
+    const allHits = start ? [...hits,...ownerTriggerCheck(actor,combatants,mapCols,mapRows,obstacles)] : hits;
+    for (const hit of allHits) {
+      const optional = hit.kind === "immediate";
+      if (optional ? !auto.trigger.provoke : !auto.trigger.aura) continue;
+      if (hit.kind==="auraDamage" && hit.target.cid===cur) mayTakeDamage = true;
+      const kind = {auraDamage:"伤害 "+hit.dmg,auraHeal:"治疗 "+hit.heal,auraOngoing:"持续伤害 "+hit.value,
+        auraCondition:hit.condition ? CONDITION_LABEL[hit.condition] : "状态",immediate:"可选反应"}[hit.kind];
+      add(hit.power.name+" · "+kind, hit.owner.name+" → "+hit.target.name,()=>{
+        const owner = get(hit.owner.cid), target = get(hit.target.cid);
+        if (owner.hp<=0 || (hit.targetBloodied && (target.hp<=0 || target.hp>target.bloodied))) {
+          node.status="skipped";
+          log(hit.power.name+" 触发条件已不满足，跳过。","normal",target.cid);
+          return;
+        }
+        applyPhaseHits(boundary,[{...hit,target,owner}],change,log);
+      },{manual:optional,optional});
+    }
+    if (auto.trigger.zone) {
       for (const z of zones) {
-        if (z.trigger !== "start") continue;
-        const cells = zoneCellsOf(z);
-        const inside = affectedIn(combatants, cells).filter((x) => x.hp > 0);
-        if (inside.length === 0) continue;
-        tickAny = true;
-        // 顶层收窄提取 target，避免闭包内类型收窄丢失
-        const eff = z.effect.kind === "auto" ? z.effect.target : null;
-        if (eff) {
-          const label = effectApplyParts(eff).join("、") || "效果";
-          for (const t of inside) {
-            snapBefore(t.cid);
-            patchCombatant(t.cid, (curc) => applyEffectToCombatant(curc, { ...eff, cid: t.cid }));
-            pushTurnLog(`区域【${z.source.name}】影响 ${t.name}：${label}。`, "warn", "start", cur);
+        if (z.trigger !== at) continue;
+        area("区域【"+z.source.name+"】",affectedIn(combatants,zoneCellsOf(z)).filter(x=>x.hp>0),
+          z.effect.kind==="auto"?{...z.effect.target,cid:cur}:null);
+      }
+    }
+    if (!start) {
+      saves();
+      if (settings.manualMode && !done(actor,round,"death") && actor.kind==="pc" && !isDead(actor) && actor.hp<=0)
+        add("死亡豁免",actor.name,()=>log("请在桌面处理死亡豁免","warn"),{manual:true});
+      if (auto.turn.deathSave && actor.kind==="pc" && !isDead(actor) && actor.hp<=0) {
+        addSave("死亡豁免（濒死时）",cur+":死亡豁免",true,rollCheck=>{
+          if (get().hp>0 || isDead(get()) || !doDeathSave(get(),change,log,roll=>{node.rolls=[roll]},rollCheck(0))) {
+            node.status="skipped"; log(actor.name+" 不处于濒死状态，无需死亡豁免。");
           }
-        } else {
-          for (const t of inside) pushTurnLog(`区域【${z.source.name}】影响 ${t.name}（含 DM 裁决项，请手动结算）。`, "warn", "start", cur);
-        }
+        });
       }
     }
-    if (settle.regenHealed === 0 && settle.ongoingTotal === 0 && !tickAny) pushTurnLog(`${name} 无再生 / 持续伤害待结算。`, "normal", "start", cur);
+    const ordered = arrange(rows,choice);
+    if (!ordered || (!choice && needsChoice(rows,auto.turn.manualOrder))) {
+      const items = rows.map(({run,...item})=>item);
+      setStartOrderPrompt(prev=>prev?.key===key && prev.at===at && JSON.stringify(prev.items)===JSON.stringify(items)
+        ? prev : {key,at,name:actor.name,items});
+      return false;
+    }
+    if (start) settledStartRef.current.add(key);
+    setStartOrderPrompt(null);
+    beginUndo(round,cur,title+"结算");
+    if(start && settings.manualMode){
+      const opening=tasks({...actor,manualTurn:undefined},round).filter(t=>t.at==="start").map(t=>t.id);
+      change(cur,c=>({...c,manualTurn:{round,done:[],opening}}));
+    }
+    // 跨回合会刷新所有借机额度和新行动者效果，撤回需同时还原。
+    if(!start)for(const c of combatants)snapBefore(c.cid);
+    const seq = ++flowSeqRef.current;
+    if (ordered.length>1 || choice) pushTurnLog(title+" · "+(choice?"确认顺序":"自动顺序")+"："+ordered.map(x=>x.label).join(" → "),"normal",at,cur);
+    for (const row of ordered) {
+      node = {id:"phase-"+seq+"-"+trace.length,op:"phase",layer:"core",label:row.label,
+        detail:row.source,changes:[],children:[],status:row.manual?"manual":"ok"};
+      trace.push(node);
+      const before = new Map(local);
+      if (choice?.declined.includes(row.id)) {
+        node.status="skipped"; log("放弃发动 "+row.label); continue;
+      }
+      row.run();
+      for (const [id,c] of local) {
+        const old = before.get(id)!;
+        if (old.hp!==c.hp) node.changes.push({kind:"hp",cid:id,text:c.name+" HP "+old.hp+" → "+c.hp,before:old.hp,after:c.hp});
+      }
+    }
+    // 新进入濒死的角色只能在致伤事件之后检定，不能提前选择跳过。
+    if (!start && mayTakeDamage && auto.turn.deathSave && actor.kind==="pc" &&
+        actor.hp>0 && get().hp<=0 && !isDead(get())) {
+      node={id:"phase-"+seq+"-"+trace.length,op:"phase",layer:"core",label:"新进入濒死 · 死亡豁免",
+        changes:[],children:[],status:"ok"};
+      trace.push(node);
+      doDeathSave(get(),change,log,roll=>{node.rolls=[roll]});
+    }
+    if (!rows.length) pushTurnLog(title+"，无待结算事件。","normal",at,cur);
+    else setFlowSegments(prev=>[...prev,{id:seq,title:"第"+round+"轮 · "+title,trace}].slice(-20));
     commitUndo();
-    setPhase("start");
-  }, [combatants, patchCombatant, pushTurnLog, round, beginUndo, snapBefore, commitUndo, turnIndex, turnOrder, settings, mapCols, mapRows, zones, doDeathSave, onCombatantDied]);
-
-  // ---------- 回合结束结算（豁免终止，手动掷豁免） ----------
-  const runTurnEnd = useCallback(() => {
-    const cur = turnOrder[turnIndex];
-    const c = combatants.find((x) => x.cid === cur);
-    if (!cur || !c) return;
-    const name = c.name;
-    beginUndo(round, cur, `${name} 回合结束豁免`);
-    // 批 6d：状态/标记到期清理（at=end）：轮到目标/持有者回合结束 → 清除「直到其下回合结束」的状态（独立于灵气开关）
-    // 阶段 0 重构：待清理棋子由纯函数算出（battle/turn.expiredConditionTargets）
-    if (settings.auto.turn.stateExpire) {
-      const cleared = expiredConditionTargets(combatants, cur, "end");
-      if (cleared.length > 0) {
-        for (const nc of cleared) {
-          snapBefore(nc.cid);
-          patchCombatant(nc.cid, () => nc);
-        }
-        pushTurnLog(`${name} 的回合结束：${cleared.length} 个灵气状态到期移除。`, "normal", "end", cur);
-      }
+    if (start) {
+      snapshotCombatants(title+"时画面");
+      setPhase("action");
     }
-    // 阶段检查（批 7）：目标回合结束，收集影响它的全部灵气触发（伤害/治疗/持续/状态）+ 回合边界类反应威能
-    let auraTickApplied = false;
-    if (applyPhaseHits("turnEnd", phaseTriggerCheck("turnEnd", c, combatants, mapCols, mapRows))) auraTickApplied = true;
-    // 阶段 0 重构：豁免判断+掷骰由纯函数封装（battle/turn.rollEndSaves），hasOngoing 短路无持续伤害
-    const sr = rollEndSaves(c, () => 1 + Math.floor(Math.random() * 20));
-    if (!sr.hasOngoing) {
-      if (!auraTickApplied) pushTurnLog(`${name} 无可豁免的持续效果。`, "normal", "end", cur);
-      commitUndo();
-      setPhase("end");
+    return true;
+  },[turnOrder,turnIndex,combatants,round,settings,snapBefore,patchCombatant,pushTurnLog,beginUndo,commitUndo,
+    snapshotCombatants,mapCols,mapRows,obstacles,zones,onCombatantDied,doDeathSave,applyPhaseHits,branches,resolvedBranches]);
+
+  const finishTurn = useCallback((choice?:PhaseChoice)=>{
+    if (!runBoundary("end",choice)) return;
+    battleBus.emit({type:"turnEnd",cid:turnOrder[turnIndex],round});
+    expireZones(zones.filter(z=>z.duration==="untilOwnerTurnEnd" && z.ownerCid===turnOrder[turnIndex]).map(z=>z.id),"区域效果到期","end");
+    nextTurn();
+  },[runBoundary,turnOrder,turnIndex,round,expireZones,zones,nextTurn]);
+  const endTurn = useCallback(()=>{
+    if (settings.manualMode && pendingAttack) {
+      pushLog("请先确认或取消本次手动记录。","warn");
       return;
     }
-    for (const roll of sr.rolls) {
-      pushTurnLog(`${name} 危急豁免：d20 = ${roll.d20} ${roll.ok ? "≥10 成功" : "<10 失败"}（${roll.label}）`, roll.ok ? "normal" : "warn", "end", cur);
+    if (oaDeferredRef.current || resumePower.current || moveSessionRef.current) return;
+    if (startOrderPrompt || phase==="start") return;
+    const active=combatants.find(c=>c.cid===turnOrder[turnIndex]);
+    if(settings.manualMode && phase==="action" && active && (tasks(active,round).length ||
+      active.conditions.some(k=>active.condUntil?.[k]?.saveOn && !done(active,round,"save:"+k)))){
+      setReviewEnd(true);
+      setDesk(true);
+      return;
     }
-    if (sr.success > 0) {
-      pushTurnLog(`${name} ${sr.success} 项持续伤害豁免成功，已移除。`, "normal", "end", cur);
-      snapBefore(cur);
-      patchCombatant(cur, (x) => ({ ...x, ongoingDamage: sr.next.ongoingDamage }));
-    }
-    commitUndo();
-    setPhase("end");
-  }, [combatants, patchCombatant, pushTurnLog, round, beginUndo, snapBefore, commitUndo, turnIndex, turnOrder, settings, mapCols, mapRows, applyPhaseHits]);
+    if (phase==="end") nextTurn(); // 回退到已结算的回合末，不能重掷。
+    else finishTurn();
+  },[startOrderPrompt,phase,finishTurn,nextTurn,settings.manualMode,pendingAttack,pushLog,combatants,turnOrder,turnIndex,round]);
 
-  /** 结束当前行动者的回合：先做回合结束豁免结算，再推进到下一位。 */
-  const endTurn = useCallback(() => {
-    logEvt("op", `用户点击【下一回合】，结束 ${combatants.find((x) => x.cid === turnOrder[turnIndex])?.name ?? turnOrder[turnIndex]} 的回合`);
-    runTurnEnd(); // 回合结束结算（当前行动者豁免终止）
-    battleBus.emit({ type: "turnEnd", cid: turnOrder[turnIndex], round });
-    // 批 2b-3：untilOwnerTurnEnd 的区域效果在当前回合结束时到期
-    expireZones(
-      zones.filter((z) => z.duration === "untilOwnerTurnEnd" && z.ownerCid === turnOrder[turnIndex]).map((z) => z.id),
-      "区域效果到期",
-      "end",
-    );
-    nextTurn();
-  }, [runTurnEnd, expireZones, nextTurn, turnOrder, turnIndex, round, zones, combatants]);
-
-  /** P1 修正：每个行动者进入「回合开始」阶段时，自动完成回合开始结算（再生/持续伤害/死亡豁免）；
-   *  投掷先攻进入第一位、或结束回合进入下一位（nextTurn 均置 phase="start"）都会走到这里。
-   *  此前 runTurnStart 无任何调用点，导致第一位行动者只有「回合中」而没有「回合开始」。 */
-  useEffect(() => {
-    if (phase !== "start") return;
-    const cid = turnOrder[turnIndex];
-    if (!cid) return;
-    const key = `${round}:${cid}`;
-    if (settledStartRef.current.has(key)) return;
-    settledStartRef.current.add(key);
-    runTurnStart(); // 结算回合开始（内部 commitUndo 为一个 undo 单元）；结算完成即进入行动阶段
-    logEvt("op", `第 ${round} 轮轮到 ${combatants.find((x) => x.cid === cid)?.name ?? cid} 行动，进入其回合`);
-    snapshotCombatants(`${combatants.find((x) => x.cid === cid)?.name ?? cid} 回合开始时画面`);
-    setPhase("action");
-  }, [phase, turnOrder, turnIndex, round, runTurnStart, snapshotCombatants]);
+  useEffect(()=>{
+    if (phase==="start" && !startOrderPrompt) runBoundary("start");
+  },[phase,startOrderPrompt,runBoundary]);
 
   const startSurprise = useCallback((attackers: string[]) => {
     const atks = new Set(attackers);
     const rest = combatants.filter((c) => !atks.has(c.cid));
     const order = [...attackers, ...rest.map((c) => c.cid)];
+    // 突袭轮开始 = 本场遭遇记录开始
+    settledStartRef.current.clear();
+    setStartOrderPrompt(null);
+    battleRecordEnabledRef.current = true;
+    setLog([]);
+    resetDiagLog();
     setTurnOrder(order);
     setTurnIndex(0);
     setRound(1);
     setPhase("start");
-    // 被突袭者在突袭轮提供战斗优势；批 3-3a：突袭者仅 1 个标准动作、被突袭者不能行动（预算强制）
+    // 被突袭者在突袭轮提供战斗优势；批 3-3a：突袭者仅 1 个标准动作、被突袭者不能行动（预算强制，写入世界）
     setCombatants((prev) =>
       prev.map((c) =>
         atks.has(c.cid)
-          ? { ...c, actionBudget: { standard: true, move: false, minor: false } }
-          : { ...c, conditions: [...new Set([...c.conditions, "surprised"] as ConditionKey[])], actionBudget: { standard: false, move: false, minor: false } },
+          ? c
+          : { ...c, conditions: [...new Set([...c.conditions, "surprised"] as ConditionKey[])] },
       ),
     );
+    updateWorld((w) =>
+      patchEconomies(w, combatants.map((c) => c.cid), (_prev, cid) => ({
+        actionBudget: atks.has(cid)
+          ? { standard: true, move: false, minor: false }
+          : { standard: false, move: false, minor: false },
+      })),
+    );
     setSurpriseView({ attackers: [...attackers], active: true });
-    pushLog(`突袭轮开始：${attackers.map((id) => combatants.find((x) => x.cid === id)?.name ?? id).join("、")} 先动，每个突袭者仅做一个动作。`, "normal");
+    const surpriseLine = `突袭轮开始：${attackers.map((id) => combatants.find((x) => x.cid === id)?.name ?? id).join("、")} 先动，每个突袭者仅做一个动作。`;
+    pushLog(surpriseLine, "normal");
+    recordEncounterStartNode("突袭轮开始", [surpriseLine]);
     setSurpriseDlgOpen(false);
-  }, [combatants, pushLog]);
+  }, [combatants, pushLog, recordEncounterStartNode, updateWorld]);
 
   const surprise = useCallback(() => {
     setSurpriseDlgOpen(true);
@@ -2321,14 +3837,24 @@ export default function App() {
       beginUndo(round, actCid, `【${pe.attack.name}】结算效果`);
       for (const { t, c } of named) {
         snapBefore(t.cid);
-        patchCombatant(t.cid, (x) => applyEffectToCombatant(x, t));
+        patchCombatant(t.cid, (x) => applyEffectToCombatant(x, t, settings.auto.life.damageMods ? undefined : { noMod: true }));
         const parts = effectApplyParts(t);
         if (parts.length) pushTurnLog(`${c.name} 受【${pe.attack.name}】影响：${parts.join("；")}。`, "normal", "action");
+        // FightFlow 并行 trace
+        try {
+          const ft = runEffectTargetWithFlow(t, combatants, turnOrder, round, pe.attackerId, `【${pe.attack.name}】效果 → ${c.name}`);
+          if (ft.length) {
+            flowSeqRef.current += 1;
+            setFlowSegments((prev) => [...prev, { id: flowSeqRef.current, title: `第${round}轮 · 【${pe.attack.name}】效果 → ${c.name}（FightFlow）`, trace: ft }].slice(-20));
+          }
+        } catch (err) {
+          logEvt("op", `FightFlow 效果 trace 收集失败：${err instanceof Error ? err.message : err}`);
+        }
       }
       commitUndo();
       setPendingEffect(null);
     },
-    [combatants, round, turnIndex, turnOrder, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo],
+    [combatants, round, turnIndex, turnOrder, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, settings.auto.life.damageMods],
   );
 
   // 强制移动方向模式（批 1-8）：点 8 方向箭头移动 1 格（逐格步进，箭头实时校验）
@@ -2352,9 +3878,10 @@ export default function App() {
       setEffectMove((m) =>
         m && !m.origPts[cid] ? { ...m, origPts: { ...m.origPts, [cid]: from } } : m,
       );
-      patchCombatant(cid, (c) => ({ ...c, pos: to }));
+      setCombatantPos(cid, to, mover.size);
       // 批 2b-2/2b-5：强制移动同样进入 zone / 灵气（推入毒云应触发）
       applyEnterSideEffects(mover, mover.pos, to, { ...mover, pos: to });
+      markChasmFall(mover, to);
       const attacker = combatants.find((c) => c.cid === effectMove.attackerId);
       const verb = forcedVerb(mover.pos, to, attacker?.pos ?? null);
       pushTurnLog(
@@ -2367,7 +3894,7 @@ export default function App() {
       commitUndo();
       setEffectMove((m) => (m ? { ...m, moved: m.moved.includes(cid) ? m.moved : [...m.moved, cid], mover: cid } : m));
     },
-    [effectMove, combatants, obstacles, mapCols, mapRows, beginUndo, snapBefore, patchCombatant, pushTurnLog, pushLog, commitUndo, round, applyEnterSideEffects],
+    [effectMove, combatants, obstacles, mapCols, mapRows, beginUndo, snapBefore, patchCombatant, pushTurnLog, pushLog, commitUndo, round, applyEnterSideEffects, markChasmFall, setCombatantPos],
   );
 
   // 取消强制移动：把已移动的目标全部还原到本轮开始前的原位置，再退出模式
@@ -2378,12 +3905,12 @@ export default function App() {
       if (!c || !c.pos || (c.pos.x === p.x && c.pos.y === p.y)) continue;
       beginUndo(round, cid, `${c.name} 强制移动撤销`);
       snapBefore(cid);
-      patchCombatant(cid, (x) => ({ ...x, pos: p }));
+      setCombatantPos(cid, p, c.size);
       pushTurnLog(`${c.name} 强制移动已取消，回到原位 (${p.x + 1},${p.y + 1})。`, "normal", "action", cid, { act: "move" });
       commitUndo();
     }
     setEffectMove(null);
-  }, [effectMove, combatants, round, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo]);
+  }, [effectMove, combatants, round, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, setCombatantPos]);
 
   // 效果型威能「完成移动并结算效果」：推拉滑已在地图完成；
   // 效果型威能移动完成后：存在可挂载效果（非仅推拉滑/纯伤害）→ 一律弹精简确认窗
@@ -2396,8 +3923,12 @@ export default function App() {
       if (s) {
         const spent = spendAction(attacker.actionBudget ?? freshActionBudget(), s);
         if (spent) {
+          const budget =
+            maxActionsPerTurn(attacker) <= 1
+              ? { ...spent, standard: false, move: false, minor: false }
+              : spent;
           snapBefore(attacker.cid);
-          patchCombatant(attacker.cid, (x) => ({ ...x, actionBudget: spent! }));
+          writeEconomy(attacker.cid, { actionBudget: budget });
         }
       }
     }
@@ -2410,7 +3941,7 @@ export default function App() {
     const mountable = movedTargets.length > 0 && specs.length > 0 && movedTargets.some((c) => specsToApplyTarget(c, specs) !== null);
     if (mountable) setPendingEffect(pe);
     setEffectMove(null);
-  }, [effectMove, combatants, turnOrder, turnIndex, snapBefore, patchCombatant]);
+  }, [effectMove, combatants, turnOrder, turnIndex, snapBefore, patchCombatant, writeEconomy]);
 
   // 攻击结算提交后的效果应用：无推拉滑（或移动已完成）时语义化效果统一走精简确认窗
   const afterResolveApplyEffects = useCallback(
@@ -2423,9 +3954,14 @@ export default function App() {
       // 存在可挂载效果（非仅推拉滑/纯伤害）→ 一律弹精简确认窗，每类效果结算给一次确认
       // 阶段 0 重构：可挂载判定由纯函数算出（battle/resolve.hasMountableEffect）
       const mountable = hasMountableEffect(targetCids, specs, (c) => specsToApplyTarget(c, specs));
-      if (mountable) setPendingEffect(pe);
+      if (!mountable) return;
+      // P1-3：关闭「自动应用命中效果」→ 仍弹手动确认窗，但明确提示 DM 手动结算
+      if (!settings.auto.attack.effects) {
+        pushTurnLog(`【${attack.name}】命中效果待 DM 手动应用（自动应用已关闭）。`, "warn", "action", attacker.cid);
+      }
+      setPendingEffect(pe);
     },
-    [combatants],
+    [combatants, settings.auto.attack.effects, pushTurnLog],
   );
 
   /** 批 6f：恐怖守护者类"不死之盾"主人保护——目标若是某守护者的主人，且该守护者
@@ -2442,7 +3978,7 @@ export default function App() {
       if (!aura) return null;
       // 守卫整个空间的近程爆发灵气覆盖格（批 6f）；主人空间任一格落入即视为「位于灵气内」
       // 复用 triggers.auraCellsOf（内部即 auraRadius + closeBurstCells），避免重复实现
-      const auraCells = auraCellsOf(guard, aura, mapCols, mapRows);
+      const auraCells = auraCellsOf(guard, aura, mapCols, mapRows, obstacles);
       if (auraCells.size === 0) return null;
       let inside = false;
       for (let dx = 0; dx < (target.size ?? 1) && !inside; dx++)
@@ -2451,72 +3987,121 @@ export default function App() {
       if (!inside) return null;
       return Math.max(1, Math.floor(raw / 2));
     },
-    [combatants, mapCols, mapRows],
+    [combatants, mapCols, mapRows, obstacles],
   );
 
-  /** 批 2-3：威能借机的借机伤害；批 7：被命中反应威能伤害（独立 undo 单元；DM 应用后由 deferred 回调原攻击结算）。
-   * label="reaction" 时日志/撤销单元文案按「被命中反应」区分。 */
+  /** 受击反应并入原攻击的撤回单元，威能借机独立记录。 */
   const applyOaTo = useCallback(
     (victim: Combatant, results: OAResult[], label: "oa" | "reaction" = "oa") => {
+      const ownUndo = !undoRef.current;
+      if (ownUndo) beginUndo(round, victim.cid, victim.name + " 被借机攻击");
+      for (const r of results) snapBefore(r.provoker.enemyCid);
+      // 五种行动经济：借机/反应一旦使用（即使未命中）就扣使用者的额度
+      if (settings.auto.turn.actionBudget && results.length > 0) {
+        const slot = label === "reaction" ? ("immediate" as const) : ("opportunity" as const);
+        const users = [...new Set(results.map((r) => r.provoker.enemyCid))];
+        updateWorld((w) => {
+          let next = w;
+          for (const cid of users) {
+            const u = combatants.find((c) => c.cid === cid);
+            if (!u) continue;
+            const spent = spendAction(u.actionBudget ?? freshActionBudget(), slot);
+            if (spent) next = patchEconomy(next, cid, { actionBudget: spent });
+          }
+          return next;
+        });
+      }
       // 阶段 0 重构：伤害累积 + 死亡判定 + 命中文案由纯函数算出（battle/triggers.applyOaDamage），App 只做副作用（undo/日志/事件/combatants）
-      const { next, hits, died } = applyOaDamage(victim, results, label);
-      if (hits.length === 0) return;
-      beginUndo(round, victim.cid, `${victim.name} 被${label === "reaction" ? "反应" : "借机"}攻击`);
+      const { next, hits, died } = applyOaDamage(victim, results, label, settings.auto.life.damageMods ? undefined : { noMod: true });
+      for (const r of results) {
+        if (r.rolls?.length) {
+          const first=r.rolls[0];
+          const trace = (first.branch?(first.choice==="correct"?"纠正":"新尝试")+" · 来源 "+first.branch+" · ":"")+r.rolls.map(e => e.key + " " + describeRoll(e)).join("；");
+          const basis = r.hit && r.d20 === 20 && r.rolls.length === 1
+            ? "；重击取最大 " + r.provoker.power.damageExpr + " = " + r.rawDamage
+            : r.hit && r.manualDamage ? "；手填伤害输入 " + r.manualDamage : "";
+          pushTurnLog(r.enemyName + " → " + victim.name + " " + trace + basis +
+            "；攻击总值 " + r.total + " vs " + r.defenseLabel + " " + r.defense,
+            r.hit ? "hit" : "miss", "interrupt", victim.cid,
+            {actorId:r.provoker.enemyCid,targetIds:[victim.cid],dice:r.rolls});
+        }
+        if (r.hit && r.damage > 0) continue;
+        pushTurnLog(`${r.enemyName} 对 ${victim.name} ${label === "oa" ? "借机" : "反应"}：d20 ${r.d20}，${r.hit ? "命中，未造成伤害" : "未命中"}。`,
+          r.hit ? "hit" : "miss", "interrupt", victim.cid, { actorId: r.provoker.enemyCid, targetIds: [victim.cid] });
+      }
+      if (hits.length === 0) {
+        if (ownUndo) commitUndo();
+        return victim;
+      }
       snapBefore(victim.cid);
       for (const h of hits) {
         battleBus.emit({ type: "takeDamage", cid: victim.cid, amount: h.amount, source: h.provoker.enemyCid });
         if (next.hp <= 0) battleBus.emit({ type: "hpZero", cid: victim.cid, hp: next.hp });
-        pushTurnLog(h.rollText, "warn", "interrupt", victim.cid);
+        pushTurnLog(h.rollText, "warn", "interrupt", victim.cid, { actorId: h.provoker.enemyCid, targetIds: [victim.cid] });
       }
       if (died) {
         pushTurnLog(`☠ ${victim.name} 生命降至 ${next.hp}（重伤线 -${victim.bloodied}），死亡。`, "crit", "interrupt", victim.cid);
         onCombatantDied(next, "interrupt"); // 批 4-4a-2：召唤兽死亡/召出者死亡级联移除
       }
       setCombatants((prev) => prev.map((c) => (c.cid === victim.cid ? next : c)));
-      commitUndo();
+      if (ownUndo) commitUndo();
+      return next;
     },
-    [round, beginUndo, snapBefore, commitUndo, pushTurnLog, onCombatantDied],
+    [round, beginUndo, snapBefore, commitUndo, pushTurnLog, onCombatantDied, settings.auto.life.damageMods, settings.auto.turn.actionBudget, combatants, updateWorld],
   );
 
   /** 攻击结算主体（批 2-3：handleResolve 的 defer 目标；威能借机先独立结算后再进入此函数） */
   const resolveAttackBody = useCallback(
-    (r: AttackResolution) => {
+    (r: AttackResolution, interrupted = false) => {
       if (!pendingAttack) return;
       const attacker = combatants.find((c) => c.cid === pendingAttack.attackerId);
       if (!attacker) {
+
         setPendingAttack(null);
         return;
       }
-      beginUndo(round, attacker.cid, `${attacker.name} 使用【${r.attack.name}】`);
-      battleBus.emit({ type: "usePower", cid: attacker.cid, power: r.attack, targetIds: r.targets.map((t) => t.cid) });
+
+      if (r.dice?.length) {
+        const labels = r.dice.map(e => {
+          const [purpose,cid,segment] = JSON.parse(e.key);
+          const who = combatants.find(c=>c.cid===cid)?.name ?? cid;
+          return [purpose,who,segment>1 ? "第"+segment+"段" : "",describeRoll(e)].filter(Boolean).join(" ");
+        });
+        const first=r.dice[0];
+        const origin=first.branch ? (first.choice==="correct"?"纠正":"新尝试")+" · 来源 "+first.branch+" · ":"";
+        pushTurnLog(origin+"骰值记录 · "+labels.join("；"),"normal","action",attacker.cid,
+          {power:r.attack.name,dice:r.dice,targetIds:r.targets.map(t=>t.cid)});
+      }
+      if (!interrupted) battleBus.emit({ type: "usePower", cid: attacker.cid, power: r.attack, targetIds: r.targets.map((t) => t.cid) });
       // 批 3-3a：动作型威能结算 → 消耗对应动作槽（仅当前行动者；自由/触发/灵气/特性不消耗）
       const slot = actionSlotOf(r.attack.kind);
       if (slot && attacker.cid === turnOrder[turnIndex]) {
         const spent = spendAction(attacker.actionBudget ?? freshActionBudget(), slot);
         if (spent) {
+          // P0-6：晕眩只能做一个动作 → 支付后清空主动作槽位（借机/即时/自由额度保留）
+          const budget =
+            maxActionsPerTurn(attacker) <= 1
+              ? { ...spent, standard: false, move: false, minor: false }
+              : spent;
           snapBefore(attacker.cid);
-          patchCombatant(attacker.cid, (x) => ({ ...x, actionBudget: spent! }));
+          writeEconomy(attacker.cid, { actionBudget: budget });
         } else {
-          pushTurnLog(`${attacker.name} 已无可用${slot === "standard" ? "标准" : slot === "move" ? "移动" : "次要"}动作（本次动作未扣槽）。`, "warn", "action", attacker.cid);
+          pushTurnLog(`${attacker.name} 已无可用${ACTION_SLOT_LABEL[slot] ?? slot}动作（本次动作未扣槽）。`, "warn", "action", attacker.cid);
         }
+      }
+      if (interrupted) {
+        pushTurnLog(attacker.name+" 的【"+r.attack.name+"】被中断，失去本次动作，未施加效果。","warn","interrupt",attacker.cid);
+        commitUndo();
+        setPendingAttack(null);
+        return;
       }
       const atkName = r.attack.name;
       const atkKind = r.attack.kind;
-      // 批 3-3c：威能频率计数——遭遇/每日/充能威能使用后计入（同 undo 单元，可一并撤回）
-      const fk2 = freqKindOf(r.attack.freq);
-      if (fk2 === "encounter" || fk2 === "daily" || fk2 === "recharge") {
-        snapBefore(attacker.cid);
-        patchCombatant(attacker.cid, (x) => ({
-          ...x,
-          powerUses: { ...(x.powerUses ?? {}), [r.attack.key]: ((x.powerUses ?? {})[r.attack.key] ?? 0) + 1 },
-        }));
-      }
-
       if (r.isEffect) {
         for (const t of r.targets) {
-          const c = combatants.find((x) => x.cid === t.cid);
+          const c = combatants.find(c=>c.cid===t.cid);
           if (!c) continue;
-          pushTurnLog(`${attacker.name} 对 ${c.name} 使用【${atkName}】：${r.attack.effectText}`, "normal", "action", attacker.cid, { act: atkKind, power: atkName });
+          pushTurnLog(attacker.name+" 对 "+c.name+" 使用【"+atkName+"】："+r.attack.effectText, "normal", "action", attacker.cid, { act: atkKind, power: atkName });
         }
         commitUndo();
         setPendingAttack(null);
@@ -2524,7 +4109,7 @@ export default function App() {
         const wallMatch = r.attack.range.match(/区域(\d+)墙(\d+)/);
         const zonePr = parseRange(r.attack.range);
         if (zonePr.type === "area" || wallMatch) {
-          setZoneBuild({ kind: wallMatch ? "wall" : "zone", attackerId: attacker.cid, attack: r.attack, seq: [] });
+          setZoneBuild({ kind: wallMatch ? "wall" : "zone", attackerId: attacker.cid, attack: r.attack, seq: [], alreadyDeclared:true });
           setInvalidZoneCell(null);
           pushLog(
             `【${atkName}】进入放置模式：${wallMatch ? "连续点击地图塑形墙体（≥2 格），点结算条「完成」落地，右键取消" : "点击地图选择区域中心，右键取消"}。`,
@@ -2569,11 +4154,11 @@ export default function App() {
               sg.hit ? "hit" : "miss",
               "action",
               attacker.cid,
-              { act: atkKind, power: atkName },
+              { act: atkKind, power: atkName, targetIds: [t.cid] },
             );
           }
           if (t.hit && t.damageTotal <= 0) {
-            pushTurnLog(`${attacker.name} 对 ${t.name}【${atkName}】多段均未造成伤害。`, "normal", "action", attacker.cid, { act: atkKind, power: atkName });
+            pushTurnLog(`${attacker.name} 对 ${t.name}【${atkName}】多段均未造成伤害。`, "normal", "action", attacker.cid, { act: atkKind, power: atkName, targetIds: [t.cid] });
           }
           continue;
         }
@@ -2598,7 +4183,7 @@ export default function App() {
             lvl,
             "action",
             attacker.cid,
-            { act: atkKind, power: atkName },
+            { act: atkKind, power: atkName, targetIds: [t.cid] },
           );
         } else {
           pushTurnLog(
@@ -2619,7 +4204,7 @@ export default function App() {
             t.hit ? "hit" : "miss",
             "action",
             attacker.cid,
-            { act: atkKind, power: atkName },
+            { act: atkKind, power: atkName, targetIds: [t.cid] },
           );
         }
       }
@@ -2647,11 +4232,22 @@ export default function App() {
         });
       }
       // 阶段 0 重构：多重命中伤害合计+吸收由纯编排器算出（battle/resolve.resolveCombatantHitDamages），App 只做 undo/事件/日志/级联/写回
-      const hurt = resolveCombatantHitDamages(
+      // B1：伤害类型 + 攻击者虚弱 + 伤害修正开关一并传入，界面「实扣」与实际扣血共用同一管线
+      const damageOpts = {
+        ...(r.attack.damageType ? { type: r.attack.damageType } : {}),
+        ...(attacker.conditions.includes("weakened") ? { weakened: true } : {}),
+        ...(settings.auto.life.damageMods ? {} : { noMod: true }),
+      };
+      const { outcomes: hurt, trace: flowTrace } = resolveCombatantHitDamagesWithFlow(
         r.targets.filter((t) => !isObjectCid(t.cid)),
         (cid) => combatants.find((x) => x.cid === cid),
         masterHalfDamage,
+        attacker,
+        damageOpts,
       );
+      flowSeqRef.current += 1;
+      const flowId = flowSeqRef.current;
+      setFlowSegments((prev) => [...prev, { id: flowId, title: `第${round}轮 · ${attacker.name}【${atkName}】`, trace: flowTrace }].slice(-20));
       for (const h of hurt) {
         snapBefore(h.t.cid);
         battleBus.emit({ type: "takeDamage", cid: h.t.cid, amount: h.dealt, source: attacker.cid });
@@ -2667,12 +4263,17 @@ export default function App() {
       }
       for (const h of hurt) {
         // 阶段 0 重构：命中伤害文案（含吸收/掷骰注记、伤势推导）由纯函数算出（battle/resolve.hitDamageLogText）
+        // B1/B4：附上修正链（裸伤害→类型→抗力/易伤→虚弱/虚体→实扣）与临时生命吸收量
+        const dmgTypeLabel = r.attack.damageType ? DAMAGE_TYPE_LABEL[r.attack.damageType as DamageType] ?? r.attack.damageType : "";
         pushTurnLog(
-          hitDamageLogText(h.t.name, h.t.damageTotal, h.absorbed, h.c.hp, h.c.maxHp, h.c.bloodied, r.damageParts),
+          hitDamageLogText(h.t.name, h.result.actual, h.result.absorbed, h.c.hp, h.c.maxHp, h.c.bloodied, r.damageParts, {
+            half: h.half,
+            detail: damageDetailText(h.t.damageTotal, h.result, dmgTypeLabel),
+          }),
           "warn",
           "action",
           attacker.cid,
-          { act: atkKind, power: atkName },
+          { act: atkKind, power: atkName, targetIds: [h.t.cid] },
         );
       }
       // 批 7：被命中反应检测——伤害结算后，对每个命中且存活的 victim 检测其 immediate「被命中」威能；
@@ -2699,22 +4300,151 @@ export default function App() {
       };
       if (settings.auto.trigger.oppDetect) {
         // 阶段 0 重构：被命中反应收集由纯函数算出（battle/resolve.collectHitReactions），仅统计存活命中者
-        const reactions = collectHitReactions(hurt, (c) => hitReactionDetect(c, attacker, { combatants, cols: mapCols, rows: mapRows, obstacles }));
+        // P0-4：失手半伤不算「被命中」，不触发被命中反应
+        const reactions = filterTriggersByEconomy(
+          collectHitReactions(hurt.filter((h) => !h.half), (c) => hitReactionDetect(c, attacker, { combatants, cols: mapCols, rows: mapRows, obstacles })),
+          "immediate",
+        );
         if (reactions.length > 0) {
-          oaDeferredRef.current = (results) => {
-            if (results && results.some((x) => x.applied)) applyOaTo(attacker, results, "reaction");
-            tail();
-          };
+          oaDeferredRef.current = tail;
           setPendingOA({ kind: "reaction", mover: attacker, provokers: reactions });
           return;
         }
       }
       tail();
     },
-    [combatants, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect],
+    [combatants, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
   );
 
-  /** 攻击结算入口（批 2-3）：远程/区域/近程威能在使用瞬间被邻接敌人借机（先独立结算，再继续原攻击） */
+  useEffect(() => {
+    const job = resumePower.current;
+    if (!job || pendingOA) return;
+    resumePower.current = null;
+    if (pendingAttack?.attackerId !== job.actor) { commitUndo(); return; }
+    const actor = combatants.find(c => c.cid === job.actor);
+    const reasons:string[]=[];
+    const targets=job.attack.targets.filter(t=>{
+      if(isObjectCid(t.cid)){
+        const obj=objects[t.cid];
+        if(obj && obj.hp>0 && actor){
+          const line=new Set(obstacles);
+          line.delete(obj.x+","+obj.y);
+          const reason=recheckAttack(job.attack.attack.range,actor,{pos:{x:obj.x,y:obj.y},size:1},line);
+          if(!reason)return true;
+          reasons.push(obj.name+"："+reason);
+        }else reasons.push("物体已失效");
+        return false;
+      }
+      const target=combatants.find(c=>c.cid===t.cid);
+      if(!target || isDead(target)){
+        reasons.push((target?.name??t.cid)+"已失效");
+        return false;
+      }
+      const reason=actor && recheckAttack(job.attack.attack.range,actor,target,obstacles,pendingAttack.anchor,pendingAttack.footprint);
+      if(reason)reasons.push(target.name+"："+reason);
+      return !reason;
+    });
+    if(actor && (actor.hp<=0 || !canAct(actor).ok))reasons.push(actor.name+"无法行动");
+    if(actor)pushTurnLog("借机后复核 · "+(reasons.join("；")||"目标仍有效，继续原动作"),
+      reasons.length?"warn":"normal","interrupt",actor.cid);
+    if (!actor || actor.hp <= 0 || !canAct(actor).ok || (job.attack.targets.length && !targets.length)) {
+      if (actor) resolveAttackBody(job.attack,true);
+      else {
+        commitUndo();
+        setPendingAttack(null);
+        pushLog("借机后行动者已离场，原威能中止。", "warn");
+      }
+      return;
+    }
+    if (targets.length !== job.attack.targets.length) pushLog("借机后已排除失效目标，保留其余目标的原骰值。","warn");
+    const ids=targets.map(t=>t.cid);
+    const coverByTarget=coverForTargets(actor,job.attack.attack,ids,pendingAttack.anchor);
+    const flankByTarget=flankForTargets(actor,ids);
+    const concealByTarget=concealForTargets(ids);
+    const changed=combatants.filter(c=>job.basis.has(c.cid) && (c.cid===actor.cid||ids.includes(c.cid)) &&
+      job.basis.get(c.cid)!==attackBasis(c));
+    const changedSpace=ids.some(id=>coverByTarget?.[id]!==pendingAttack.coverByTarget?.[id] ||
+      flankByTarget?.[id]!==pendingAttack.flankByTarget?.[id] || concealByTarget?.[id]!==pendingAttack.concealByTarget?.[id]);
+    if(!job.attack.isEffect && (changed.length || changedSpace)){
+      const reason=changed.map(c=>c.name).join("、")+(changedSpace?" 掩护、夹击或隐蔽":"");
+      pushTurnLog("中断后计算依据变化："+reason+"。沿用原骰重新核对，不重复扣次。","warn","interrupt",actor.cid);
+      setPendingAttack({...pendingAttack,targetIds:ids,coverByTarget,flankByTarget,concealByTarget,
+        review:{...job.attack,targets},rangeText:"中断后复核 · 已宣告，沿用原骰 · "+pendingAttack.rangeText});
+      return;
+    }
+    resolveAttackBody({...job.attack, targets});
+
+  }, [pendingOA, pendingAttack, combatants, objects, obstacles, coverForTargets,flankForTargets,concealForTargets,resolveAttackBody, pushLog, pushTurnLog, commitUndo]);
+
+  const reviewed=useRef(new WeakSet<object>());
+  const declarations = useRef(new PowerDeclarations());
+  function recordManual(rows:ManualEntry[],picks:import("./battle/manualResponses").ResponsePick[]) {
+    if (!pendingAttack || !manual) return;
+    const {attackerId,attack}=pendingAttack;
+    const actor=combatants.find(c=>c.cid===attackerId);
+    if (!actor || rows.some(r=>!objects[r.cid] && !combatants.some(c=>c.cid===r.cid))) {
+      pushLog("参战者已变化，请重新选择目标。","warn");
+      setPendingAttack(null);
+      return;
+    }
+    const payment=declarations.current.declare(pendingAttack,attack,actor.powerUses);
+    if (payment.status==="duplicate") return;
+    if (payment.status==="exhausted") {
+      pushLog("威能次数已耗尽。","warn");
+      setPendingAttack(null);
+      return;
+    }
+    const title=tokenName(actor,combatants)+" · "+KIND_LABEL[attack.kind]+"【"+attack.name+"】";
+    beginUndo(round,attackerId,title);
+    const immediate=attack.kind==="immediate" || rows.some(r=>r.followup==="即时动作");
+    const opportunity=rows.some(r=>r.followup==="借机动作");
+    if((immediate || opportunity) && attackerId!==turnOrder[turnIndex]){
+      snapBefore(attackerId);
+      const budget={...actor.actionBudget??freshActionBudget()};
+      if(immediate)budget.immediate=false;
+      if(opportunity)budget.opportunity=false;
+      writeEconomy(attackerId,{actionBudget:budget});
+    }
+    for(const cid of new Set(picks.map(p=>p.cid))){
+      const responder=combatants.find(c=>c.cid===cid);
+      if(!responder)continue;
+      snapBefore(cid);
+      const budget={...responder.actionBudget??freshActionBudget()};
+      for(const p of picks.filter(x=>x.cid===cid)){
+        budget[p.slot]=false;
+        pushTurnLog(tokenName(responder,combatants)+" · "+(p.slot==="immediate"?"即时":"借机")+"【"+p.name+"】响应 "+title,"normal","action",cid,{power:p.name,targetIds:[attackerId]});
+      }
+      writeEconomy(cid,{actionBudget:budget});
+    }
+    if (payment.count!==undefined) {
+      snapBefore(attackerId);
+      const count=payment.count;
+      patchCombatant(attackerId,c=>({...c,powerUses:{...c.powerUses,[attack.key]:count}}));
+    }
+    let segment=0;
+    for (const row of rows) {
+      const origin=row.segment===undefined?title:title+" · 追加 "+(++segment)+"【"+(row.segment.trim()||attack.name)+"】";
+      const target=combatants.find(c=>c.cid===row.cid);
+      const object=objects[row.cid];
+      if (target) {
+        snapBefore(row.cid);
+        patchCombatant(row.cid,c=>manualResult(c,row,attackerId,turnOrder[turnIndex],origin));
+      } else if (object && Number(row.damage)>0) {
+        setObjects(prev=>{
+          const next={...prev}, hp=object.hp-Number(row.damage);
+          if(hp<=0) delete next[row.cid];
+          else next[row.cid]={...object,hp};
+          return next;
+        });
+      }
+      const name=target?tokenName(target,combatants):objectAsTarget(object).name;
+      pushTurnLog(title+(row.segment===undefined?"":" · 追加 "+segment)+" → "+name+" · "+describeManual(row),row.result==="仅效果"?"normal":row.result==="未命中"?"miss":row.result==="重击"?"crit":"hit",
+        "action",attackerId,{act:row.followup==="自由动作"?"free":row.followup==="即时动作"?"immediate":row.followup==="借机动作"?"none":attack.kind,power:row.segment?.trim()||attack.name,targetIds:[row.cid]});
+    }
+    commitUndo();
+    setPendingAttack(null);
+  }
+  /** 远程或区域威能先处理借机，再决定能否继续。 */
   const handleResolve = useCallback(
     (r: AttackResolution) => {
       if (!pendingAttack) return;
@@ -2723,35 +4453,121 @@ export default function App() {
         setPendingAttack(null);
         return;
       }
+      if(pendingAttack.review){
+        if(reviewed.current.has(pendingAttack))return;
+        reviewed.current.add(pendingAttack);
+        resolveAttackBody(r,attacker.hp<=0||!canAct(attacker).ok);
+        return;
+      }
+      const payment = declarations.current.declare(pendingAttack, r.attack, attacker.powerUses);
+      if (payment.status === "duplicate") return;
+      if (payment.status === "exhausted") {
+        pushLog("威能次数已耗尽，未宣告。","warn");
+        setPendingAttack(null);
+        return;
+      }
+      beginUndo(round, attacker.cid, `${attacker.name} 使用【${r.attack.name}】`);
+      const count = payment.count;
+      if (count !== undefined) {
+        snapBefore(attacker.cid);
+        patchCombatant(attacker.cid, c=>({...c,powerUses:{...c.powerUses,[r.attack.key]:count}}));
+        pushTurnLog(attacker.name+" 宣告【"+r.attack.name+"】，已用 "+count+"/"+payment.limit+" 次，中断不返还。","normal","action",attacker.cid);
+      }
       if (settings.auto.trigger.oppDetect) {
-        const oaPlan = detectPowerOA(attacker, r.attack, { combatants, cols: mapCols, rows: mapRows, obstacles });
+        const oaPlan = filterTriggersByEconomy(detectPowerOA(attacker, r.attack, { combatants, cols: mapCols, rows: mapRows, obstacles }), "opportunity");
         if (oaPlan.length > 0) {
-          oaDeferredRef.current = (results) => {
-            if (results && results.some((x) => x.applied)) applyOaTo(attacker, results);
-            resolveAttackBody(r);
-          };
+          const involved=new Set([attacker.cid,...r.targets.map(t=>t.cid)]);
+          const basis=new Map(combatants.filter(c=>involved.has(c.cid)).map(c=>[c.cid,attackBasis(c)]));
+          oaDeferredRef.current = () => { resumePower.current = { attack:r, actor:attacker.cid,basis }; };
           setPendingOA({ kind: "power", mover: attacker, provokers: oaPlan });
           return;
         }
       }
       resolveAttackBody(r);
     },
-    [pendingAttack, combatants, settings, mapCols, mapRows, obstacles, applyOaTo, resolveAttackBody],
+    [pendingAttack, combatants, settings, mapCols, mapRows, obstacles, applyOaTo, resolveAttackBody, filterTriggersByEconomy, pushLog, beginUndo, snapBefore, patchCombatant, round, pushTurnLog],
   );
 
   /** 批 2-3：借机结算条回调——应用（结算伤害 + 继续原动作）/ 跳过（DM 裁决，继续原动作）/ 取消（放弃原动作） */
+  const protectionLock=useRef<typeof pendingOA>(null);
+  function protectMover(choice:ProtectionChoice) {
+    if (!pendingOA || pendingOA.kind!=="power" || pendingOA.protectedOnce ||
+        !oaDeferredRef.current || protectionLock.current===pendingOA) return "本次中断已处理";
+    const result=planProtection({combatants,cols:mapCols,rows:mapRows,obstacles},
+      pendingOA.mover.cid,turnOrder[turnIndex],choice,settings.auto.turn.actionBudget);
+    if(typeof result==="string")return result;
+    protectionLock.current=pendingOA;
+    const {target,owner,power,payment,budget,from,to,reason}=result;
+    snapBefore(owner.cid);
+    snapBefore(target.cid);
+    if(budget)writeEconomy(owner.cid,{actionBudget:budget});
+    if(payment.count!==undefined)patchCombatant(owner.cid,c=>({...c,powerUses:{...c.powerUses,[power.key]:payment.count!}}));
+    setCombatantPos(target.cid,to,target.size);
+    pushTurnLog(owner.name+" 使用【"+power.name+"】保护 "+target.name+
+      "，瞬移至 ("+(to.x+1)+","+(to.y+1)+")。DM 裁决："+reason,
+      "normal","interrupt",owner.cid,{targetIds:[target.cid],power:power.name});
+    const enter=applyEnterSideEffects(target,from,to,{...target,pos:to});
+    if(enter.notices.length)enqueueNotices(enter.notices);
+    setPendingOA({...pendingOA,protecting:true,protectedOnce:true});
+  }
+
+  useEffect(()=>{
+    if(!pendingOA?.protecting || notices.length || !pendingAttack || !oaDeferredRef.current)return;
+    const actor=combatants.find(c=>c.cid===pendingOA.mover.cid);
+    const eligible=actor && actor.hp>0 && canAct(actor).ok ?
+      detectPowerOA(actor,pendingAttack.attack,{combatants,cols:mapCols,rows:mapRows,obstacles}) : [];
+    const retained=pendingOA.provokers.filter(p=>eligible.some(e=>e.enemyCid===p.enemyCid && e.power.key===p.power.key));
+    pushTurnLog("保护后复核：原借机 "+pendingOA.provokers.length+" 项，仍有效 "+retained.length+" 项。",
+      "normal","interrupt",pendingOA.mover.cid);
+    if(actor && retained.length){
+      setPendingOA({...pendingOA,protecting:false,mover:actor,provokers:retained});
+    }else{
+      const resume=oaDeferredRef.current;
+      oaDeferredRef.current=null;
+      setPendingOA(null);
+      resume(null);
+    }
+  },[pendingOA,notices.length,pendingAttack,combatants,mapCols,mapRows,obstacles,pushTurnLog]);
+
   const onOaApply = useCallback((results: OAResult[]) => {
     const d = oaDeferredRef.current;
+    if (!pendingOA || !d) return;
     oaDeferredRef.current = null;
+    const attempted = new Set(results.map(r=>r.provoker));
+    const payment=planTriggeredUses(results,combatants.filter(c=>!isDead(c)),settings.auto.turn.actionBudget,
+      pendingOA.kind==="reaction" ? "immediate" : "opportunity");
+    results=payment.accepted;
+    for(const {result,reason} of payment.rejected)
+      pushTurnLog(result.enemyName+"【"+result.provoker.power.name+"】未发动："+reason,"warn","interrupt",pendingOA.mover.cid);
+    for(const {cid,key,count,limit} of payment.charges){
+      snapBefore(cid);
+      patchCombatant(cid,c=>({...c,powerUses:{...c.powerUses,[key]:count}}));
+      const actor=combatants.find(c=>c.cid===cid);
+      pushTurnLog((actor?.name??cid)+" 宣告【"+(actor?.attacks.find(a=>a.key===key)?.name??key)+"】，已用 "+count+"/"+limit+" 次。","normal","interrupt",cid);
+    }
+    if (pendingOA) {
+      const names = (id:string) => combatants.find(c=>c.cid===id)?.name ?? id;
+      const order = results.map(r=>names(r.provoker.enemyCid)+"【"+r.provoker.power.name+"】");
+      const skipped = pendingOA.provokers.filter(p=>!attempted.has(p));
+      pushTurnLog((pendingOA.kind==="reaction"?"反应":"借机")+"顺序："+(order.join(" → ") || "无可结算动作")+
+        (skipped.length ? "；放弃："+skipped.map(p=>names(p.enemyCid)+"【"+p.power.name+"】").join("、") : ""),
+        "normal","interrupt",pendingOA.mover.cid);
+    }
     setPendingOA(null);
-    d?.(results);
-  }, []);
+    if (pendingOA.kind !== "move") {
+      const live = combatants.find(c => c.cid === pendingOA.mover.cid);
+      if (live && !isDead(live)) applyOaTo(live,results,pendingOA.kind === "reaction" ? "reaction" : "oa");
+      else pushLog("中断目标已失效，跳过伤害。","warn");
+    }
+    d(results);
+  }, [pendingOA, combatants, pushTurnLog, applyOaTo, pushLog, settings.auto.turn.actionBudget, snapBefore, patchCombatant]);
   const onOaSkip = useCallback(() => {
+    if (pendingOA) pushTurnLog("全部放弃："+pendingOA.provokers.map(p=>p.power.name).join("、"),"normal","interrupt",pendingOA.mover.cid);
     const d = oaDeferredRef.current;
     oaDeferredRef.current = null;
     setPendingOA(null);
     d?.(null);
-  }, []);
+  }, [pendingOA,pushTurnLog]);
   const onOaCancel = useCallback(() => {
     const d = oaDeferredRef.current;
     const kind = pendingOA?.kind;
@@ -2761,11 +4577,15 @@ export default function App() {
     if (kind === "reaction") {
       // 被命中反应：原攻击伤害已结算提交，取消=跳过反应并继续原攻击尾部（commitUndo / 效果挂载）
       d?.(null);
+    } else if (kind === "move" && moveSessionRef.current) {
+      // 逐格移动中取消 = 放弃剩余路径，已走过的部分保留
+      finalizeMoveSession(false, true);
+      setPendingAttack(null);
     } else {
-      // 移动/威能借机：放弃原动作
+      if (kind === "power") commitUndo();
       setPendingAttack(null);
     }
-  }, [pendingOA]);
+  }, [pendingOA, finalizeMoveSession, commitUndo]);
 
   // ---------- 棋子栏回调 ----------
   const onPatch = useCallback(
@@ -2784,6 +4604,7 @@ export default function App() {
     (cid: string, patch: Partial<Combatant>) => {
       patchCombatant(cid, (c) => {
         const next = { ...c, ...patch };
+        if ("rosterHidden" in patch && Object.keys(patch).length === 1) return next;
         syncBloodied(next);
         return next;
       });
@@ -2867,12 +4688,13 @@ export default function App() {
       beginUndo(round, actCid, c.name + " 切换状态");
       snapBefore(cid);
       patchCombatant(cid, (c0) => {
-        const next = { ...c0 };
+        const next = { ...c0, conditions:[...c0.conditions], condUntil:{...c0.condUntil} };
         toggleCondition(next, k);
+        if (!next.conditions.includes(k)) delete next.condUntil[k];
         return next;
       });
       const active = !(c.conditions ?? []).includes(k);
-      pushTurnLog(`${c.name} ${active ? "获得" : "移除"}状态「${k}」。`, "normal", "action", actCid);
+      pushTurnLog(`${c.name} ${active ? "获得" : "移除"}状态「${CONDITION_LABEL[k]}」。`, "normal", "action", actCid);
       commitUndo();
     },
     [combatants, patchCombatant, round, beginUndo, snapBefore, commitUndo, pushTurnLog, turnIndex, turnOrder],
@@ -2884,13 +4706,15 @@ export default function App() {
       const c = combatants.find((x) => x.cid === cid);
       if (c) pushLog(`${c.name} 被移出遭遇`, "warn");
       setCombatants((prev) => prev.filter((x) => x.cid !== cid));
+      removeCombatantPos(cid);
+      updateWorld((w) => setEconomy(w, cid, null));
       if (cid === selectedId) {
         setSelectedId(null);
         setMovePreview(null);
       }
       setTurnOrder((prev) => prev.filter((x) => x !== cid));
     },
-    [combatants, pushLog, selectedId],
+    [combatants, pushLog, selectedId, removeCombatantPos, updateWorld],
   );
   const onSetAttacks = useCallback(
     (attacks: AttackOption[]) => {
@@ -2981,11 +4805,16 @@ export default function App() {
       free.sort((a, b) => gridDistance(guard.pos!, a) - gridDistance(guard.pos!, b));
       const dest = free[0];
       const from = guard.pos;
+      const usage=powerPayment(attack,guard.powerUses);
+      if(usage.status==="exhausted")return false;
+      const powerUses=usage.count===undefined?guard.powerUses:{...guard.powerUses,[attack.key]:usage.count};
       beginUndo(round, guard.cid, `${guard.name} 使用【${attack.name}】`);
       snapBefore(guard.cid);
       const pay = paySlot(guard, "move");
-      patchCombatant(guard.cid, (x) => ({ ...x, pos: dest, ...(pay ? { actionBudget: pay } : {}) }));
-      applyEnterSideEffects(guard, from, dest, { ...guard, pos: dest });
+      setCombatantPos(guard.cid, dest, guard.size);
+      if (pay) writeEconomy(guard.cid, { actionBudget: pay });
+      if(usage.count!==undefined)patchCombatant(guard.cid,c=>({...c,powerUses}));
+      applyEnterSideEffects(guard, from, dest, { ...guard, powerUses, pos: dest, actionBudget:pay??guard.actionBudget });
       pushTurnLog(
         `${guard.name} 使用【${attack.name}】，瞬移至主人 ${master.name} 的邻接格 (${dest.x + 1},${dest.y + 1})。`,
         "normal",
@@ -2996,7 +4825,7 @@ export default function App() {
       commitUndo();
       return true;
     },
-    [combatants, occupantAt, obstacles, mapCols, mapRows, round, paySlot, beginUndo, snapBefore, patchCombatant, applyEnterSideEffects, pushTurnLog, commitUndo],
+    [combatants, occupantAt, obstacles, mapCols, mapRows, round, paySlot, beginUndo, snapBefore, patchCombatant, applyEnterSideEffects, pushTurnLog, commitUndo, setCombatantPos, writeEconomy],
   );
 
   // ---------- 攻击瞄准 ----------
@@ -3009,6 +4838,18 @@ export default function App() {
         return;
       }
       const isEffectLike = attack.attack === null && !attack.attackVar;
+      const slot = actionSlotOf(attack.kind);
+      // P0-6：状态约束动作入口（震慑/无助/失去意识/石化/支配不能行动）
+      if (slot) {
+        const gate = canAct(attacker);
+        if (!gate.ok) {
+          pushLog(`${attacker.name} ${gate.reason}，无法使用【${attack.name}】。`, "warn");
+          return;
+        }
+        if (maxActionsPerTurn(attacker) <= 1 && !settings.auto.turn.actionBudget) {
+          pushLog(`${attacker.name} 处于晕眩：本回合只能做一个动作（动作预算已关闭，请 DM 手动限制）。`, "warn");
+        }
+      }
       // 批 3-3c：威能频率计数——遭遇/每日/充能威能已用尽则禁止再次使用（随意/灵气不限）
       const fk = freqKindOf(attack.freq);
       const usedN = attacker.powerUses?.[attack.key] ?? 0;
@@ -3018,7 +4859,6 @@ export default function App() {
         return;
       }
       // 批 3-3a：动作预算预检——动作型威能（标准/移动/次要）在当前行动者且开关开启时校验；灵气高亮是查看不消耗
-      const slot = actionSlotOf(attack.kind);
       if (
         slot &&
         !(isEffectLike && auraRadius(attack.range) !== null) &&
@@ -3076,6 +4916,13 @@ export default function App() {
               pushLog(`【${attack.name}】主人周围暂无空邻接格，请手动裁决。`, "warn");
             }
           }
+          // P1-4：通用传送落点模式（范围内空格、不引发借机、不走路径）
+          const tpSpec = (attack.effectSpecs ?? []).find((s) => s.kind === "teleport");
+          if (tpSpec) {
+            startTeleport(attacker, tpSpec.value && tpSpec.value > 0 ? tpSpec.value : 5);
+            setPendingEffect(null);
+            return;
+          }
           // 普通效果型威能（无灵气半径）→ 进入地图「强制移动模式」，移动结束后再结算效果
           setEffectMove({ attackerId, attack, moved: [], mover: null, origPts: {} });
           setPendingEffect(null);
@@ -3095,7 +4942,7 @@ export default function App() {
       setSceneToolState(null);
       pushLog(`选中威能【${attack.name}】：在地图上点击目标（点击攻击者自身可取消瞄准）。`, "normal");
     },
-    [combatants, pushLog, turnOrder, turnIndex, settings, autoMasterTeleport],
+    [combatants, pushLog, turnOrder, turnIndex, settings, autoMasterTeleport, startTeleport],
   );
 
   // ---------- 批 3-3b：基础动作（移动动作/标准动作快捷入口，顶栏动作槽旁按钮组触发） ----------
@@ -3104,6 +4951,8 @@ export default function App() {
   const onActionStand = useCallback(() => {
     const cur = combatants.find((c) => c.cid === turnOrder[turnIndex]);
     if (!cur) return;
+    const gate = canAct(cur);
+    if (!gate.ok) { pushLog(`${cur.name} ${gate.reason}，无法起身。`, "warn"); return; }
     if (!cur.conditions.includes("prone")) { pushLog(`${cur.name} 并未倒地，无需起身。`, "warn"); return; }
     if (settings.auto.turn.actionBudget && !canSpendAction(cur.actionBudget ?? freshActionBudget(), "move")) {
       pushLog(`${cur.name} 已无可用移动动作（起身）。`, "warn"); return;
@@ -3111,19 +4960,21 @@ export default function App() {
     beginUndo(round, cur.cid, `${cur.name} 起身`);
     snapBefore(cur.cid);
     const pay = paySlot(cur, "move");
+    if (pay) writeEconomy(cur.cid, { actionBudget: pay });
     patchCombatant(cur.cid, (x) => ({
       ...x,
-      ...(pay ? { actionBudget: pay } : {}),
       conditions: x.conditions.filter((k) => k !== "prone"),
     }));
     pushTurnLog(`${cur.name} 起身站立。`, "normal", "action", cur.cid, { act: "move" });
     commitUndo();
-  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo]);
+  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo, writeEconomy]);
 
   /** 卧倒（次要动作）：主动倒地 */
   const onActionProne = useCallback(() => {
     const cur = combatants.find((c) => c.cid === turnOrder[turnIndex]);
     if (!cur) return;
+    const gate = canAct(cur);
+    if (!gate.ok) { pushLog(`${cur.name} ${gate.reason}，无法卧倒。`, "warn"); return; }
     if (cur.conditions.includes("prone")) { pushLog(`${cur.name} 已倒地。`, "warn"); return; }
     if (settings.auto.turn.actionBudget && !canSpendAction(cur.actionBudget ?? freshActionBudget(), "minor")) {
       pushLog(`${cur.name} 已无可用次要动作（卧倒）。`, "warn"); return;
@@ -3131,26 +4982,29 @@ export default function App() {
     beginUndo(round, cur.cid, `${cur.name} 卧倒`);
     snapBefore(cur.cid);
     const pay = paySlot(cur, "minor");
+    if (pay) writeEconomy(cur.cid, { actionBudget: pay });
     patchCombatant(cur.cid, (x) => ({
       ...x,
-      ...(pay ? { actionBudget: pay } : {}),
       conditions: [...x.conditions, "prone"],
     }));
     pushTurnLog(`${cur.name} 卧倒。`, "normal", "action", cur.cid, { act: "minor" });
     commitUndo();
-  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo]);
+  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo, writeEconomy]);
 
   /** 全防御（标准动作）：所有防御 +2 直到下回合开始 */
   const onActionDefend = useCallback(() => {
     const cur = combatants.find((c) => c.cid === turnOrder[turnIndex]);
     if (!cur) return;
+    const gate = canAct(cur);
+    if (!gate.ok) { pushLog(`${cur.name} ${gate.reason}，无法全防御。`, "warn"); return; }
     if (settings.auto.turn.actionBudget && !canSpendAction(cur.actionBudget ?? freshActionBudget(), "standard")) {
       pushLog(`${cur.name} 已无可用标准动作（全防御）。`, "warn"); return;
     }
     beginUndo(round, cur.cid, `${cur.name} 全防御`);
     snapBefore(cur.cid);
     const pay = paySlot(cur, "standard");
-    patchCombatant(cur.cid, (x) => addEffect({ ...x, ...(pay ? { actionBudget: pay } : {}) }, {
+    if (pay) writeEconomy(cur.cid, { actionBudget: pay });
+    patchCombatant(cur.cid, (x) => addEffect(x, {
       kind: "buff",
       label: "全防御",
       source: "全防御",
@@ -3160,12 +5014,14 @@ export default function App() {
     }));
     pushTurnLog(`${cur.name} 全防御：AC/强韧/反射/意志 +2 直到下回合开始。`, "normal", "action", cur.cid, { act: "standard" });
     commitUndo();
-  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo]);
+  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo, writeEconomy]);
 
   /** 回气（标准动作，每遭遇一次）：花费 1 回复力回血 + 所有防御 +2 直到下回合开始 */
   const onActionWind = useCallback(() => {
     const cur = combatants.find((c) => c.cid === turnOrder[turnIndex]);
     if (!cur) return;
+    const gate = canAct(cur);
+    if (!gate.ok) { pushLog(`${cur.name} ${gate.reason}，无法回气。`, "warn"); return; }
     if (cur.secondWindUsed) { pushLog(`${cur.name} 本遭遇已用过回气（短休息或长休息后恢复）。`, "warn"); return; }
     if ((cur.surgesLeft ?? 0) <= 0) { pushLog(`${cur.name} 没有可用的回复力。`, "warn"); return; }
     if (settings.auto.turn.actionBudget && !canSpendAction(cur.actionBudget ?? freshActionBudget(), "standard")) {
@@ -3174,8 +5030,9 @@ export default function App() {
     beginUndo(round, cur.cid, `${cur.name} 回气`);
     snapBefore(cur.cid);
     const pay = paySlot(cur, "standard");
+    if (pay) writeEconomy(cur.cid, { actionBudget: pay });
     patchCombatant(cur.cid, (x) => {
-      const base = { ...x, ...(pay ? { actionBudget: pay } : {}), secondWindUsed: true };
+      const base = { ...x, secondWindUsed: true };
       useSurge(base);
       return addEffect(base, {
         kind: "buff",
@@ -3188,12 +5045,14 @@ export default function App() {
     });
     pushTurnLog(`${cur.name} 回气：花费 1 次回复力，回复 ${cur.surgeValue} 点生命；AC/强韧/反射/意志 +2 直到下回合开始。`, "normal", "action", cur.cid, { act: "standard" });
     commitUndo();
-  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo]);
+  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo, writeEconomy]);
 
   /** 奔跑（移动动作）：挂「奔跑」效果（速度 +2、攻击骰 -5、提供战斗优势，直到下回合开始），随后拖拽移动落子时扣移动动作 */
   const onActionRun = useCallback(() => {
     const cur = combatants.find((c) => c.cid === turnOrder[turnIndex]);
     if (!cur) return;
+    const gate = canMove(cur);
+    if (!gate.ok) { pushLog(`${cur.name} ${gate.reason}，无法奔跑。`, "warn"); return; }
     if (settings.auto.turn.actionBudget && !canSpendAction(cur.actionBudget ?? freshActionBudget(), "move")) {
       pushLog(`${cur.name} 已无可用移动动作（奔跑）。`, "warn"); return;
     }
@@ -3231,6 +5090,8 @@ export default function App() {
   const onActionCharge = useCallback(() => {
     const cur = combatants.find((c) => c.cid === turnOrder[turnIndex]);
     if (!cur || !cur.pos) { pushLog("当前行动者未放置。", "warn"); return; }
+    const gate = canMove(cur);
+    if (!gate.ok) { pushLog(`${cur.name} ${gate.reason}，无法冲锋。`, "warn"); return; }
     if (settings.auto.turn.actionBudget && !canSpendAction(cur.actionBudget ?? freshActionBudget(), "standard")) {
       pushLog(`${cur.name} 已无可用标准动作（冲锋）。`, "warn"); return;
     }
@@ -3249,19 +5110,27 @@ export default function App() {
   const onSpendActionPoint = useCallback(() => {
     const cur = combatants.find((c) => c.cid === turnOrder[turnIndex]);
     if (!cur) return;
+    // P1-3：行动点自动管理开关（关闭时由 DM 手动调整动作预算）
+    if (!settings.auto.resource.actionPoint) {
+      pushLog("行动点自动管理已关闭：请在棋子栏手动调整动作预算。", "warn");
+      return;
+    }
+    const gate = canAct(cur);
+    if (!gate.ok) { pushLog(`${cur.name} ${gate.reason}，无法使用行动点。`, "warn"); return; }
     if (cur.apUsedThisRound) { pushLog(`${cur.name} 本回合已使用过行动点（每回合最多一次）。`, "warn"); return; }
     if ((cur.actionPoints ?? 0) <= 0) { pushLog(`${cur.name} 没有可用的行动点。`, "warn"); return; }
     beginUndo(round, cur.cid, `${cur.name} 花费行动点`);
     snapBefore(cur.cid);
-    patchCombatant(cur.cid, (x) => ({
-      ...x,
-      actionPoints: (x.actionPoints ?? 0) - 1,
+    writeEconomy(cur.cid, {
+      actionPoints: (cur.actionPoints ?? 0) - 1,
       apUsedThisRound: true,
-      ...(settings.auto.turn.actionBudget ? { actionBudget: { standard: true, move: x.actionBudget?.move ?? true, minor: x.actionBudget?.minor ?? true } } : {}),
-    }));
+      ...(settings.auto.turn.actionBudget
+        ? { actionBudget: { ...(cur.actionBudget ?? freshActionBudget()), standard: true } }
+        : {}),
+    });
     pushTurnLog(`${cur.name} 花费 1 点行动点，获得一个额外标准动作。`, "normal", "action", cur.cid);
     commitUndo();
-  }, [combatants, turnOrder, turnIndex, round, beginUndo, snapBefore, patchCombatant, commitUndo, pushTurnLog, settings.auto.turn.actionBudget, pushLog]);
+  }, [combatants, turnOrder, turnIndex, round, beginUndo, snapBefore, commitUndo, pushTurnLog, settings.auto.turn.actionBudget, settings.auto.resource.actionPoint, pushLog, writeEconomy]);
 
   /** 基础动作按钮组调度器（右键菜单/顶栏用，批 3-3b）：按动作类型分派到具体处理器 */
   const onAction = useCallback(
@@ -3333,10 +5202,28 @@ export default function App() {
       snapBefore(cid);
       const eff = c.effects[index];
       patchCombatant(cid, (x) => ({ ...x, effects: (x.effects ?? []).filter((_, i) => i !== index) }));
-      pushTurnLog(`${c.name} 移除了效果：${eff.label}${eff.source ? `（${eff.source}）` : ""}。`, "normal", "action", cid);
+      pushTurnLog(`${c.name} 移除了${eff.kind === "note" ? "备注" : "效果"}：${eff.label}${eff.source ? `（${eff.source}）` : ""}。`, "normal", "action", cid);
       commitUndo();
     },
     [combatants, round, turnOrder, turnIndex, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo],
+  );
+
+  /** 右键菜单「插入备注」：备注作为一条 kind=other 的效果挂到棋子，展示位置与普通效果一致。 */
+  const onAddNote = useCallback(
+    (cid: string, text: string) => {
+      const content = text.replace(/\s+/g, " ").trim();
+      if (!content) return;
+      const c = combatants.find((x) => x.cid === cid);
+      if (!c) return;
+      beginUndo(round, turnOrder[turnIndex], `${c.name} 插入备注`);
+      snapBefore(cid);
+      patchCombatant(cid, (x) => ({
+        ...x,
+        effects: [...(x.effects ?? []), { kind: "note", label: content, source: "备注", raw: content }],
+      }));
+      commitUndo();
+    },
+    [combatants, round, turnOrder, turnIndex, beginUndo, snapBefore, patchCombatant, commitUndo],
   );
 
   const cancelAim = useCallback(() => {
@@ -3346,10 +5233,13 @@ export default function App() {
     setAimArea(null);
     setMovePreview(null);
     setAuraView(null);
+    setTeleportMode(null);
   }, []);
 
   const clearEncounter = useCallback(() => {
     setCombatants([]);
+    // 世界账本一并清空：角色位置、行动经济、回合指针
+    updateWorld((w) => setTurn(clearEconomy(clearCharacterPositions(w)), { order: [], index: 0, round: 1 }));
     setSelectedId(null);
     setMovePreview(null);
     setPendingPlace(null);
@@ -3359,11 +5249,9 @@ export default function App() {
     setAimSel([]);
     setAimArea(null);
     setAuraView(null);
+    setTeleportMode(null);
     setPendingEffect(null);
     setEffectMove(null);
-    setTurnOrder([]);
-    setTurnIndex(0);
-    setRound(1);
     setObstacles(new Set());
     setDifficult(new Set());
     setFog({});
@@ -3383,9 +5271,18 @@ export default function App() {
     setMapBgAlign({ offsetX: 0, offsetY: 0, scale: 1, baseW: 20 * CELL });
     setMapBgDlg(false);
     setLog([]);
+    // 新地图在确定先攻前不记录任何信息：关闭记录并清空上一场的诊断日志
+    battleRecordEnabledRef.current = false;
+    resetDiagLog();
+    // 遭遇流节点与撤回栈随遭遇一起清空，避免旧时间线/旧快照残留
+    setBranches([]);
+    setFlowNodes([]);
+    flowNodeSeqRef.current = 0;
+    setUndoStack([]);
+    undoSeqRef.current = 0;
+    undoRef.current = null;
     setCurrentEnc(null);
-    pushLog("遭遇已清空。", "warn");
-  }, [pushLog]);
+  }, [updateWorld]);
 
   // ---------- 场景画笔切换 ----------
   const setSceneTool = useCallback(
@@ -3408,17 +5305,33 @@ export default function App() {
   const createMap = useCallback(() => {
     clearEncounter();
     setStage("run");
-    pushLog("已创建新地图，进入进行阶段。", "normal");
-  }, [clearEncounter, pushLog]);
+  }, [clearEncounter]);
 
   // ---------- 地图背景图导入（导入地图） ----------
-  /** 从 IndexedDB 恢复背景图（按缓存键），带竞态守卫：导入/加载/清空都会自增 bgSeq，旧请求结果丢弃 */
-  const loadMapBg = useCallback((key: string) => {
-    const seq = ++bgSeq.current;
-    cacheGetImage(key).then((d) => {
-      if (seq === bgSeq.current) setMapBg(d ?? null);
-    });
+  /** 图片真正读出来以后补正自然宽高比：老存档缺 aspect、或旋转时图片还没加载完，
+      旋转后的背景图会按正方形估算而错位，这里用真实尺寸补上（已有正确值则不动） */
+  const backfillBgAspect = useCallback((dataUrl: string) => {
+    void imageSizeOf(dataUrl)
+      .then(({ naturalWidth, naturalHeight }) => {
+        if (!(naturalWidth > 0) || !(naturalHeight > 0)) return;
+        const aspect = naturalHeight / naturalWidth;
+        setMapBgAlign((prev) => (prev.aspect && prev.aspect > 0 ? prev : { ...prev, aspect }));
+      })
+      .catch(() => {});
   }, []);
+
+  /** 从 IndexedDB 恢复背景图（按缓存键），带竞态守卫：导入/加载/清空都会自增 bgSeq，旧请求结果丢弃 */
+  const loadMapBg = useCallback(
+    (key: string) => {
+      const seq = ++bgSeq.current;
+      cacheGetImage(key).then((d) => {
+        if (seq !== bgSeq.current) return;
+        setMapBg(d ?? null);
+        if (d) backfillBgAspect(d);
+      });
+    },
+    [backfillBgAspect],
+  );
 
   /** 读取图片文件并导入为地图背景：压缩 → 缓存 IndexedDB → 清空遭遇 → 进入进行阶段并打开对齐面板 */
   const importMapBg = useCallback(
@@ -3440,11 +5353,13 @@ export default function App() {
       } catch {
         /* 压缩失败：尝试用原图 */
       }
-      // 自适应初始缩放：图片宽度对齐当前网格宽度
+      // 自适应初始缩放：图片宽度对齐当前网格宽度；同时记录自然宽高比（旋转地图时按可视外框换算）
       let scale = 1;
+      let aspect = 1;
       try {
-        const { naturalWidth } = await imageSizeOf(dataUrl);
+        const { naturalWidth, naturalHeight } = await imageSizeOf(dataUrl);
         scale = naturalWidth > 0 ? naturalWidth / (mapCols * CELL) : 1;
+        aspect = naturalWidth > 0 ? naturalHeight / naturalWidth : 1;
       } catch {
         /* 读不到尺寸则保持 1 */
       }
@@ -3455,16 +5370,17 @@ export default function App() {
         pushLog("图片缓存失败：背景仅在本次会话有效。", "warn");
       }
       bgSeq.current++;
-      clearEncounter();
+      // 管理页导入会创建新遭遇。进行中的遭遇只添加背景，保留棋子、场景和撤回栈。
+      if (stage === "manage") clearEncounter();
       setMapBg(dataUrl);
       setMapBgKey(key);
-      setMapBgAlign({ offsetX: 0, offsetY: 0, scale, baseW: mapCols * CELL }); // baseW = 当前网格宽度：正常导入下 渲染宽度=网格宽
+      setMapBgAlign({ offsetX: 0, offsetY: 0, scale, baseW: mapCols * CELL, aspect, rotation: 0 }); // baseW = 当前网格宽度：正常导入下 渲染宽度=网格宽
       setStage("run");
       setMapBgDlg(true);
       setMapBgCalib(true); // 导入后直接进入框选校准：框选印刷网格的一个方格即自动贴合
       pushLog("已导入地图背景图：请框选印刷网格的一个方格校准，再用滑块微调。", "normal");
     },
-    [clearEncounter, mapCols, pushLog],
+    [stage, clearEncounter, mapCols, pushLog],
   );
 
   /** 移除地图背景图（删除 IndexedDB 缓存并清空状态） */
@@ -3507,10 +5423,18 @@ export default function App() {
     turnOrder,
     turnIndex,
     round,
-  }), [combatants, mapCols, mapRows, obstacles, difficult, fog, water, chasm, traps, cellColors, objects, parties, turnIndex, turnOrder, round, mapBgKey, mapBgAlign]);
+    phase,
+    branches,
+    nodes: flowNodes,
+    // 区域/墙效果是战斗状态的一部分（进入触发、持续到回合结束），必须随遭遇保存
+    zones: zones.map((z) => ({ ...z, cells: [...z.cells] })),
+  }), [combatants, mapCols, mapRows, obstacles, difficult, fog, water, chasm, traps, cellColors, objects, parties, turnIndex, turnOrder, round, phase, mapBgKey, mapBgAlign, branches, flowNodes, zones]);
 
-  const saveEncounter = useCallback(() => {
-    const data = buildSnapshot();
+  const saveEncounter = useCallback(async () => {
+    // 立绘字节在 IndexedDB：导出前回填，保证 .enc.json 在别的设备上仍带立绘
+    const data = await hydrateSnapshotPortraits(buildSnapshot());
+    // 地图背景图字节同样内嵌导出：否则换设备读档会只剩图层与对齐参数，图片丢失
+    if (mapBg) data.map = { ...data.map, bgData: mapBg };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -3519,17 +5443,18 @@ export default function App() {
     a.click();
     URL.revokeObjectURL(url);
     pushLog(`遭遇已保存（${combatants.length} 名参战者）。`, "normal");
-  }, [buildSnapshot, combatants.length, pushLog]);
+  }, [buildSnapshot, combatants.length, pushLog, mapBg]);
 
   /** 遭遇数据（.enc.json / 存档库快照）的结构 */
   interface ParsedEncounter {
     version?: number;
-    map?: { cols?: number; rows?: number; bgKey?: string; bgAlign?: { offsetX?: number; offsetY?: number; scale?: number; baseW?: number; gridOpacity?: number } };
+    map?: { cols?: number; rows?: number; bgKey?: string; bgAlign?: { offsetX?: number; offsetY?: number; scale?: number; baseW?: number; gridOpacity?: number; bgOpacity?: number; rotation?: number; aspect?: number }; bgData?: string };
     obstacles?: unknown;
     combatants?: unknown;
     turnOrder?: unknown;
     turnIndex?: number;
     round?: number;
+    phase?: unknown;
     difficult?: unknown;
     fog?: unknown;
     water?: unknown;
@@ -3538,11 +5463,20 @@ export default function App() {
     cellColors?: unknown;
     objects?: unknown;
     parties?: unknown;
+    /** 遭遇流节点（Stage 1 起保存）；旧档缺失 → 空流程 */
+    branches?: unknown;
+    nodes?: unknown;
+    /** 区域/墙效果；旧档缺失 → 读档时清空 */
+    zones?: unknown;
   }
 
   /** 校验并应用遭遇数据到当前状态；成功返回 true */
   const applyEncounterData = useCallback(
     (data: ParsedEncounter): boolean => {
+      if (oaDeferredRef.current || resumePower.current || moveSessionRef.current) {
+        pushLog("当前动作尚未完成，请先结束裁决再切换遭遇。","warn");
+        return false;
+      }
       if (data.version !== 1 || !Array.isArray(data.combatants)) {
         pushLog("文件格式无效：缺少 version / combatants 字段。", "warn");
         return false;
@@ -3550,7 +5484,7 @@ export default function App() {
       const obs = new Set<string>();
       if (Array.isArray(data.obstacles)) {
         for (const k of data.obstacles) {
-          if (typeof k === "string" && /^\d+,\d+$/.test(k)) obs.add(k);
+          if (typeof k === "string" && (/^\d+,\d+$/.test(k)||validEdge(k,10000,10000))) obs.add(k);
         }
       }
       const diff = new Set<string>();
@@ -3575,6 +5509,36 @@ export default function App() {
       const waterNext = parseCells(data.water);
       const chasmNext = parseCells(data.chasm);
       const trapNext = parseCells(data.trap);
+      // 区域/墙效果：旧档没有 zones → 清空（读档不能残留上一场区域）；有则逐条校验，坏条目丢弃
+      const zoneNext: Zone[] = [];
+      if (Array.isArray(data.zones)) {
+        for (const raw of data.zones) {
+          if (!raw || typeof raw !== "object") continue;
+          const z = raw as Partial<Zone>;
+          if (typeof z.id !== "string" || (z.kind !== "zone" && z.kind !== "wall")) continue;
+          if (!Array.isArray(z.cells) || !z.cells.every((k) => typeof k === "string" && /^\d+,\d+$/.test(k))) continue;
+          if (!z.source || typeof z.source.name !== "string") continue;
+          const eff = z.effect;
+          if (!eff || (eff.kind !== "auto" && eff.kind !== "manual")) continue;
+          if (eff.kind === "auto" && (!eff.target || !Array.isArray(eff.target.conditions))) continue;
+          if (eff.kind === "manual" && typeof eff.raw !== "string") continue;
+          if (z.trigger !== "enter" && z.trigger !== "start" && z.trigger !== "end" && z.trigger !== "none") continue;
+          if (typeof z.ownerCid !== "string") continue;
+          if (
+            z.duration !== "untilOwnerTurnEnd" &&
+            z.duration !== "untilOwnerTurnStart" &&
+            z.duration !== "encounter" &&
+            z.duration !== "manual"
+          ) continue;
+          zoneNext.push({
+            ...(z as Zone),
+            source: { name: z.source.name, powerKey: typeof z.source.powerKey === "string" ? z.source.powerKey : "" },
+            createdRound: typeof z.createdRound === "number" ? z.createdRound : 1,
+            createdTurnIndex: typeof z.createdTurnIndex === "number" ? z.createdTurnIndex : 0,
+          });
+        }
+      }
+      setZones(zoneNext);
       const colorNext: Record<string, string> = {};
       if (data.cellColors && typeof data.cellColors === "object") {
         for (const [k, v] of Object.entries(data.cellColors as Record<string, unknown>)) {
@@ -3586,16 +5550,62 @@ export default function App() {
         if (!c || typeof c.cid !== "string" || typeof c.name !== "string") continue;
         restored.push({
           ...c,
+          size:gridSize(c),
           pos: c.pos && typeof c.pos.x === "number" ? { x: c.pos.x, y: c.pos.y } : null,
           conditions: Array.isArray(c.conditions) ? (c.conditions.filter((k) => typeof k === "string") as Combatant["conditions"]) : [],
           initResult: typeof c.initResult === "number" ? c.initResult : null,
+          ...(c.kind === "pc" ? { surgesLeft: remainingSurgesForStats(c, c) ?? 0 } : {}),
         });
       }
       if (restored.length === 0 && data.combatants.length > 0) {
         pushLog("文件中的参战者数据无效。", "warn");
         return false;
       }
+      // 遭遇流节点：历史保留；快照撤回单元不随存档保存，所以读档后的节点一律不可回退。
+      const restoredNodes: FlowNode[] = Array.isArray(data.nodes)
+        ? (data.nodes as FlowNode[])
+            .filter(
+              (n) =>
+                !!n &&
+                typeof n.id === "string" &&
+                typeof n.label === "string" &&
+                typeof n.round === "number" &&
+                Array.isArray(n.steps),
+            )
+            .map((n) => ({
+              ...n,
+              targetIds: Array.isArray(n.targetIds) ? n.targetIds.filter((x) => typeof x === "string") : undefined,
+              steps: n.steps.filter((s) => !!s && typeof s.label === "string"),
+              undoUnitId: undefined,
+            }))
+        : [];
+      setBranches(readBranches(data.branches));
+      setFlowNodes(restoredNodes);
+      setLog([]);
+      flowNodeSeqRef.current = restoredNodes.reduce((max, n) => {
+        const m = /^n(\d+)$/.exec(n.id);
+        return Math.max(max, m ? Number(m[1]) : 0);
+      }, 0);
+      // 旧快照引用的是上一场遭遇的撤回栈，读档时一并清空
+      setUndoStack([]);
+      undoSeqRef.current = 0;
+      undoRef.current = null;
       setCombatants(restored);
+      const loadedOrder = Array.isArray(data.turnOrder) ? data.turnOrder.filter((x) => typeof x === "string") : [];
+      settledStartRef.current.clear();
+      setStartOrderPrompt(null);
+      // 世界账本整体重建：坐标入永久物、行动经济按棋子重建、回合指针按存档恢复。
+      updateWorld((w) => {
+        let next = replaceCharacterPositions(w, restored.map((c) => [c.cid, c.pos, c.size] as const));
+        next = replaceEconomy(next, restored.map((c) => [c.cid, economyFromCombatant(c)] as const));
+        return setTurn(next, {
+          order: loadedOrder,
+          index: typeof data.turnIndex === "number" ? data.turnIndex : 0,
+          round: typeof data.round === "number" ? data.round : 1,
+          // 旧档没有 phase → 保持当前阶段不变
+          ...(data.phase === "start" || data.phase === "action" || data.phase === "end" ? { phase: data.phase } : {}),
+        });
+      });
       setObstacles(obs);
       setDifficult(diff);
       setFog(fogNext);
@@ -3623,24 +5633,36 @@ export default function App() {
         // 旧档无 baseW：回退为当前网格宽度，保证既往背景仍按原逻辑铺满
         baseW: typeof bgAlignRaw?.baseW === "number" ? bgAlignRaw.baseW : mapCols * CELL,
         gridOpacity: typeof bgAlignRaw?.gridOpacity === "number" ? bgAlignRaw.gridOpacity : 1,
+        bgOpacity: typeof bgAlignRaw?.bgOpacity === "number" ? Math.max(0, Math.min(1, bgAlignRaw.bgOpacity)) : 1,
+        rotation: bgAlignRaw?.rotation === 90 || bgAlignRaw?.rotation === 180 || bgAlignRaw?.rotation === 270 ? bgAlignRaw.rotation : 0,
+        aspect: typeof bgAlignRaw?.aspect === "number" && bgAlignRaw.aspect > 0 ? bgAlignRaw.aspect : undefined,
       });
       setMapBgDlg(false);
-      if (bgKey && typeof bgKey === "string") loadMapBg(bgKey);
+      const bgData = data.map?.bgData;
+      if (bgData && typeof bgData === "string" && bgData.startsWith("data:image/")) {
+        // 导出文件内嵌背景图：本机缓存同键（有则覆盖），直接展示，换设备也能还原
+        const key = bgKey && typeof bgKey === "string" ? bgKey : `mapbg-import-${Date.now()}`;
+        bgSeq.current++;
+        setMapBgKey(key);
+        setMapBg(bgData);
+        backfillBgAspect(bgData);
+        void cachePutImage(key, bgData).catch(() => {});
+      } else if (bgKey && typeof bgKey === "string") loadMapBg(bgKey);
       else {
         bgSeq.current++; // 使进行中的旧背景图请求失效
         setMapBg(null);
       }
-      setTurnOrder(Array.isArray(data.turnOrder) ? data.turnOrder.filter((x) => typeof x === "string") : []);
-      setTurnIndex(typeof data.turnIndex === "number" ? data.turnIndex : 0);
-      setRound(typeof data.round === "number" ? data.round : 1);
       setSelectedId(null);
       setMovePreview(null);
       setPendingPlace(null);
       setPendingAttack(null);
       setSceneToolState(null);
+      // 读档视为进入本场遭遇记录：已确定先攻则开启记录；同时清空旧诊断日志
+      battleRecordEnabledRef.current = loadedOrder.length > 0;
+      resetDiagLog();
       return true;
     },
-    [clampMap, loadMapBg, pushLog],
+    [clampMap, loadMapBg, backfillBgAspect, pushLog, updateWorld, setZones],
   );
 
   const loadEncounter = useCallback(
@@ -3664,6 +5686,143 @@ export default function App() {
     [applyEncounterData, setStage, pushLog],
   );
 
+  /** B5 调试指令执行（只注入状态，不新增规则逻辑）：add/place/hp/temp/cond/terrain/init/turn/save/load/help。 */
+  const executeDebugCommand = useCallback(
+    (line: string) => {
+      const cmd = parseDebugCommand(line);
+      const findC = (name: string) =>
+        combatants.find((c) => c.name === name) ?? combatants.find((c) => c.name.includes(name));
+      const need = (name: string): Combatant | null => {
+        const c = findC(name);
+        if (!c) pushLog(`调试：找不到棋子「${name}」。`, "warn");
+        return c ?? null;
+      };
+      switch (cmd.kind) {
+        case "help":
+          for (const l of debugHelpText()) pushLog(l, "normal");
+          return;
+        case "error":
+          pushLog(`调试：${cmd.message || "空指令"}`, "warn");
+          return;
+        case "add": {
+          const stats = monsters.find((m) => m.name === cmd.name) ?? monsters.find((m) => m.name.includes(cmd.name));
+          if (!stats) {
+            pushLog(`调试：怪物库中没有「${cmd.name}」。`, "warn");
+            return;
+          }
+          for (let i = 0; i < cmd.count; i++) addCombatant(stats);
+          pushLog(`调试：加入 ${cmd.count} 只「${stats.name}」（未放置，点地图放置）。`, "normal");
+          return;
+        }
+        case "place": {
+          const c = need(cmd.name);
+          if (!c) return;
+          if (cmd.x < 0 || cmd.y < 0 || cmd.x >= mapCols || cmd.y >= mapRows) {
+            pushLog(`调试：坐标 (${cmd.x},${cmd.y}) 超出地图范围。`, "warn");
+            return;
+          }
+          setCombatantPos(c.cid, { x: cmd.x, y: cmd.y }, c.size);
+          pushLog(`调试：${c.name} 已放置于 (${cmd.x},${cmd.y})。`, "normal");
+          return;
+        }
+        case "hp": {
+          const c = need(cmd.name);
+          if (!c) return;
+          patchCombatant(c.cid, (x) => {
+            // 治疗（正数增量）从 0 起算；伤害（负数）仍从实际负血继续累计
+            const base = cmd.relative && cmd.value > 0 ? Math.max(0, x.hp) : x.hp;
+            const hp = cmd.relative ? base + cmd.value : cmd.value;
+            const next = { ...x, hp: Math.min(x.maxHp, hp) };
+            syncBloodied(next);
+            return next;
+          });
+          pushLog(`调试：${c.name} 生命 ${cmd.relative ? `调整 ${cmd.value >= 0 ? "+" : ""}${cmd.value}` : `设为 ${cmd.value}`}。`, "normal");
+          return;
+        }
+        case "temp": {
+          const c = need(cmd.name);
+          if (!c) return;
+          patchCombatant(c.cid, (x) => ({ ...x, tempHp: Math.max(0, cmd.value) }));
+          pushLog(`调试：${c.name} 临时生命设为 ${Math.max(0, cmd.value)}。`, "normal");
+          return;
+        }
+        case "cond": {
+          const c = need(cmd.name);
+          if (!c) return;
+          patchCombatant(c.cid, (x) => {
+            const has = x.conditions.includes(cmd.condition);
+            const want = cmd.on === null ? !has : cmd.on;
+            return {
+              ...x,
+              conditions: want ? (has ? x.conditions : [...x.conditions, cmd.condition]) : x.conditions.filter((k) => k !== cmd.condition),
+            };
+          });
+          const label = CONDITION_LABEL[cmd.condition] ?? cmd.condition;
+          pushLog(`调试：${c.name} 状态「${label}」${cmd.on === null ? "已切换" : cmd.on ? "已添加" : "已移除"}。`, "normal");
+          return;
+        }
+        case "terrain": {
+          const k = `${cmd.cell.x},${cmd.cell.y}`;
+          if (cmd.tool === "wall") setObstacles((prev) => (cmd.on === null ? toggleCell(prev, k) : cmd.on ? new Set(prev).add(k) : removeCell(prev, k)));
+          else if (cmd.tool === "difficult") setDifficult((prev) => (cmd.on === null ? toggleCell(prev, k) : cmd.on ? new Set(prev).add(k) : removeCell(prev, k)));
+          else if (cmd.tool === "water") setWater((prev) => (cmd.on === null ? toggleCell(prev, k) : cmd.on ? new Set(prev).add(k) : removeCell(prev, k)));
+          else if (cmd.tool === "chasm") setChasm((prev) => (cmd.on === null ? toggleCell(prev, k) : cmd.on ? new Set(prev).add(k) : removeCell(prev, k)));
+          else {
+            const level: FogLevel = cmd.tool === "lightFog" ? "light" : cmd.tool === "heavyFog" ? "heavy" : cmd.tool === "dark" ? "dark" : "light";
+            setFog((prev) => {
+              const n = { ...prev };
+              const has = n[k] === level;
+              const want = cmd.on === null ? !has : cmd.on;
+              if (want) n[k] = level;
+              else delete n[k];
+              return n;
+            });
+          }
+          pushLog(`调试：地形「${cmd.tool}」(${cmd.cell.x},${cmd.cell.y}) 已更新。`, "normal");
+          return;
+        }
+        case "init":
+          rollInitiative();
+          return;
+        case "turn":
+          endTurn();
+          return;
+        case "save": {
+          const name = cmd.name ?? "default";
+          try {
+            localStorage.setItem("es.debug.snap." + name, JSON.stringify(buildSnapshot()));
+            pushLog(`调试：快照已保存为「${name}」。`, "normal");
+          } catch {
+            pushLog("调试：快照保存失败（localStorage 不可用）。", "warn");
+          }
+          return;
+        }
+        case "load": {
+          const name = cmd.name ?? "default";
+          try {
+            const raw = localStorage.getItem("es.debug.snap." + name);
+            if (!raw) {
+              pushLog(`调试：没有名为「${name}」的快照。`, "warn");
+              return;
+            }
+            const ok = applyEncounterData(JSON.parse(raw) as ParsedEncounter);
+            pushLog(ok ? `调试：已载入快照「${name}」。` : `调试：快照「${name}」载入失败。`, ok ? "normal" : "warn");
+          } catch {
+            pushLog("调试：快照读取失败。", "warn");
+          }
+          return;
+        }
+      }
+    },
+    [combatants, monsters, addCombatant, patchCombatant, pushLog, rollInitiative, endTurn, buildSnapshot, applyEncounterData, mapCols, mapRows, setCombatantPos],
+  );
+
+  /** B5 KPI：本场遭遇需要 DM 裁决/审批的日志条数基线 */
+  const dmAdjudicationCount = useMemo(
+    () => log.filter((e) => /DM 裁决|DM 处理|待 DM|交 DM|请 DM|DM 手动/.test(e.text)).length,
+    [log],
+  );
+
   /** 从存档库卡片加载遭遇并进入进行阶段 */
   const openEncounter = useCallback(
     (meta: EncounterMeta) => {
@@ -3677,44 +5836,97 @@ export default function App() {
   );
 
   /** 把当前遭遇存入存档库：自存档库打开则更新原条目（保留 id/name，不重复新增），新建遭遇则新增 */
-  const addToLib = useCallback(() => {
-    const snap = buildSnapshot();
-    if (currentEnc) {
-      setEncLib((prev) => {
-        const exist = prev.find((e) => e.id === currentEnc.id);
-        if (!exist) {
-          const entry: EncounterMeta = {
-            id: currentEnc.id,
-            savedAt: new Date().toISOString(),
-            name: currentEnc.name,
-            snapshot: snap,
-          };
-          return [entry, ...prev].slice(0, 50);
-        }
-        const updated: EncounterMeta = { ...exist, savedAt: new Date().toISOString(), name: currentEnc.name, snapshot: snap };
-        return [updated, ...prev.filter((e) => e.id !== exist.id)].slice(0, 50);
-      });
-      return;
+  const removeFromLib = async (id: string) => {
+    if (!encLibReady) return pushLog("存档库尚未就绪，无法删除。","warn");
+    if (libraryBusy.current) return pushLog("正在保存，请稍后再删除。", "warn");
+    libraryBusy.current = true;
+    try {
+      if (await deleteEncounter(id)) setEncLib(prev => prev.filter(e => e.id !== id));
+      else pushLog(legacyPending(id) ? "旧存档尚未完成迁移，已保留此记录。请检查存储空间并重新启动后再删除。" : "删除失败，请重试。", "warn");
+    } finally {
+      libraryBusy.current = false;
     }
-    const entry: EncounterMeta = {
-      id: "e" + Date.now().toString(36),
-      savedAt: new Date().toISOString(),
-      name: "遭遇-" + new Date().toISOString().slice(0, 10),
-      snapshot: snap,
-    };
-    setEncLib((prev) => [entry, ...prev].slice(0, 50));
-    // 记录已建条目：之后的保存/封存更新同一条目，避免重复新增
-    setCurrentEnc({ id: entry.id, name: entry.name });
-  }, [buildSnapshot, currentEnc]);
+  };
 
-  /** 保存：把当前遭遇状态存入存档库（可反复保存，更新同一条目） */
-  const saveToLib = useCallback(() => {
-    addToLib();
-    pushLog("当前遭遇已保存到存档库。", "normal");
+  const addToLib = useCallback(async () => {
+    if (!encLibReady || libraryBusy.current) {
+      pushLog("存档库正在忙，请稍后重试。", "warn");
+      return false;
+    }
+    libraryBusy.current = true;
+    try {
+      saveDialog.current?.showModal();
+      const snapshot = await stripSnapshotPortraits(buildSnapshot());
+      const savedAt = new Date().toISOString();
+      const entry: EncounterMeta = {
+        id: currentEnc?.id ?? crypto.randomUUID(),
+        name: currentEnc?.name ?? "遭遇-" + savedAt.slice(0, 10),
+        savedAt, snapshot,
+      };
+      if (!await putEncounter(entry)) throw new Error("写入失败");
+      setEncLib(prev => [entry, ...prev.filter(e => e.id !== entry.id)]);
+      if (!currentEnc) setCurrentEnc({id: entry.id, name: entry.name});
+      return true;
+    } catch {
+      pushLog("遭遇未保存，请检查存储空间后重试。", "warn");
+      return false;
+    } finally {
+      saveDialog.current?.close();
+      libraryBusy.current = false;
+    }
+  }, [buildSnapshot, currentEnc, encLibReady, pushLog]);
+
+  const saveToLib = useCallback(async () => {
+    if (await addToLib()) pushLog("当前遭遇已保存到存档库。", "normal");
   }, [addToLib, pushLog]);
 
+  // ---------- 热重载：刷新前热存档，启动后自动续档 ----------
+  // 桌面外壳（Electron）在 reloadIgnoringCache 之前调用 window.__FIGHTFLOW_HOT__.save()，
+  // 把当前遭遇、当前条目、阶段与战斗日志写进 IndexedDB；页面重新挂载、数据就绪后读回来。
+  // 这样「改代码 → 重新构建 → 自动刷新」不用重开软件，也不用怕丢掉正在打的这场遭遇。
+  const hotSaveRef = useRef<() => Promise<boolean>>(async () => false);
+  useEffect(() => {
+    hotSaveRef.current = async () => {
+      // 尚未提交的动作含回调、路径或待确认骰值，无法从世界快照还原。
+      if (initReview || libraryBusy.current || moveSessionRef.current || oaDeferredRef.current || resumePower.current || undoRef.current || pendingOA ||
+          pendingAttack || pendingEffect || effectMove || zoneBuild || startOrderPrompt || notices.length) return false;
+      return saveHotSession({
+        savedAt: Date.now(),
+        snapshot: buildSnapshot(),
+        currentEnc,
+        stage,
+        log,
+      });
+    };
+  }, [initReview, buildSnapshot, currentEnc, stage, log, pendingOA, pendingAttack, pendingEffect, effectMove, zoneBuild, startOrderPrompt, notices]);
+
+  useEffect(() => {
+    window.__FIGHTFLOW_HOT__ = { save: () => hotSaveRef.current() };
+    return () => {
+      delete window.__FIGHTFLOW_HOT__;
+    };
+  }, []);
+
+  const hotRestoreStartedRef = useRef(false);
+  useEffect(() => {
+    // 数据（怪物库/角色派生词条）就绪后再恢复，避免解析出两套数字；只尝试一次
+    if (!ready || hotRestoreStartedRef.current) return;
+    hotRestoreStartedRef.current = true;
+    void (async () => {
+      const saved = await loadHotSession();
+      if (!saved) return;
+      if (!applyEncounterData(saved.snapshot as ParsedEncounter)) return;
+      if (saved.currentEnc) setCurrentEnc(saved.currentEnc);
+      if (saved.stage === "manage" || saved.stage === "run") setStage(saved.stage);
+      if (Array.isArray(saved.log)) setLog(saved.log as LogEntry[]);
+      void clearHotSession(saved);
+      pushLog("界面已刷新，遭遇状态已从热存档恢复。", "normal");
+    })();
+  }, [ready, applyEncounterData, pushLog]);
+
   /** 封存：清空瞬时状态、当前遭遇存入存档库、返回管理阶段 */
-  const endEncounter = useCallback(() => {
+  const endEncounter = useCallback(async () => {
+    if (!await addToLib()) return;
     setMovePreview(null);
     setPendingPlace(null);
     setPendingAttack(null);
@@ -3723,7 +5935,6 @@ export default function App() {
     setAimSel([]);
     setAimArea(null);
     setSceneToolState(null);
-    addToLib();
     setCurrentEnc(null);
     setStage("manage");
     pushLog("遭遇已封存，存入存档库，返回管理阶段。", "normal");
@@ -3732,7 +5943,8 @@ export default function App() {
   // ---------- 视图导航 ----------
   const handleNav = useCallback((v: AppView) => {
     setView(v);
-    if (v !== "battle") {
+    // 遭遇流 / 演算是遭遇视图的子页面：切过去时不清空进行中的战斗交互
+    if (v !== "battle" && v !== "flow" && v !== "analyze") {
       setMovePreview(null);
       setPendingPlace(null);
       setSceneToolState(null);
@@ -3741,6 +5953,7 @@ export default function App() {
       setAimSel([]);
       setAimArea(null);
       setPendingAttack(null);
+      setTeleportMode(null);
     }
   }, []);
 
@@ -3748,25 +5961,63 @@ export default function App() {
   const pendingCombatant = pendingPlace ? (combatants.find((c) => c.cid === pendingPlace) ?? null) : null;
   const cancelPendingPlace = useCallback(() => setPendingPlace(null), []);
 
+  // 布置面板按「面板设置」分到左右栏的 tab 列表
+  const setupTabsBySide = useMemo(
+    () => ({
+      left: SETUP_TABS.filter((t) => settings.panelLayout[t.key] === "left").map((t) => t.key),
+      right: SETUP_TABS.filter((t) => settings.panelLayout[t.key] === "right").map((t) => t.key),
+    }),
+    [settings.panelLayout],
+  );
+
   const goLeftTab = useCallback((t: "setup" | "turn") => {
-    if (leftTab === t && leftOpen) {
-      // 点击当前已激活的 tab → 关闭左栏（与右栏 toggle 一致）
-      setLeftOpen(false);
-    } else {
-      setLeftTab(t);
+    if (t === "turn") {
+      setTurnOpen(open=>!open);
+      return;
+    }
+    // 「布置桌面」：按面板设置打开承载布置面板的一侧（两侧都有则一起打开）
+    const { left: leftKeys, right: rightKeys } = setupTabsBySide;
+    const leftShown = leftKeys.length > 0 && leftOpen && leftTab === "setup";
+    const rightShown =
+      rightKeys.length > 0 && sideOpen &&
+      (sideTab === "scene" || sideTab === "monster" || sideTab === "character");
+    if (leftShown || rightShown) {
+      if (leftKeys.length) setLeftOpen(false);
+      if (rightKeys.length) setSideOpen(false);
+      return;
+    }
+    if (leftKeys.length) {
+      setLeftTab("setup");
+      setLeftSetupTab(leftKeys[0]);
       setLeftOpen(true);
     }
-  }, [leftTab, leftOpen]);
-
-  // 右栏 toggle：与左栏同构；当前仅 "token" 一个 tab，将来可扩展
-  const goSideTab = useCallback((t: "token") => {
-    if (sideTab === t && sideOpen) {
-      setSideOpen(false);
-    } else {
-      setSideTab(t);
+    if (rightKeys.length) {
+      setSideTab(rightKeys[0]);
       setSideOpen(true);
     }
-  }, [sideTab, sideOpen]);
+  }, [leftTab, leftOpen, sideTab, sideOpen, setupTabsBySide]);
+
+  // 棋子栏 toggle：按面板设置定位到当前棋子对应的详情（怪物 / 角色）
+  const goSideTab = useCallback(() => {
+    const sel = combatants.find((c) => c.cid === selectedId);
+    const key: PanelKey = sel?.kind === "pc" ? "characterDetail" : "monsterDetail";
+    if (settings.panelLayout[key] === "left") {
+      if (leftTab === "setup" && leftOpen && leftSetupTab === key) {
+        setLeftOpen(false);
+      } else {
+        setLeftTab("setup");
+        setLeftSetupTab(key);
+        setLeftOpen(true);
+      }
+      return;
+    }
+    if (sideTab === key && sideOpen) {
+      setSideOpen(false);
+    } else {
+      setSideTab(key);
+      setSideOpen(true);
+    }
+  }, [combatants, selectedId, settings.panelLayout, leftTab, leftOpen, leftSetupTab, sideTab, sideOpen]);
 
   // 底部「全员数据」数据栏开关
   const toggleRoster = useCallback(() => setRosterOpen((v) => !v), []);
@@ -3801,17 +6052,41 @@ export default function App() {
   );
 
   // 顶部操作栏（battle 视图·进行阶段）：左侧三栏开关（布置桌面/回合栏/棋子栏）；地图尺寸已迁入场景面板；管理阶段不显示
+  // 「布置桌面」高亮：承载布置面板的任一侧栏处于演示状态
+  const isSetupTab = (k: PanelKey) => k === "scene" || k === "monster" || k === "character";
+  const setupActive =
+    (leftOpen && leftTab === "setup" && setupTabsBySide.left.length > 0 && isSetupTab(leftSetupTab)) ||
+    (sideOpen && setupTabsBySide.right.length > 0 && isSetupTab(sideTab));
+  // 「棋子栏」高亮：当前棋子对应的详情正在对应侧栏展示
+  const detailKey: PanelKey = combatants.find((c) => c.cid === selectedId)?.kind === "pc" ? "characterDetail" : "monsterDetail";
+  const tokenActive =
+    settings.panelLayout[detailKey] === "left"
+      ? leftOpen && leftTab === "setup" && leftSetupTab === detailKey
+      : sideOpen && sideTab === detailKey;
+  const [viewBranches,setViewBranches]=useState(false);
+  // 先攻轮浮窗开关（顶部「先攻轮」按钮与浮窗关闭按钮同步）
+  const [initiativeOpen, setInitiativeOpen] = useState(true);
+  const branchViewer=useRef<HTMLDialogElement>(null);
+
+  const visibleZones=useMemo(()=>liveAreas(zones,combatants,mapCols,mapRows),[zones,combatants,mapCols,mapRows]);
+  const reminders=manual?[...manualHints(combatants,turnOrder[turnIndex],round),...areaReminders(visibleZones,combatants.find(c=>c.cid===turnOrder[turnIndex]))]:[];
   const topActions =
     view === "battle" && stage === "run" ? (
       <>
         <div className="es-battle-tools">
+          {manual && <button className={"es-top-tool"+(reminders.length?" on":"")} title={reminders.join("\n")||"记录威能、管理效果和豁免"}
+            disabled={!!(pendingAttack||pendingEffect||pendingOA||startOrderPrompt||zoneBuild||aim||effectMove||pendingPlace||teleportMode)} onClick={()=>setDesk(true)}>手动速记{reminders.length?" · "+reminders.length:""}</button>}
           <div className="es-top-tools">
-            <button className={"es-top-tool" + (leftOpen && leftTab === "setup" ? " on" : "")} onClick={() => goLeftTab("setup")}>布置桌面</button>
-            <button className={"es-top-tool" + (leftOpen && leftTab === "turn" ? " on" : "")} onClick={() => goLeftTab("turn")}>回合栏</button>
+            <button className={"es-top-tool" + (setupActive ? " on" : "")} onClick={() => goLeftTab("setup")}>布置桌面</button>
+            <button className={"es-top-tool" + (turnOpen ? " on" : "")} onClick={() => goLeftTab("turn")}>回合栏</button>
+            <button className={"es-top-tool" + (initiativeOpen ? " on" : "")} onClick={() => setInitiativeOpen((v) => !v)} title={initiativeOpen ? "隐藏先攻轮浮窗" : "显示先攻轮浮窗"}>先攻轮</button>
           </div>
+          {!turnOrder.length && combatants.filter(c=>c.pos).length>=2 &&
+            <button className="es-top-tool" onClick={()=>setInitReview({rows:rollInitiativeGroup(initiativeEntries),history:[]})}>先攻复核</button>}
+          {branches.length>0 && <button className="es-top-tool" onClick={()=>{setViewBranches(true);branchViewer.current?.showModal()}}>历史分支 ({branches.length})</button>}
           <EncounterTitle name={currentEnc?.name ?? "未命名遭遇"} onRename={renameEncounter} />
           <button className={"es-top-tool es-top-tool--right" + (rosterOpen ? " on" : "")} onClick={toggleRoster} title={rosterOpen ? "隐藏底部战斗数据栏" : "显示底部战斗数据栏"}>战斗数据</button>
-          <button className={"es-top-tool" + (sideOpen && sideTab === "token" ? " on" : "")} onClick={() => goSideTab("token")}>棋子栏</button>
+          <button className={"es-top-tool" + (tokenActive ? " on" : "")} onClick={() => goSideTab()}>棋子栏</button>
         </div>
       </>
     ) : null;
@@ -3820,11 +6095,12 @@ export default function App() {
   const topEnd =
     view === "battle" && stage === "run" ? (
       <>
+        <dialog ref={saveDialog} onCancel={event => event.preventDefault()} aria-label="保存遭遇">正在保存遭遇…</dialog>
         <button className="md-btn" onClick={saveToLib} title="保存当前遭遇到存档库">
           <span className="material-symbols-outlined">save</span> 保存
         </button>
         <button className="md-btn" onClick={endEncounter} title="保存当前遭遇并返回管理阶段">
-          <span className="material-symbols-outlined">check</span> 结束遭遇
+          <span className="material-symbols-outlined">check</span> 关闭
         </button>
       </>
     ) : undefined;
@@ -3837,18 +6113,160 @@ export default function App() {
     return { moverCid: effectMove.mover, maxDist, moved: effectMove.moved };
   }, [effectMove]);
 
+  // 遭遇流整页视图的数据投影：地图/待决点读当前状态；节点读持久化记录（不再每次从日志临时投影）
+  const undoUnitIds = useMemo(() => undoStack.map((u) => u.id), [undoStack]);
+  const flowProjection = buildBattleFlow({
+    combatants,
+    obstacles,
+    difficult,
+    fog,
+    water,
+    chasm,
+    traps,
+    zones,
+    mapCols,
+    mapRows,
+    turnOrder,
+    turnIndex,
+    round,
+    log,
+    nodes: flowNodes,
+    pendingOA,
+    auraView: auraView ? { attackerId: auraView.attackerId, radius: auraView.radius } : null,
+  });
+
   return (
     <>
+      <dialog ref={deathDialog} aria-label="死亡豁免分支" style={{maxWidth:"85vw",maxHeight:"70vh",background:"#202638",color:"white",borderRadius:10}}>
+        <h3>{deathActor?.name} · 死亡豁免</h3>
+        <p>纠正会复用原骰。新尝试会重新掷骰。两者都按当前失败次数结算。</p>
+        {deathSources.map(source=><p key={source.id}>
+          第{source.round}轮 · d20 {String(source.event.total)} · {source.id.slice(0,8)}{" "}
+          <button onClick={()=>runDeathSave(source,"correct")}>纠正</button>{" "}
+          <button onClick={()=>runDeathSave(source,"new")}>新尝试</button>
+        </p>)}
+        <button onClick={()=>deathDialog.current?.close()}>取消</button>
+      </dialog>
+      <dialog onClose={()=>setViewBranches(false)} ref={branchViewer} aria-label="历史分支" style={{width:"min(760px,85vw)",maxHeight:"75vh",overflow:"auto",background:"#202638",color:"white",border:"1px solid #657290",borderRadius:10}}>
+        <button style={{float:"right"}} onClick={()=>branchViewer.current?.close()}>关闭</button>
+        {viewBranches && <BranchHistory branches={branches}/>}
+      </dialog>
+      <QuickContext.Provider value={manual && !desk && !pendingAttack && !pendingEffect && !pendingOA && !startOrderPrompt && !zoneBuild && !aim && !effectMove && !pendingPlace && !teleportMode && !moveSessionRef.current ? {
+        desk:cid=>setDesk(cid),
+        undo:(()=>{
+          const last=undoStack.at(-1);
+          if(!last?.label.startsWith("快速记账 · ")||last.round!==round||last.activeCid!==turnOrder[turnIndex])return;
+          return {cid:Object.keys(last.before)[0],label:last.label,run:()=>undoUnit(last.id)};
+        })(),
+        record:(cid,mode,n)=>{
+          const actor=combatants.find(c=>c.cid===cid);
+          if(!actor)return;
+          const next=previewHealth(actor,mode,n);
+          const label="快速记账 · "+tokenName(actor,combatants)+" · "+mode+" "+n+" · HP "+actor.hp+" → "+next.hp+
+            (actor.tempHp!==next.tempHp?" · 临时 "+actor.tempHp+" → "+next.tempHp:"");
+          beginUndo(round,turnOrder[turnIndex],label);
+          snapBefore(cid);
+          patchCombatant(cid,()=>next);
+          pushTurnLog(label,mode==="伤害"?"warn":"normal","action",turnOrder[turnIndex]??cid,{targetIds:[cid]});
+          commitUndo();
+        }
+      }:null}>
+      <MapTools.Provider value={{
+        beginStroke:()=>{edgeStrokeRef.current=true;beginSceneStroke();},
+        endStroke:()=>{edgeStrokeRef.current=false;commitSceneStroke();},
+        edge:(key,apply)=>{
+          if(!validEdge(key,mapCols,mapRows))return;
+          const cur=obstaclesRef.current, has=cur.has(key);
+          // apply=true=拖动绘制（只加），false=拖动擦除（只删），省略=单击切换
+          if(apply===true&&has)return;
+          if(apply===false&&!has)return;
+          const removing=apply===undefined?has:!apply;
+          if(!removing){
+            // 不允许把格边墙画进棋子当前占地内部（否则该棋子会被判定为跨墙占格而无法行动）
+            if(combatants.some(c=>c.pos&&insideEdge(new Set([key]),c.pos.x,c.pos.y,c.size))){
+              pushLog("边框墙体不能穿过棋子的占格。","warn");
+              return;
+            }
+          }
+          const next=new Set(cur);
+          if(removing)next.delete(key);else next.add(key);
+          obstaclesRef.current=next;
+          const label=removing?"移除边框墙体":"绘制边框墙体";
+          if(edgeStrokeRef.current){
+            // 拖动笔画中：撤回快照由 beginStroke 建好，抬起时由 endStroke 统一提交
+            sceneDirtyRef.current=true;
+            setObstacles(next);
+            return;
+          }
+          beginUndo(round,turnOrder[turnIndex],label);
+          setObstacles(next);
+          commitUndo(label,zones,next);
+        },
+        resize:(cid,label)=>{
+          const c=combatants.find(x=>x.cid===cid);
+          if(!c?.pos)return false;
+          const size=footprint(label),{x,y}=c.pos;
+          if(size>c.size){
+            if(x+size>mapCols||y+size>mapRows||insideEdge(obstacles,x,y,size))return false;
+            for(let i=x;i<x+size;i++)for(let j=y;j<y+size;j++){
+              const other=occupantAt(i,j);
+              if(obstacles.has(i+","+j)||(other&&other.cid!==cid))return false;
+            }
+          }
+          const msg=tokenName(c,combatants)+" 改为"+label;
+          beginUndo(round,turnOrder[turnIndex],msg);
+          snapBefore(cid);
+          patchCombatant(cid,v=>({...v,size,sizeClass:label,sizeOverride:true}));
+          setCombatantPos(cid,c.pos,size);
+          pushTurnLog(msg,"normal","action",turnOrder[turnIndex]??cid);
+          commitUndo();
+          return true;
+        }
+      }}>
       <AppShell
+          modeButton={<button className={"es-nav-item"+(manual?" on":"")}
+            aria-label="自动/手动" aria-pressed={manual} disabled={!!(pendingAttack || pendingOA || pendingEffect || startOrderPrompt)}
+            title={manual?"当前手动，点击恢复自动设置":"当前自动，点击切换桌面手动裁定"}
+            onClick={()=>{
+              const next={...preferences,manualMode:!manual};
+              setSettings(next);
+              saveSettings(next);
+            }}>
+            <span className="material-symbols-outlined">{manual?"back_hand":"smart_toy"}</span>
+            <span className="es-nav-label">{manual?"手动":"自动"}</span>
+          </button>}
           view={view}
           onView={handleNav}
           topActions={topActions}
-          // 进行遭遇阶段：顶栏与下方三栏对齐（76 导航 + 左栏 260 + 中栏 + 右栏 336）。leftW 恒定不随左栏开合变化，保证顶栏布局（含标题）始终不动
-  topAlign={view === "battle" && stage === "run" ? { leftW: 260, rightW: 336 } : undefined}
           topEnd={topEnd}
+          debugOpen={debugOpen}
+          onToggleDebug={() => setDebugOpen((v) => !v)}
+          showDebug={view === "battle" && stage === "run"}
         >
         <div className="es-content">
-          {view === "battle" ? (
+          {view === "flow" ? (
+            <FlowPage
+              encounterName={currentEnc?.name ?? "未命名遭遇"}
+              world={flowProjection.world}
+              nodes={flowProjection.nodes}
+              pending={flowProjection.pending}
+              names={flowProjection.names}
+              actorOrder={turnOrder}
+              activeId={turnOrder[turnIndex] ?? null}
+              undoUnitIds={undoUnitIds}
+              onRewindNode={(node) => {
+                if (node.undoUnitId !== undefined) undoUnit(node.undoUnitId);
+              }}
+              onBack={() => handleNav("battle")}
+            />
+          ) : view === "analyze" ? (
+            <AnalysisPage
+              encounterName={currentEnc?.name ?? "未命名遭遇"}
+              combatants={combatants}
+              library={monsters}
+              onBack={() => handleNav("battle")}
+            />
+          ) : view === "battle" ? (
             ready ? (
               <BattleView
                 combatants={combatants}
@@ -3886,12 +6304,14 @@ export default function App() {
                 aimArea={aimArea}
                 auraView={auraView}
                 forcedMove={forcedMoveView}
-                zones={zones}
+                zones={visibleZones}
                 zoneBuild={zoneBuild}
                 invalidZoneCell={invalidZoneCell}
                 onConfirmZoneBuild={confirmZoneBuild}
                 onCancelZoneBuild={cancelZoneBuild}
                 onCellClick={onCellClick}
+                onSceneStrokeStart={beginSceneStroke}
+                onSceneStrokeEnd={commitSceneStroke}
                 onConfirmMove={confirmMove}
                 onCancelMove={cancelMove}
                 onMoveTokenTo={moveTokenTo}
@@ -3911,6 +6331,7 @@ export default function App() {
                 onPickAttack={onPickAttack}
                 onPatch={onPatch}
                 onPatchCid={onPatchCid}
+                onSetInitiative={onSetInitiative}
                 onApplyDamage={onApplyDamage}
                 onApplyHeal={onApplyHeal}
                 onApplyDamageTo={applyDamageTo}
@@ -3920,12 +6341,14 @@ export default function App() {
                 onSetAttacks={onSetAttacks}
                 onSetSceneTool={setSceneTool}
                 onRollInitiative={rollInitiative}
+                onManualInitiative={() => setManualInitDlgOpen(true)}
                 onEndTurn={endTurn}
                 autoActionBudget={settings.auto.turn.actionBudget}
                 onAction={onAction}
                 onRemoveOngoing={onRemoveOngoing}
                 onAddOngoing={onAddOngoing}
                 onRemoveEffect={onRemoveEffect}
+                onAddNote={onAddNote}
                 onDeathSave={onDeathSave}
                 onSpendActionPoint={onSpendActionPoint}
                 onUndoUnit={undoUnit}
@@ -3947,14 +6370,21 @@ export default function App() {
                 }}
                 onRemoveMapBg={removeMapBg}
                 onMapBgAlign={setMapBgAlign}
-                onStartCalib={() => setMapBgCalib(true)}
+                onStartCalib={() => {
+                  // 框选校准按未旋转的图片坐标系计算；已旋转时先转回 0°（旋转无损，点 3 次即回）
+                  if ((mapBgAlign.rotation ?? 0) !== 0) {
+                    pushLog("请先将地图旋转回 0° 再框选校准。", "warn");
+                    return;
+                  }
+                  setMapBgCalib(true);
+                }}
                 onCancelCalib={() => setMapBgCalib(false)}
                 onCalibRect={(rect) => {
                   setMapBgAlign((prev) => calibMapBgFromRect(prev, rect, CELL));
                   setMapBgCalib(false);
                 }}
                 encLib={encLib}
-                onSetEncLib={setEncLib}
+                onDeleteEncounter={removeFromLib}
                 onOpenEncounter={openEncounter}
                 onAddCombatant={addCombatant}
                 onPlacePartyMember={placePartyMember}
@@ -3967,10 +6397,29 @@ export default function App() {
                 onMemberColor={memberColor}
                 onOpenCharacter={openCharacter}
                 leftTab={leftTab}
+                turnOpen={turnOpen} closeTurn={()=>setTurnOpen(false)}
                 leftOpen={leftOpen}
                 sideOpen={sideOpen}
+                initiativeOpen={initiativeOpen}
+                onSetInitiativeOpen={setInitiativeOpen}
+                onSetLeftOpen={setLeftOpen}
+                onSetSideOpen={setSideOpen}
+                onToggleRoster={toggleRoster}
+                onRotateMap={rotateMapCW}
+                onRotateMapCCW={rotateMapCCW}
+                leftSetupTab={leftSetupTab}
+                onSetLeftSetupTab={setLeftSetupTab}
+                sideTab={sideTab}
+                onSetSideTab={setSideTab}
+                panelLayout={settings.panelLayout}
                 rosterOpen={rosterOpen}
                 showHpBar={settings.showHpBar}
+                terrainOpacity={preferences.terrainOpacity}
+                onSetTerrainOpacity={(v) => {
+                  const next = { ...preferences, terrainOpacity: v };
+                  setSettings(next);
+                  saveSettings(next);
+                }}
                 onOpenRules={openRules}
                 notify={pushLog}
               />
@@ -4002,20 +6451,26 @@ export default function App() {
               onMemberColor={memberColor}
               onPlacePartyMember={placePartyMember}
               onEditChar={editCharInCarBuild}
+              onDeleteChar={deleteCharFromPool}
+              onSetPlayerName={setCharPlayerName}
               onUpdateCharRaw={updateCharRaw}
               notify={pushLog}
             />
           ) : view === "carbuild" ? (
             <CarBuildView
+              charPool={charPool}
+              onSaveCard={saveCharCard}
+              onDeleteCard={deleteCharFromPool}
               seed={carSeed}
               onSeedConsumed={() => setCarSeed(null)}
-              onAddToPool={addCharToPool}
             />
+          ) : view === "homebrew" ? (
+            <HomebrewPage />
           ) : view === "builder" ? (
             <MonsterBuilder onDeploy={addCombatant} />
           ) : view === "settings" ? (
             <SettingsView
-              settings={settings}
+              settings={preferences}
               onChange={(s) => {
                 setSettings(s);
                 saveSettings(s);
@@ -4044,10 +6499,73 @@ export default function App() {
           )}
         </div>
       </AppShell>
+      </MapTools.Provider>
+      </QuickContext.Provider>
+      {manual && desk && <ManualDesk all={combatants} current={turnOrder[turnIndex]??""} round={round}
+        initialActor={typeof desk==="string"?desk:undefined}
+        zones={visibleZones}
+        remove={z=>expireZones([z.id],"手动移除区域","system",z.ownerCid)}
+        place={(attackerId,attack,manualArea,movingId)=>{
+          const actor=combatants.find(c=>c.cid===attackerId);
+          if(!actor?.pos)return;
+          setSceneToolState(null);
+          setDesk(false);
+          setInvalidZoneCell(null);
+          const build:ZoneBuild={kind:"zone",attackerId,attack,manualArea,movingId,alreadyDeclared:!!movingId,seq:[]};
+          if(manualArea.mode==="aura")placeZone(build,[...areaCells(manualArea,actor.pos,mapCols,mapRows)]);
+          else setZoneBuild(build);
+        }}
+        close={()=>{setDesk(false);setReviewEnd(false)}}
+        advance={reviewEnd?()=>{setDesk(false);setReviewEnd(false);finishTurn()}:undefined}
+        apply={(task,result)=>{
+          const actor=combatants.find(c=>c.cid===turnOrder[turnIndex]);
+          if(!actor)return;
+          const next=settleTask(actor,round,task,result);
+          if(next===actor)return;
+          const label=tokenName(actor,combatants)+" · "+task.label+" · "+result+(next.hp!==actor.hp?" HP "+actor.hp+" → "+next.hp:"");
+          beginUndo(round,actor.cid,label);
+          snapBefore(actor.cid);
+          patchCombatant(actor.cid,()=>next);
+          pushTurnLog(label,"normal",task.at,actor.cid);
+          commitUndo();
+        }}
+        start={(attackerId,attack,targetIds,manualDamage)=>{
+          setDesk(false);
+          setPendingAttack({attackerId,attack,targetIds,manualDamage,rangeText:"",forced:false});
+        }}
+        resolve={(target,keys,index,ok)=>{
+          const label=tokenName(target,combatants)+" · "+(index===-2?"解除标记":index>=0?"解除 "+target.effects?.[index]?.label:
+            keys.map(k=>CONDITION_LABEL[k]).join("、")+" 豁免"+(ok?"成功":"失败"));
+          beginUndo(round,target.cid,label);
+          snapBefore(target.cid);
+          patchCombatant(target.cid,c=>{
+            if(!ok)return markDone(c,round,keys.map(k=>"save:"+k));
+            if(index>=0)return {...c,effects:c.effects?.filter((_,i)=>i!==index)};
+            const until={...c.condUntil};
+            for(const k of keys)delete until[k];
+            return {...c,condUntil:until,conditions:c.conditions.filter(k=>!keys.includes(k))};
+          });
+          pushTurnLog(label,"normal","action",target.cid,{targetIds:[target.cid]});
+          commitUndo();
+        }}/>}
 
       {/* 攻击结算条（底部固定、非模态；瞄准点选目标后出现）。借机结算条弹出时隐藏，避免双条重叠 */}
-      {pendingAttack && !pendingOA && (
+      {pendingAttack && !pendingOA && !resumePower.current && combatants.some(c=>c.cid===pendingAttack.attackerId) && (
+        manual && !pendingAttack.review ?
+        <ManualAttack key={JSON.stringify([pendingAttack.attackerId,pendingAttack.attack.key,pendingAttack.targetIds])}
+          preset={pendingAttack.manualDamage}
+          current={turnOrder[turnIndex]} source={combatants.find(c=>c.cid===pendingAttack.attackerId)!}
+          ctx={{combatants,cols:mapCols,rows:mapRows,obstacles}}
+          all={combatants} actor={tokenName(combatants.find(c=>c.cid===pendingAttack.attackerId)!,combatants)}
+          attack={pendingAttack.attack}
+          targets={pendingAttack.targetIds.flatMap(cid=>{
+            const c=combatants.find(x=>x.cid===cid);
+            return c?[c]:objects[cid]?[objectAsTarget(objects[cid])]:[];
+          })}
+          onClose={()=>setPendingAttack(null)} onApply={recordManual}/> :
         <AttackDialog
+          review={pendingAttack.review}
+          branches={branches} resolvedBranches={resolvedBranches}
           attacker={combatants.find((c) => c.cid === pendingAttack.attackerId)!}
           attack={pendingAttack.attack}
           targets={pendingAttack.targetIds
@@ -4064,19 +6582,34 @@ export default function App() {
           auto={settings.auto}
           rosterOpen={rosterOpen}
           cover={pendingAttack.coverByTarget}
+          flanking={pendingAttack.flankByTarget}
+          conceal={pendingAttack.concealByTarget}
           onResolve={handleResolve}
-          onClose={() => setPendingAttack(null)}
+          onClose={()=>{
+            if(!pendingAttack.review){setPendingAttack(null);return;}
+            if(reviewed.current.has(pendingAttack))return;
+            reviewed.current.add(pendingAttack);
+            resolveAttackBody(pendingAttack.review,true);
+          }}
         />
       )}
 
+      {flowOpen && <BattleFlowDialog segments={flowSegments} onClose={() => setFlowOpen(false)} />}
+
       {/* 借机结算条（批 2-3）：移动/威能借机检测命中后弹出，DM 应用/跳过/取消后再继续原动作 */}
-      {pendingOA && (
+      {pendingOA && !pendingOA.protecting && (
         <OABar
+          onProtect={pendingOA.kind==="power" && !pendingOA.protectedOnce ? protectMover : undefined}
+          history={{branches,round,resolved:resolvedBranches}}
+          key={`${pendingOA.kind}|${pendingOA.mover.cid}|${pendingOA.mover.pos?.x},${pendingOA.mover.pos?.y}|${pendingOA.provokers
+            .map((p) => `${p.enemyCid}@${p.fromCell.x},${p.fromCell.y}#${p.atIndex}`)
+            .join(";")}`}
           kind={pendingOA.kind}
           mover={pendingOA.mover}
           provokers={pendingOA.provokers}
-          ctx={{ combatants, cols: mapCols, rows: mapRows, obstacles }}
+          ctx={{ combatants, cols: mapCols, rows: mapRows, obstacles,noDamageMods:!settings.auto.life.damageMods }}
           autoResolve={settings.auto.trigger.oppResolve}
+          enforceBudget={settings.auto.turn.actionBudget}
           rosterOpen={rosterOpen}
           onApply={onOaApply}
           onSkip={onOaSkip}
@@ -4084,12 +6617,77 @@ export default function App() {
         />
       )}
 
+      {/* D-053 待裁决弹窗队列：区域/灵气等含 DM 裁决项的提示，逐条处理 */}
+      {notices.length > 0 && (
+        <NoticeDialog title={notices[0].title} lines={notices[0].lines} count={notices.length} onClose={closeNotice} />
+      )}
+
+      {/* B5 调试指令窗口：固定在战斗视图底部（仅进行阶段）；展开/收起由左栏导航「调试」入口控制 */}
+      {view === "battle" && stage === "run" && (
+        <DebugConsole open={debugOpen} onClose={() => setDebugOpen(false)} onCommand={executeDebugCommand} kpi={dmAdjudicationCount} />
+      )}
+
+      {/* 存储写入失败提示：宿主存档统一走 safeSetItem 广播，避免写满后静默丢档 */}
+      <div className="es-4e">
+        <StorageAlert
+          backupLabel="前往导出备份"
+          onBackup={() => handleNav("export")}
+          onInspect={() => handleNav("homebrew")}
+        />
+      </div>
+
       {/* 突袭轮：选择突袭者 */}
       {surpriseDlgOpen && (
         <SurpriseDialog
           combatants={combatants}
           onCancel={() => setSurpriseDlgOpen(false)}
           onConfirm={startSurprise}
+        />
+      )}
+
+      {/* 手动录入先攻：填总值后自动排序 */}
+      {libraryError && <aside role="alert" style={{position:"fixed",bottom:12,left:12,zIndex:9999,padding:12,background:"#392d22",color:"white"}}>存档库读取失败，已暂停保存和删除。请检查浏览器存储权限和剩余空间。{" "}
+        <button onClick={()=>{setLibraryError(false);retryLibrary(n=>n+1)}}>重新读取</button>
+      </aside>}
+      {initReview && (
+        <dialog ref={el=>{if(el && !el.open) el.showModal()}} onCancel={e=>e.preventDefault()}
+          aria-label="先攻复核" style={{maxHeight:"80vh",maxWidth:"90vw",borderRadius:10,padding:24}}>
+          <form key={initReview.history.length} onSubmit={e=>{e.preventDefault();reviseInitiative("correct",e.currentTarget)}}>
+            <h3>先攻复核</h3>
+            <p>修改本次加值后点「纠正」。新尝试会重新掷骰。确认后开始第一回合。</p>
+            {initReview.rows.map(({c,step})=><p key={c.cid}>
+              {step.label} {step.initiative?.sourceCid===c.cid &&
+              <label>加值 <input type="number" required step={1} min={-9999} max={9999} style={{width:80}}
+                name={"mod-"+c.cid} defaultValue={step.initiative.modifier}
+                onInput={e=>{const button=e.currentTarget.form?.querySelector<HTMLButtonElement>("[data-accept]");if(button)button.disabled=true}} /></label>}
+            </p>)}
+            <button type="submit">纠正并沿用骰面</button>{" "}
+            <button type="button" onClick={e=>reviseInitiative("new",e.currentTarget.form!)}>新尝试</button>{" "}
+            <button type="button" data-accept onClick={()=>{beginInitiative(initReview.rows,initReview.history);setInitReview(null)}}>确认先攻</button>{" "}
+            <button type="button" onClick={()=>setInitReview(null)}>取消开局</button>
+          </form>
+        </dialog>
+      )}
+      {manualInitDlgOpen && (
+        <ManualInitiativeDialog
+          combatants={combatants}
+          onCancel={() => setManualInitDlgOpen(false)}
+          onConfirm={startManualInitiative}
+        />
+      )}
+
+      {/* 回合开始顺序：再生与持续伤害同时存在时，由用户选先后 */}
+      {startOrderPrompt && (
+        <TurnStartOrderDialog
+          key={JSON.stringify(startOrderPrompt)}
+          prompt={startOrderPrompt}
+          onChoose={choice=>{
+            if (startOrderPrompt.key !== `${round}:${turnOrder[turnIndex]}`) {
+              setStartOrderPrompt(null); return;
+            }
+            if (startOrderPrompt.at==="start") runBoundary("start",choice);
+            else finishTurn(choice);
+          }}
         />
       )}
 
@@ -4167,6 +6765,44 @@ export default function App() {
         }}
       />
     </>
+  );
+}
+
+/** 最近攻击的 FightFlow 执行记录：切换攻击段，点击节点检查骰值与状态差分。 */
+function BattleFlowDialog({ segments, onClose }: { segments: BattleFlowSegment[]; onClose: () => void }) {
+  const [activeId, setActiveId] = useState<number | undefined>(() => segments[segments.length - 1]?.id);
+  const [selected, setSelected] = useState<TraceNode | null>(null);
+  const active = segments.find((s) => s.id === activeId) ?? segments[segments.length - 1];
+  return (
+    <div className="es-overlay" onClick={onClose}>
+      <div className="es-dialog" style={{ width: 1040, height: "82vh", display: "flex", flexDirection: "column", overflow: "hidden" }} onClick={(e) => e.stopPropagation()}>
+        <div className="es-dialog-head">
+          <span className="es-dialog-title">FightFlow 工作流</span>
+          <span className="es-dialog-sub">最近 {segments.length} 次攻击 · 手填骰值不会重新随机</span>
+          <button className="es-dialog-close" onClick={onClose}>×</button>
+        </div>
+        <main className="fl-main">
+          <div className="fl-segs">
+            {segments.length === 0 ? <span className="fl-muted">尚无攻击结算记录</span> : segments.map((s) => (
+              <button key={s.id} className={`fl-seg ${s.id === active?.id ? "active" : ""}`} onClick={() => { setActiveId(s.id); setSelected(null); }}>{s.title}</button>
+            ))}
+          </div>
+          <FlowView trace={active?.trace ?? []} selectedId={selected?.id} onSelect={setSelected} />
+          <section className="fl-detail">
+            <h2>节点详情</h2>
+            {!selected ? <div className="fl-muted">点击上方节点，查看该步输入、骰值与状态差分。</div> : (
+              <div>
+                <div><b>{selected.label}</b> <span className={`fl-tag ${selected.layer}`}>{selected.layer === "special" ? "特例" : "核心"}</span></div>
+                {selected.detail ? <p>{selected.detail}</p> : null}
+                {selected.rolls?.map((r, i) => <div key={i}>骰值：{r.expr} = {r.value}{r.manual ? "（手填/已确认）" : "（随机）"}</div>)}
+                {selected.changes.map((c, i) => <div key={i} className="fl-change">{c.text}</div>)}
+                {selected.changes.length === 0 && !selected.rolls ? <div className="fl-muted">无状态变更</div> : null}
+              </div>
+            )}
+          </section>
+        </main>
+      </div>
+    </div>
   );
 }
 

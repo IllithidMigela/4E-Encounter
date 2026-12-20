@@ -2,6 +2,7 @@
 // 从 CharacterSheet 抽出，人物页与速览页共用同一份实现，保证两页防御数字永远一致。
 import type { Entry } from "../data/types";
 import type { AbilityKey, Character, DefenseBonusSource, DefenseKey } from "./character";
+import { customSum } from "./character";
 import { findBaseItem } from "../lib/baseitems";
 import { itemLevels, enhancementBonusForLevel } from "../lib/levelprices";
 import { hybridTalentGroups, hybridTalentProfTokens, isHybridTalentFeat, resolveHybridOption } from "../lib/hybrid";
@@ -20,15 +21,18 @@ export interface DefenseSource {
   source: string;
 }
 
+/** 各防御加值对象：面板可编辑来源（feat/enhance/armor/shield）+ 显式保留的 other（自定义列合计 + 职业特性自动值）。 */
+type DefenseModsWithOther = Record<DefenseBonusSource, number> & { other: number };
+
 export interface DefenseDerived {
-  acMods: Record<DefenseBonusSource, number>;
-  fortMods: Record<DefenseBonusSource, number>;
-  refMods: Record<DefenseBonusSource, number>;
-  willMods: Record<DefenseBonusSource, number>;
+  acMods: DefenseModsWithOther;
+  fortMods: DefenseModsWithOther;
+  refMods: DefenseModsWithOther;
+  willMods: DefenseModsWithOther;
   /** 职业特性自动加值明细（详情弹窗逐条标注来源，不混进「其他」手动格） */
   classDefSources: Record<DefenseKey, DefenseSource[]>;
-  /** 传给 deriveStats 的最终加值（手动值 + 职业特性自动值） */
-  statDefenseMods: Record<DefenseKey, Record<DefenseBonusSource, number>>;
+  /** 传给 deriveStats 的最终加值（自定义「其他」合计 + 职业特性自动值） */
+  statDefenseMods: Record<DefenseKey, DefenseModsWithOther>;
   /** 生效的 AC 属性替换键（无替换时 undefined） */
   acKey?: AbilityKey;
   /** 原力掠食者：未穿重甲时速度 +1 */
@@ -63,7 +67,10 @@ export function autoDefenseBonuses(c: Character): Record<DefenseKey, Partial<Rec
     }
   }
   if (shield?.kind === "shield" && shield.shield) {
-    out.ac.shield = shield.shield.ac ?? 0;
+    const v = shield.shield.ac ?? 0;
+    out.ac.shield = v;
+    // 万律规则：盾牌加值同时适用于 AC 和反射（轻盾 +1 / 重盾 +2），此前漏掉了反射
+    out.ref.shield = v;
   }
   return out;
 }
@@ -110,6 +117,7 @@ export function magicDefenseEnhance(c: Character, itemMap: Map<string, Entry>): 
 }
 
 // 合并手动加值与装备自动加值：防具/盾牌来源以装备为准（装备决定），其余保留手动录入值
+// （「其他」不在此合并：由 customBonuses.defense 的自定义列合计提供）
 export function mergeDefenseMods(
   _k: DefenseKey,
   manual: Record<DefenseBonusSource, number>,
@@ -120,7 +128,6 @@ export function mergeDefenseMods(
     enhance: auto.enhance ?? manual.enhance ?? 0,
     armor: auto.armor ?? manual.armor ?? 0,
     shield: auto.shield ?? manual.shield ?? 0,
-    other: manual.other ?? 0,
   };
 }
 
@@ -290,6 +297,12 @@ function classDefenseSources(char: Character, ctx: DefenseCtx): Record<DefenseKe
     return { ac: 0, fort: 0, ref: 0, will: 0, source: "" };
   })();
 
+  // 野精灵「野生构造」：在强韧/反射/意志中选择一项获得 +1 种族加值（选择存于 raceChoices）
+  const wild = char.raceChoices?.["野生构造"];
+  const wildFort = wild === "强韧" ? 1 : 0;
+  const wildRef = wild === "反射" ? 1 : 0;
+  const wildWill = wild === "意志" ? 1 : 0;
+
   return {
     ac: [
       { value: armorOfFaith, source: "信仰甲胄" },
@@ -300,14 +313,17 @@ function classDefenseSources(char: Character, ctx: DefenseCtx): Record<DefenseKe
     ].filter((s) => s.value !== 0),
     fort: [
       { value: monkFort, source: "修士宗派（凝息）" },
+      { value: wildFort, source: "野生构造" },
       { value: heart.fort, source: heart.source },
     ].filter((s) => s.value !== 0),
     ref: [
       { value: barbarianAgility, source: "蛮族机敏" },
+      { value: wildRef, source: "野生构造" },
       { value: heart.ref, source: heart.source },
     ].filter((s) => s.value !== 0),
     will: [
       { value: monkWill, source: "修士宗派（石拳）" },
+      { value: wildWill, source: "野生构造" },
       { value: heart.will, source: heart.source },
     ].filter((s) => s.value !== 0),
   };
@@ -323,10 +339,10 @@ export function deriveDefenses(char: Character, ctx: DefenseCtx): DefenseDerived
   (Object.keys(mEnh) as DefenseKey[]).forEach((k) => {
     autoDef[k].enhance = mEnh[k];
   });
-  const acMods = { ...mergeDefenseMods("ac", char.defenseMods.ac, autoDef.ac), other: char.defenseMods.ac.other ?? 0 };
-  const fortMods = { ...mergeDefenseMods("fort", char.defenseMods.fort, autoDef.fort), other: char.defenseMods.fort.other ?? 0 };
-  const refMods = { ...mergeDefenseMods("ref", char.defenseMods.ref, autoDef.ref), other: char.defenseMods.ref.other ?? 0 };
-  const willMods = { ...mergeDefenseMods("will", char.defenseMods.will, autoDef.will), other: char.defenseMods.will.other ?? 0 };
+  const acMods = { ...mergeDefenseMods("ac", char.defenseMods.ac, autoDef.ac), other: customSum(char.customBonuses.defense.ac) };
+  const fortMods = { ...mergeDefenseMods("fort", char.defenseMods.fort, autoDef.fort), other: customSum(char.customBonuses.defense.fort) };
+  const refMods = { ...mergeDefenseMods("ref", char.defenseMods.ref, autoDef.ref), other: customSum(char.customBonuses.defense.ref) };
+  const willMods = { ...mergeDefenseMods("will", char.defenseMods.will, autoDef.will), other: customSum(char.customBonuses.defense.will) };
   const primal = resolvePrimalAspect(char.classFeatureChoices, [ctx.classEntry, ctx.classEntry2]);
   return {
     acMods,
@@ -343,4 +359,16 @@ export function deriveDefenses(char: Character, ctx: DefenseCtx): DefenseDerived
     acKey: acAbilityKey(char, ctx),
     primalPredatorSpeed: primal.startsWith("原力掠食者") && !isHeavyArmor(char) ? 1 : 0,
   };
+}
+
+/** 移动力：种族基础速度 + 各类加值 − 重甲速度减值（护甲自带，自动计入）。
+ *  人物页与速览页共用，保证两页显示同一个数字。 */
+export function speedInfo(char: Character, raceEntry: Entry | undefined, primalSpeed: number): { value: number; text: string } {
+  const armorBase = char.baseItems?.[5] ? findBaseItem(char.baseItems[5]) : undefined;
+  const armorSpeed = armorBase?.kind === "armor" && armorBase.armor ? armorBase.armor.speed : 0;
+  const custom = customSum(char.customBonuses?.speed);
+  const total = char.speedMods.power + char.speedMods.feat + char.speedMods.item + custom + primalSpeed + armorSpeed;
+  const num = parseInt(raceEntry?.speed ?? "", 10);
+  if (Number.isNaN(num)) return { value: 0, text: raceEntry?.speed ?? "—" };
+  return { value: num + total, text: num + total + " 格" };
 }

@@ -100,25 +100,27 @@ export default function CharacterPane(props: Props) {
             <div className="es-char-members">
               {p.members.length === 0 && <div className="es-library-empty">空队伍</div>}
               {p.members.map((m) => {
-                const onFieldCountFor = onFieldCount.get(m.source + "|" + m.name) ?? 0;
+                // 队伍成员可能是改名前的快照；优先按卡片 id 读取角色池里的最新版本。
+                const stats = (m.source === "pc" && m.stats.id ? charPool.find((c) => c.id === m.stats.id) : undefined) ?? m.stats;
+                const onFieldCountFor = onFieldCount.get(m.source + "|" + stats.name) ?? 0;
                 const placed = onFieldCountFor > 0;
                 return (
                   <div
                     key={m.id}
                     className={"es-char-member" + (placed ? " placed" : "")}
-                    onClick={placed ? undefined : () => onPlacePartyMember(p.id, m.stats, m.color)}
+                    onClick={placed ? undefined : () => onPlacePartyMember(p.id, stats, m.color)}
                     title={placed ? "已有一枚在场上：点击不会重复放入，需右下角「＋」显式再放一枚" : "点击把该棋子放上地图"}
                   >
                     <span className="es-char-member-name">
-                      {m.name}
+                      {stats.name}
                       {placed && <span className="es-char-member-badge">已有{onFieldCountFor > 1 ? `×${onFieldCountFor}` : ""}</span>}
                     </span>
-                    <span className="es-char-member-sub">{subtitle(m.stats)}</span>
+                    <span className="es-char-member-sub">{subtitle(stats)}</span>
                     {placed && (
                       <button
                         className="es-char-place"
                         title="已有棋子：显式再放一枚（进入放置模式，点地图放置）"
-                        onClick={(e) => { e.stopPropagation(); onPlacePartyMember(p.id, m.stats, m.color); }}
+                        onClick={(e) => { e.stopPropagation(); onPlacePartyMember(p.id, stats, m.color); }}
                       >
                         ＋
                       </button>

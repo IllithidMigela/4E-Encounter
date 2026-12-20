@@ -1,0 +1,125 @@
+import { readFileSync } from "node:fs";
+import { describe, expect, it } from "vitest";
+import type { Entry } from "../4ebuild/data/types";
+import type { GlanceData } from "../4ebuild/overview/derive";
+import { pcPowerHasAttack, pcPowerToAttack } from "./pcPower";
+
+const glance = {
+  halfLevel: 5,
+  mods: { str: 4, dex: 3, con: 2, int: 1, wis: 5, cha: 6 },
+  attacks: [
+    { ability: "str", total: 9 },
+    { ability: "dex", total: 8 },
+    { ability: "int", total: 6 },
+    { ability: "wis", total: 10 },
+    { ability: "cha", total: 11 },
+  ],
+  damages: [
+    { ability: "str", dice: "1d10", total: 4 },
+    { ability: "dex", dice: "1d8", total: 3 },
+    { ability: "int", dice: "1d6", total: 1 },
+    { ability: "wis", dice: "1d8", total: 5 },
+    { ability: "cha", dice: "1d8", total: 6 },
+  ],
+  enhanceOf: () => 0,
+} as unknown as GlanceData;
+
+function power(actionType: string, attack: string, hit: string, extra = ""): Entry {
+  return {
+    id: `test:${actionType}:${attack}`,
+    name: "测试威能",
+    actionType,
+    range: "近战1",
+    usageZh: "随意",
+    powerKind: "attack",
+    details: `<table class=details><tbody><tr><th>目标：</th><td>一个生物</td></tr>${extra}<tr><th>攻击：</th><td>${attack}</td></tr><tr><th>命中：</th><td>${hit}</td></tr></tbody></table>`,
+  } as Entry;
+}
+
+describe("pcPowerToAttack 动作类型", () => {
+  it.each([
+    ["标准动作", "standard"],
+    ["标准", "standard"],
+    ["移动动作", "move"],
+    ["次要动作", "minor"],
+    ["自由动作", "free"],
+    ["即时中断", "immediate"],
+    ["即时反应", "immediate"],
+    ["即使中断", "immediate"],
+    ["标准反应", "immediate"],
+    ["借机动作", "immediate"],
+    ["无动作", "none"],
+    ["攻击招数<br>&nbsp;&nbsp;标准动作", "standard"],
+  ] as const)("%s → %s", (actionType, kind) => {
+    const result = pcPowerToAttack(power(actionType, "力量 vs. AC", "1[W] + 力量调整值的伤害"), glance);
+    expect(result).toMatchObject({ kind, attack: 9, defense: "ac", damageExpr: "1d10 + 4" });
+  });
+
+  it("无攻击行的辅助威能不进入攻击流程", () => {
+    const p = power("次要动作", "", "");
+    p.details = "<table class=details><tbody><tr><th>效果：</th><td>你获得+2防御加值。</td></tr></tbody></table>";
+    expect(pcPowerHasAttack(p)).toBe(false);
+    expect(pcPowerToAttack(p, glance)).toBeNull();
+  });
+});
+
+describe("pcPowerToAttack 真实威能格式", () => {
+  it("即时反应保留触发条件，并解析多属性攻击与伤害", () => {
+    const p = power(
+      "即时反应",
+      "魅力、力量或感知 vs. 意志",
+      "1[W] + 魅力、力量或感知调整值的伤害。",
+      "<tr><th>触发：</th><td>一个敌人命中你的盟友</td></tr>",
+    );
+    const result = pcPowerToAttack(p, glance);
+    expect(pcPowerHasAttack(p)).toBe(true);
+    expect(result).toMatchObject({
+      kind: "immediate",
+      attack: 11,
+      defense: "will",
+      damageExpr: "1d8 + 6",
+      trigger: "一个敌人命中你的盟友",
+    });
+    expect(result?.effectText).toContain("触发：一个敌人命中你的盟友");
+  });
+
+  it("多属性攻击线上的固定加值计入攻加", () => {
+    const result = pcPowerToAttack(power(
+      "即时反应",
+      "智力，感知或魅力 + 6 vs. 强韧",
+      "2d12 + 智力，感知或魅力调整值的心灵伤害。",
+    ), glance);
+    expect(result).toMatchObject({ attack: 12, defense: "fort", damageExpr: "2d12 + 1", damageType: "psychic" });
+  });
+
+  it("无动作攻击不误算为标准/自由动作，并支持带括号的多属性伤害", () => {
+    const result = pcPowerToAttack(power(
+      "无动作",
+      "力量（投掷武器）或敏捷 vs. AC",
+      "3[W] + 力量（投掷武器）或敏捷调整的伤害",
+      "<tr><th>触发：</th><td>你掷先攻</td></tr><tr><th>要求：</th><td>你必须持用武器</td></tr>",
+    ), glance);
+    expect(result).toMatchObject({ kind: "none", attack: 9, damageExpr: "3d10 + 4", trigger: "你掷先攻" });
+    expect(result?.effectText).toContain("要求：你必须持用武器");
+  });
+
+  it("完整威能库可转换攻击均产生有限攻加、已展开的伤害骰和正确即时动作", () => {
+    const list = JSON.parse(readFileSync(new URL("../../public/data/categories/power.json", import.meta.url), "utf8")) as Entry[];
+    const bad: string[] = [];
+    let scanned = 0;
+    for (const p of list) {
+      if (!pcPowerHasAttack(p)) continue;
+      scanned += 1;
+      const result = pcPowerToAttack(p, glance);
+      if (!result || !Number.isFinite(result.attack)) bad.push(`${p.name}：攻加 ${result?.attack}`);
+      if (result && /\[W\]|力量|敏捷|体质|智力|感知|魅力/.test(result.damageExpr)) {
+        bad.push(`${p.name}：伤害式 ${result.damageExpr}`);
+      }
+      if (result && /^(?:即时|即使)(?:中断|反应)$/.test(p.actionType ?? "") && result.kind !== "immediate") {
+        bad.push(`${p.name}：${p.actionType} → ${result.kind}`);
+      }
+    }
+    expect(scanned).toBeGreaterThan(4000);
+    expect(bad.slice(0, 30)).toEqual([]);
+  });
+});

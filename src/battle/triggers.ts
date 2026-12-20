@@ -1,5 +1,5 @@
 // 批 2-2：触发系统纯函数层（借机双触发源 + 灵气/zone 辅助）
-// 借机：移动离开威胁格 / 使用远程/区域/近程威能时被邻接敌人借机。
+// 借机：移动离开威胁格 / 使用远程/区域威能时被邻接敌人借机。
 // 约定：全部纯函数、不突变入参；骰子经参数注入（d20 返回 1..20，damage 返回掷骰点数）。
 // 复用 engine 的 reachCells/closeBurstCells/affectedIn/centerOf/parseRange/computeDamage/threatCells/threatReachOf
 // 与 resolve 的 applyEffectToCombatant。
@@ -7,12 +7,15 @@ import type { AttackOption, BattlePhase, Combatant, ConditionKey, EffectApplyTar
 import {
   affectedIn,
   auraRadius,
+  centerOf,
   closeBurstCells,
   computeDamage,
   condUntilOf,
-  dealDamage,
+  dealDamageDetailed,
+  defModOf,
   fmtMod,
   isDead,
+  losBlocked,
   parseRange,
   parseTargetSpec,
   sameTeam,
@@ -20,13 +23,16 @@ import {
   threatReachOf,
   zoneCellsOf,
   zonesAt,
+  type DamageOpts,
   type Point,
 } from "../engine";
 import { applyEffectToCombatant } from "./resolve";
+import { attackModOf } from "./conditionRules";
 import { maxDamage, parseDiceExpr } from "../dice";
 
 /** 触发检测上下文（不变数据；App 每次调用时从当前状态装配） */
 export interface TriggerCtx {
+  noDamageMods?:boolean;
   /** 全体参战者（含发起者/移动者） */
   combatants: Combatant[];
   cols: number;
@@ -41,7 +47,7 @@ export interface OAProvoker {
   power: AttackOption;
   /** 移动触发：离开威胁格的步进下标（path 内，0=第一步进入；停点=该步之前所在格） */
   atIndex: number;
-  /** 离开威胁格时的位置（命中即停的落点参考） */
+  /** 发动借机时移动者的位置 */
   fromCell: Point;
   /** DM 裁决标注（目盲/被支配等无法自动判定的敌人） */
   dmNote?: string;
@@ -49,21 +55,31 @@ export interface OAProvoker {
 
 /** 一次借机结算结果 */
 export interface OAResult {
+  rolls?: import("../rollHistory").RollEvent[];
+  manualDamage?: string;
   provoker: OAProvoker;
   enemyName: string;
   d20: number;
   attackBonus: number;
-  /** 被标记目标 → 借机攻击 +2（即目标 -2 惩罚） */
+  /** 旧字段（保留兼容）：4E 被标记不给借机 +2，恒为 0 */
   markedBonus: number;
+  /** P0-9：借机者被标记且目标不是标记来源 → 攻击 -2（值=2） */
+  markedPenalty?: number;
   total: number;
   hit: boolean;
   crit: boolean;
   fumble: boolean;
   defense: number;
   defenseLabel: string;
-  /** 命中后的实际伤害（已按 computeDamage 管线修正；未命中/失手 = 0） */
+  /** 命中后的预览伤害（已按 computeDamage 管线修正；未命中 = 0） */
   damage: number;
-  /** 是否实际生效（命中即停：仅最早命中那一步的借机生效，更晚的步进不触发） */
+  /** 未修正的伤害骰结果（供 applyOaDamage 只走一次目标侧管线） */
+  rawDamage?: number;
+  weakened?:boolean;
+  noDamageMods?:boolean;
+  /** 伤害类型（与 rawDamage 配套） */
+  damageType?: string;
+  /** 命中并结算效果。未命中也消耗动作。 */
   applied: boolean;
 }
 
@@ -86,6 +102,7 @@ function reachOf(a: AttackOption): number {
 
 /** 敌人能否自动结算借机：无助/失去意识/震慑/石化/被支配 不能（被支配标注 DM 裁决）；目盲标注 DM 裁决。 */
 function oaEligible(e: Combatant, dm: string[]): boolean {
+  if (e.conditions.includes("dazed") || e.conditions.includes("surprised")) return false;
   if (e.conditions.some((k) => k === "helpless" || k === "unconscious" || k === "stunned" || k === "petrified")) return false;
   if (e.conditions.includes("dominated")) {
     dm.push(`${e.name} 被支配（DM 裁决是否借机）`);
@@ -115,7 +132,7 @@ function spaceIntersects(pos: Point, size: number, threat: Set<string>): boolean
   return false;
 }
 
-/** 检测移动借机：逐格扫 path，mover 占地与敌人威胁格相交 → 下一步不相交 ⇒ 触发（离开威胁格）。
+/** 离开受威胁的一格就检查，即使目的格依旧邻接。
  * 排除 forced/shift（调用方保证不发：forcedMove 不调本函数，shift 时 oaPlan=[]）。
  * 返回借机触发列表（按步进顺序）。 */
 export function detectMoveOA(mover: Combatant, path: Point[], ctx: TriggerCtx): OAProvoker[] {
@@ -135,13 +152,14 @@ export function detectMoveOA(mover: Combatant, path: Point[], ctx: TriggerCtx): 
     for (let i = 0; i < path.length; i++) {
       const next = path[i];
       const nextHit = spaceIntersects(next, mover.size, threat);
-      if (prevHit && !nextHit) {
+      if (prevHit && (prevSpace.x !== next.x || prevSpace.y !== next.y)) {
         const power = oaPowerOf(e);
         if (power) {
           out.push({ enemyCid: e.cid, power, atIndex: i, fromCell: { ...prevSpace } });
         } else {
           dm.push(`${e.name} 无借机威能（DM 裁决）`);
         }
+        break;
       }
       prevSpace = next;
       prevHit = nextHit;
@@ -152,11 +170,11 @@ export function detectMoveOA(mover: Combatant, path: Point[], ctx: TriggerCtx): 
   return out;
 }
 
-/** 检测威能借机：usePower 且 parseRange(range).type ∈ {ranged, area, close} 且敌人威胁格 ∩ 使用者占地 ≠ ∅ ⇒ 触发。
+/** 检测威能借机：usePower 且 parseRange(range).type ∈ {ranged, area} 且敌人威胁格 ∩ 使用者占地 ≠ ∅ ⇒ 触发。
  * 近战/快步/无射程不触发。 */
 export function detectPowerOA(actor: Combatant, power: AttackOption, ctx: TriggerCtx): OAProvoker[] {
   const pr = parseRange(power.range);
-  if (pr.type !== "ranged" && pr.type !== "area" && pr.type !== "close") return [];
+  if (pr.type !== "ranged" && pr.type !== "area") return [];
   if (!actor.pos) return [];
   const actorCells = occupiedCells(actor);
   const out: OAProvoker[] = [];
@@ -182,8 +200,7 @@ export function detectPowerOA(actor: Combatant, power: AttackOption, ctx: Trigge
 }
 
 /**
- * 统一结算一批借机（统一掷骰）：每个 provoker 独立 d20；命中即停取最小 atIndex。
- * 最早命中步之后的借机（atIndex 更大）不生效（applied=false），只展示骰值。
+ * 同一步的每次借机独立检定。普通命中不终止移动。
  * damage 由调用方注入点数（App 统一掷）；crit 时按威能伤害表达式取最大。 */
 export function settleOABatch(
   provokers: OAProvoker[],
@@ -192,29 +209,37 @@ export function settleOABatch(
   roll: { d20: () => number; damage: (expr: string) => number },
 ): { results: OAResult[]; stopIndex: number | null } {
   const results: OAResult[] = [];
-  let stopIndex: number | null = null;
   for (const p of provokers) {
     const enemy = ctx.combatants.find((c) => c.cid === p.enemyCid);
     if (!enemy) continue;
     const d20 = roll.d20();
     const crit = d20 === 20;
     const fumble = d20 === 1;
-    const markedBonus = target.conditions.includes("marked") ? 2 : 0;
-    const attackBonus = (p.power.attack ?? 0) + markedBonus;
+    // P0-9：被标记 → 攻击非标记来源 -2（旧实现方向相反，已移除目标侧 +2）
+    const markerId = enemy.condUntil?.marked?.markerId;
+    const markerName = markerId ?? enemy.condUntil?.marked?.source;
+    const markedPenalty =
+      enemy.conditions.includes("marked") && markerName && target.cid !== markerName && (markerId || target.name !== markerName) ? 2 : 0;
+    // P0-8：借机者自身的攻击骰修正（效果型 buff）一并计入
+    const attackBonus = (p.power.attack ?? 0) - markedPenalty + attackModOf(enemy);
     const total = d20 + attackBonus;
-    const defense = target[p.power.defense];
+    const defense = target[p.power.defense]+defModOf(target,p.power.defense);
     const hit = crit || (!fumble && total >= defense);
     // 伤害：重击取最大；无伤害表达式 → 仍按注入点数（DM 手填）
     const expr = p.power.damageExpr.trim();
     const exprValid = !!expr && !!parseDiceExpr(expr);
     const raw = hit ? (crit && exprValid ? maxDamage(expr) : roll.damage(expr)) : 0;
-    const dmgResult = raw > 0 ? computeDamage(target, raw, { type: p.power.damageType }) : null;
+    const dmgResult =
+      raw > 0
+        ? computeDamage(target, raw, { noMod:ctx.noDamageMods,type: p.power.damageType, weakened: enemy.conditions.includes("weakened") })
+        : null;
     results.push({
       provoker: p,
       enemyName: enemy.name,
       d20,
       attackBonus,
-      markedBonus,
+      markedBonus: 0,
+      markedPenalty,
       total,
       hit,
       crit,
@@ -222,18 +247,14 @@ export function settleOABatch(
       defense,
       defenseLabel: p.power.defense.toUpperCase(),
       damage: dmgResult ? dmgResult.actual : 0,
+      rawDamage: raw,
+      weakened:enemy.conditions.includes("weakened"),noDamageMods:ctx.noDamageMods,
+      ...(p.power.damageType ? { damageType: p.power.damageType } : {}),
       applied: false,
     });
   }
-  // 命中即停：最早命中步（atIndex 最小）
-  const hits = results.filter((r) => r.hit);
-  if (hits.length > 0) {
-    stopIndex = Math.min(...hits.map((r) => r.provoker.atIndex));
-    for (const r of results) r.applied = r.hit && r.provoker.atIndex === stopIndex;
-  } else {
-    for (const r of results) r.applied = false;
-  }
-  return { results, stopIndex };
+  for (const r of results) r.applied = r.hit;
+  return { results, stopIndex: null };
 }
 
 /** 语义化效果规格 → 可挂载效果（不含强制移动：推拉滑已在地图完成）。
@@ -244,8 +265,8 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
   let has = false;
   // 批 4e：状态/标记呼出的时长 → condUntil 到期清理条目（at 按「开始/结束」映射，与详情页手动加状态一致）。
   // 条目构造统一走 engine.condUntilOf（单一事实来源：source/dur 任一存在才写，source 归属统一在此记录）。
-  const stampCond = (k: ConditionKey, dur?: string) => {
-    const entry = condUntilOf(dur, source);
+  const stampCond = (k: ConditionKey, dur?: string, saveOn?: "end" | "start") => {
+    const entry = condUntilOf(dur, source, saveOn);
     if (!entry) return;
     out.condUntil = { ...(out.condUntil ?? {}), [k]: entry };
   };
@@ -255,7 +276,8 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
       case "prone":
         if (s.condition && !out.conditions.includes(s.condition)) {
           out.conditions.push(s.condition);
-          stampCond(s.condition, s.duration);
+          // P0-5：「豁免终止」写入 condUntil.saveOn，由回合边界掷豁免移除
+          stampCond(s.condition, s.duration, s.saveOn);
           has = true;
         }
         break;
@@ -305,7 +327,7 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
         break;
       case "buff":
         // 批 5：放宽支持 dmgMods（伤害骰修正）与纯 label 描述性条目（额外伤害/支配盟友等条件性效果，挂载供 DM 参考）
-        if (s.defMods || s.atkMods || s.dmgMods !== undefined || s.label) {
+        if (s.defMods || s.atkMods || s.dmgMods !== undefined || s.saveMods !== undefined || s.label) {
           out.effects = out.effects ?? [];
           out.effects.push({
             kind: "buff",
@@ -314,6 +336,7 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
             ...(s.defMods ? { defMods: s.defMods } : {}),
             ...(s.atkMods ? { atkMods: s.atkMods } : {}),
             ...(s.dmgMods !== undefined ? { dmgMods: s.dmgMods } : {}),
+            ...(s.saveMods !== undefined ? { saveMods: s.saveMods } : {}),
             ...(s.duration || s.saveOn ? { duration: s.duration ?? (s.saveOn ? "豁免终止" : undefined) } : {}),
           });
           has = true;
@@ -386,11 +409,26 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
 
 // ---------- 批 2b 预留：灵气 / zone 辅助（纯函数，未接线则零副作用） ----------
 
-/** 灵气覆盖格：以持有者整个空间为中心、半径 radius 的填满区域（近程爆发语义，含自身占地） */
-export function auraCellsOf(holder: Combatant, power: AttackOption, cols: number, rows: number): Set<string> {
+/** 灵气覆盖格：以持有者整个空间为中心、半径 radius 的填满区域（含自身占地）。
+ * P0-11：可选 blocked（障碍）→ 按「持有者中心 → 格中心」效果线过滤，墙后格不计入灵气。 */
+export function auraCellsOf(
+  holder: Combatant,
+  power: AttackOption,
+  cols: number,
+  rows: number,
+  blocked?: Set<string>,
+): Set<string> {
   const r = auraRadius(power.range);
   if (r === null || !holder.pos) return new Set();
-  return closeBurstCells(holder.pos, holder.size, r, cols, rows);
+  const cells = closeBurstCells(holder.pos, holder.size, r, cols, rows);
+  if (!blocked || blocked.size === 0) return cells;
+  const from = centerOf(holder.pos, holder.size);
+  const out = new Set<string>();
+  for (const k of cells) {
+    const [x, y] = k.split(",").map(Number);
+    if (!losBlocked(from, { x, y }, blocked)) out.add(k);
+  }
+  return out;
 }
 
 /** 灵气命中效果（auto=可直接挂载；manual=null → 日志标注 + EffectDialog 兜底） */
@@ -457,6 +495,7 @@ export function auraEnterDetect(
   combatants: Combatant[],
   cols: number,
   rows: number,
+  blocked?: Set<string>,
 ): { owner: Combatant; power: AttackOption }[] {
   const entered = enterCellsOf(from, to, mover.size ?? 1);
   const out: { owner: Combatant; power: AttackOption }[] = [];
@@ -464,7 +503,7 @@ export function auraEnterDetect(
     if (c.cid === mover.cid || !c.pos || c.hp <= 0) continue;
     const aura = (c.attacks ?? []).find((a) => auraRadius(a.range) !== null);
     if (!aura || !auraTriggersOnEnter(aura)) continue;
-    const cells = auraCellsOf(c, aura, cols, rows);
+    const cells = auraCellsOf(c, aura, cols, rows, blocked);
     let enter = false;
     for (const k of entered) {
       if (cells.has(k)) { enter = true; break; }
@@ -482,6 +521,7 @@ export function auraTurnStartTick(
   combatants: Combatant[],
   cols: number,
   rows: number,
+  blocked?: Set<string>,
 ): { aura: AttackOption; inside: Combatant[]; eff: EffectApplyTarget | null } | null {
   if (!holder.pos) return null;
   const aura = (holder.attacks ?? []).find((a) => auraRadius(a.range) !== null);
@@ -491,7 +531,7 @@ export function auraTurnStartTick(
   if ((aura.effectSpecs ?? []).some((s) =>
     s.kind === "auraDamage" || s.kind === "auraHeal" || s.kind === "auraOngoing" || s.kind === "auraCondition",
   )) return null;
-  const cells = auraCellsOf(holder, aura, cols, rows);
+  const cells = auraCellsOf(holder, aura, cols, rows, blocked);
   const spec = parseTargetSpec(aura.target);
   const byCid = new Map(combatants.map((c) => [c.cid, c]));
   const inside = affectedIn(combatants, cells, holder.cid).filter((c) => {
@@ -564,6 +604,7 @@ export function phaseTriggerCheck(
   combatants: Combatant[],
   cols: number,
   rows: number,
+  blocked?: Set<string>,
 ): PhaseTriggerHit[] {
   const out: PhaseTriggerHit[] = [];
   if (!target.pos || target.hp <= 0) return out;
@@ -573,7 +614,7 @@ export function phaseTriggerCheck(
     // --- 灵气回合触发 ---
     for (const power of h.attacks ?? []) {
       if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
-      const cells = auraCellsOf(h, power, cols, rows);
+      const cells = auraCellsOf(h, power, cols, rows, blocked);
       if (affectedIn([target], cells, h.cid).length === 0) continue; // target 的占格与灵气格相交
       const bloodied = h.hp > 0 && h.hp <= h.bloodied;
       for (const spec of power.effectSpecs ?? []) {
@@ -652,6 +693,7 @@ export function ownerTriggerCheck(
   combatants: Combatant[],
   cols: number,
   rows: number,
+  blocked?: Set<string>,
 ): PhaseTriggerHit[] {
   const out: PhaseTriggerHit[] = [];
   if (!holder.pos || holder.hp <= 0) return out;
@@ -659,7 +701,7 @@ export function ownerTriggerCheck(
     if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
     const specs = (power.effectSpecs ?? []).filter((s) => s.kind === "auraCondition" && s.ownerTrigger);
     if (specs.length === 0) continue;
-    const cells = auraCellsOf(holder, power, cols, rows);
+    const cells = auraCellsOf(holder, power, cols, rows, blocked);
     const byCid = new Map(combatants.map((c) => [c.cid, c]));
     const inside = affectedIn(combatants, cells, holder.cid).filter((c) => {
       if (c.hp <= 0) return false;
@@ -719,7 +761,7 @@ export function hitReactionDetect(victim: Combatant, attacker: Combatant, ctx: T
  * 累积到新副本并做死亡判定，返回逐项命中信息供 App 写日志/发 battleBus 事件。不触达 React 状态 / 事件 / 日志。
  * - hits：各命中的 {amount, enemyName, provoker, rollText(完整命中描述)}；
  * - died：结算后是否死亡（怪物/召唤兽由 App 决定离场与级联）。 */
-export function applyOaDamage(victim: Combatant, results: OAResult[], kind: "oa" | "reaction"): {
+export function applyOaDamage(victim: Combatant, results: OAResult[], kind: "oa" | "reaction", damageOpts?: DamageOpts): {
   next: Combatant;
   hits: { amount: number; enemyName: string; provoker: OAProvoker; rollText: string }[];
   died: boolean;
@@ -727,13 +769,17 @@ export function applyOaDamage(victim: Combatant, results: OAResult[], kind: "oa"
   let next = { ...victim };
   const hits: { amount: number; enemyName: string; provoker: OAProvoker; rollText: string }[] = [];
   for (const r of results) {
-    if (!r.applied || r.damage <= 0) continue;
-    dealDamage(next, r.damage);
+    if (!r.applied || (r.rawDamage??r.damage) <= 0) continue;
+    // 只走一次目标侧管线：rawDamage 未修正 + 类型；无 rawDamage（旧数据）回退到已修正的 damage
+    const {result}=dealDamageDetailed(next,r.rawDamage??r.damage,r.rawDamage!==undefined?
+      {...damageOpts,type:r.damageType,weakened:r.weakened??damageOpts?.weakened,noMod:damageOpts?.noMod??r.noDamageMods}
+      :{noMod:true});
+    if(result.actual<=0)continue;
     // 与 App 原文案逐字一致：reaction 含【威能名】，oa 不含
     const actionPre = kind === "reaction" ? `被命中反应【${r.provoker.power.name}】` : `借机攻击`;
     const rollText =
-      `${r.enemyName} 对 ${victim.name} ${actionPre}：d20 ${r.d20} ${fmtMod(r.attackBonus)} = ${r.total} vs ${r.defenseLabel} ${r.defense}，命中 ${r.damage} 点伤害（HP ${next.hp}/${next.maxHp}）。`;
-    hits.push({ amount: r.damage, enemyName: r.enemyName, provoker: r.provoker, rollText });
+      `${r.enemyName} 对 ${victim.name} ${actionPre}：d20 ${r.d20} ${fmtMod(r.attackBonus)} = ${r.total} vs ${r.defenseLabel} ${r.defense}，命中 ${result.actual} 点伤害（HP ${next.hp}/${next.maxHp}）。`;
+    hits.push({ amount: result.actual, enemyName: r.enemyName, provoker: r.provoker, rollText });
   }
   return { next, hits, died: isDead(next) };
 }

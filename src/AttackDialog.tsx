@@ -1,17 +1,30 @@
+import {damagePackets,sumDamage} from "./battle/damagePackets";
+import { referencedPlan, withSegmentDamage, submittedParts } from "./attackDamagePreview";
+import {splitSlots, planAttack, type PlannedAttack, type SegStats} from "./attackPlan";
+import { priorAttacks, recoverAttack, type RollBranch } from "./rollBranches";
 // 攻击结算条（底部固定、非模态，替代弹窗）——批1 核心 UI：
 // 默认态只显示「目标 | d20+攻加+调整 → 总计 vs 防御 | 命中/未命中/重击/失手 | 伤害」+ 一个「应用」按钮；
 // 右上角威能名+范围（点击展开原文）；调整折叠抽屉（8 情境调整值+伤害表达式+重掷+目标勾选，默认收起）；
 // 目标行编辑（点行展开改骰值/伤害，近程/区域共享伤害标「共享」，整体重掷）；
 // 「本次手动」单次跳过自动判定；Enter=应用、Esc=取消；应用后并入日志作为单个 undo 单元（App 侧保证）。
-import { useEffect, useMemo, useState } from "react";
-import type { AttackOption, AttackSegment, Combatant, DefenseKey, TargetResolution } from "./types";
-import { DEFENSE_LABEL, CONDITION_LABEL } from "./types";
+import { useLayoutEffect, useEffect, useMemo, useState } from "react";
+import type { AttackOption, AttackSegment, Combatant, TargetResolution } from "./types";
+import { DEFENSE_LABEL, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "./types";
+import type { DamageType } from "./types";
 import type { AutoSettings } from "./uiPrefs";
-import { exprBonus, formatDiceParts, maxDamage, parseDiceExpr, rollD20, rollDiceExpr } from "./dice";
-import { fmtMod, parseRange, defModOf, grantsCA, isRunning, computeDamage } from "./engine";
+import { formatDiceParts, maxDamage, parseDiceExpr } from "./dice";
+import { RollHistory, describeRoll, type RollEvent, type Take } from "./rollHistory";
+import { fmtMod, parseRange, defModOf, computeDamage } from "./engine";
 import type { CoverLevel } from "./engine";
+import { attackAdjustmentsOf, attackModOf, damageModOf } from "./battle/conditionRules";
 
 export interface AttackResolution {
+  adjustments?:{
+    modifiers:Record<string,boolean>;
+    hits:Record<string,boolean>;
+    segmentHits:Record<string,(boolean|undefined)[]>;
+  };
+  dice?: RollEvent[];
   attack: AttackOption;
   /** 首个目标的 d20（用于日志展示；逐目标值见 targets[i].roll） */
   d20: number | null;
@@ -35,8 +48,10 @@ const MODIFIERS: { key: string; label: string; value: number; tooltip?: string }
   { key: "restrained", label: "攻击者束缚", value: -2, tooltip: "攻击者束缚 -2" },
   { key: "cover", label: "目标部分掩护", value: -2, tooltip: "目标有部分掩护 -2" },
   { key: "superCover", label: "目标超级掩护", value: -5, tooltip: "目标有超级掩护 -5" },
-  { key: "conceal", label: "目标部分隐蔽", value: -2, tooltip: "目标有部分隐蔽（只适用于近程和远程）-2" },
-  { key: "totalConceal", label: "目标全隐蔽", value: -5, tooltip: "目标有全隐蔽（只适用于近程和远程）-5" },
+  { key: "conceal", label: "目标部分隐蔽", value: -2, tooltip: "目标有部分隐蔽（只适用于近战和远程）-2" },
+  { key: "totalConceal", label: "目标全隐蔽", value: -5, tooltip: "目标有全隐蔽（只适用于近战和远程）-5" },
+  { key: "targetProne", label: "目标倒地（远程）", value: -2, tooltip: "目标倒地：对非邻接的远程攻击视为 +2 防御 → 攻击 -2" },
+  { key: "marked", label: "被标记（非来源）", value: -2, tooltip: "攻击者被标记：攻击非标记来源 -2" },
   { key: "maxRange", label: "最大射程", value: -2, tooltip: "最大射程（只适用于武器攻击）-2" },
   { key: "running", label: "奔跑", value: -5, tooltip: "攻击者正在奔跑（直到其下回合开始）-5" },
 ];
@@ -99,15 +114,20 @@ function effectSummary(attack: AttackOption): string[] {
   });
 }
 
-/** 批 3 · 伤害格子：显示「裸伤害」，当存在抗力/易伤/免疫/虚弱/虚体修正时补充「→ 实扣 N」说明。 */
-function DmgCell({ eff }: { eff: { raw: number; eff: number; adj: string[] } }) {
+/** 批 3 · 伤害格子：显示「裸伤害」，当存在伤害修正时补充「→ 实扣 N」说明。
+ * B4：同时显示伤害类型与伤害骰修正（骰值 + 修正），保证界面值与实扣同源。 */
+function DmgCell({ eff, half }: { eff: { raw: number; eff: number; adj: string[]; type?: string; dmgMod?: number; absorbed?: number }; half?: boolean }) {
   const diff = eff.eff !== eff.raw;
+  const typeLabel = eff.type ? DAMAGE_TYPE_LABEL[eff.type as DamageType] ?? eff.type : "";
   return (
     <span className="es-settle-row-dmg">
       {eff.raw} 伤害
+      {eff.dmgMod ? `（骰 ${eff.raw - eff.dmgMod} ${fmtMod(eff.dmgMod)}）` : ""}
+      {typeLabel ? ` ${typeLabel}` : ""}
+      {half ? "（失手半伤）" : ""}
       {diff && (
         <span className="es-settle-row-adj">
-          （{eff.adj.join(" · ")}→ 实扣 {eff.eff}）
+          （{[...eff.adj, ...(eff.absorbed ? [`临时生命-${eff.absorbed}`] : [])].join(" · ")}→ 实扣 {eff.eff}）
         </span>
       )}
     </span>
@@ -115,6 +135,9 @@ function DmgCell({ eff }: { eff: { raw: number; eff: number; adj: string[] } }) 
 }
 
 interface Props {
+  review?:AttackResolution;
+  branches?: RollBranch[];
+  resolvedBranches?:Set<string>;
   attacker: Combatant;
   attack: AttackOption;
   /** 瞄准点选计算出的受影响目标（近战/远程为单目标） */
@@ -124,6 +147,10 @@ interface Props {
   locked?: boolean;
   /** 逐目标掩护等级（批 2-4）：auto.mods 打开时自动勾选部分/超级掩护调整值 */
   cover?: Record<string, CoverLevel>;
+  /** P0-9：逐目标是否被夹击（由 App 用 flankingAllyOf 计算） */
+  flanking?: Record<string, boolean>;
+  /** P0-9：逐目标隐蔽等级（迷雾/隐形，由 App 计算；DM 可取消勾选） */
+  conceal?: Record<string, "partial" | "total">;
   /** 自动化设置（批1：A 攻击判定组驱动本条的自动/手动形态） */
   auto: AutoSettings;
   /** 全员数据栏展开高度偏移（结算条固定于其上方） */
@@ -140,7 +167,49 @@ interface TargetRoll {
 }
 
 /** 近程/区域：全体共享一次伤害骰（行首标「共享」） */
-export default function AttackDialog({ attacker, attack, targets, rangeText, locked = false, cover = {}, auto, rosterOpen = false, onResolve, onClose }: Props) {
+function FaceInput({value,commit}:{value?:number;commit:(v:number)=>void}){
+  return <input key={value??"empty"} style={{width:56}} type="number" min={1} max={20}
+    placeholder="1–20" defaultValue={value??""}
+    onKeyDown={e=>{
+      if(e.key==="Enter"){e.preventDefault();e.stopPropagation();e.currentTarget.blur();}
+    }}
+    onBlur={e=>{
+      const v=e.currentTarget.valueAsNumber;
+      if(Number.isInteger(v)&&v>=1&&v<=20){
+        if(v!==value)commit(v);
+      }else e.currentTarget.value=String(value??"");
+    }}/>;
+}
+
+type Replay={book:RollHistory; branch:string; choice:"correct"|"new"};
+export default function AttackDialog(props:Props) {
+  const [replay,setReplay]=useState<Replay>();
+  const [error,setError]=useState("");
+  const choices=useMemo(()=>priorAttacks(props.branches??[],props.attacker.cid,props.attack.key).filter(c=>!props.resolvedBranches?.has(c.id)),
+    [props.branches,props.resolvedBranches,props.attacker.cid,props.attack.key]);
+  const plan = useMemo(()=>planAttack(props.attack, props.attacker.attacks, props.targets.length),
+    [props.attack, props.attacker.attacks, props.targets.length]);
+  if(typeof plan==="string")return <div role="alert" style={{position:"fixed",bottom:20,left:"10%",right:"10%",zIndex:9999,background:"#202638",color:"white",padding:18}}>
+    <strong>无法结算多段攻击</strong> {plan} <button onClick={props.onClose}>取消</button>
+  </div>;
+  if(props.review || replay || !choices.length)return <AttackPanel {...props} attack={plan} originalAttack={props.attack} replay={replay}/>;
+  const latest=choices[0];
+  return <div role="dialog" aria-label="撤回后的攻击" style={{position:"fixed",bottom:20,left:"10%",right:"10%",zIndex:9999,background:"#202638",color:"white",padding:18,maxHeight:"50vh",overflow:"auto"}}>
+    <strong>{props.attacker.name} · {props.attack.name} · 选择撤回后的处理方式</strong>
+    <p>纠正沿用相同目标、段和用途的适用骰面。新尝试重新掷骰。</p>
+    <button onClick={()=>setReplay({book:new RollHistory(),branch:latest.id,choice:"new"})}>新尝试</button>
+    <button onClick={props.onClose}>取消</button>
+    {error && <p role="alert">{error}</p>}
+    {choices.map(c=><section key={c.id}>
+      <button onClick={()=>{try{setReplay({book:recoverAttack(c.dice),branch:c.id,choice:"correct"})}
+        catch{setError("原骰记录无法核验，已阻止复用。")}}}>纠正第{c.round}轮操作</button>
+      <details><summary>查看原记录 · {c.id.slice(0,8)}</summary>{c.label}</details>
+    </section>)}
+  </div>;
+}
+
+const emptyMap={};
+function AttackPanel({ review,replay, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption; replay?:Replay}) {
   const A = auto.attack;
   // 任一关键环节关闭自动 → 本次默认进手动模式（结算条展开输入项）；「本次手动」按钮也可随时切入
   const [manual, setManual] = useState<boolean>(!A.roll || !A.hit || !A.damage || !A.mods);
@@ -148,39 +217,48 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
   const [dmgText, setDmgText] = useState("");
   const [checked, setChecked] = useState<Set<string>>(new Set());
   // 召唤兽「你的等级 + N」：攻加值需手填，默认取 0
-  const [bonus, setBonus] = useState(attack.attack ?? 0);
-  const [bonusText, setBonusText] = useState(String(attack.attack ?? 0));
+  const [bonus, setBonus] = useState(review?.attackBonus ?? attack.attack ?? 0);
+  const [bonusText, setBonusText] = useState(String(review?.attackBonus ?? attack.attack ?? 0));
+  // 攻击射程类型（倒地战斗优势/隐蔽/副手等规则的适用判断）
+  const rangeType = useMemo(() => parseRange(attack.range).type, [attack.range]);
   // 可由棋子状态确定性推导的情境调整值：自动模式打开时自动勾选（仍可手动取消）
-  const autoMods = useMemo(() => {
-    const s = new Set<string>();
-    if (attacker.conditions.includes("prone")) s.add("prone");
-    if (attacker.conditions.includes("restrained")) s.add("restrained");
-    if (isRunning(attacker)) s.add("running"); // 批 3-3b：奔跑中攻击骰 -5
-    const adv =
-      targets.length > 0 &&
-      targets.every(
-        (t) =>
-          t.conditions.some((k) => k === "surprised" || k === "unconscious" || k === "helpless" || k === "stunned") ||
-          grantsCA(t), // 批 3-3b：目标处于奔跑等状态时提供战斗优势
-      );
-    if (adv) s.add("combatAdv");
-    // 批 2-4：掩护自动勾选（部分 -2 / 超级 -5；取最严者，DM 可手动取消）
-    for (const t of targets) {
-      const lv = cover[t.cid];
-      if (lv === "superior") s.add("superCover");
-      else if (lv === "partial") s.add("cover");
-    }
-    return s;
-  }, [attacker, targets, cover]);
-  const [mods, setMods] = useState<Set<string>>(A.mods ? autoMods : new Set());
+  // P0-8/P0-9：条件规则、夹击、标记、隐蔽统一走 battle/conditionRules（单一事实表）。
+  const [overrides,setOverrides]=useState<Record<string,boolean>>(review?.adjustments?.modifiers??{});
+  const byTarget=useMemo(()=>{
+    const selected=targets.filter(t=>checked.has(t.cid));
+    const input={attacker,targets:selected,rangeType,flanking,conceal};
+    const marked=attackAdjustmentsOf(input).parts.some(p=>p.key==="marked");
+    return selected.map(t=>{
+      const keys=new Set<string>();
+      if(A.mods){
+        if(auto.life.condMods){
+          for(const p of attackAdjustmentsOf({...input,targets:[t]}).parts)
+            if(p.key!=="marked" || marked)keys.add(p.key);
+        }
+        if(cover[t.cid]==="superior")keys.add("superCover");
+        if(cover[t.cid]==="partial")keys.add("cover");
+      }
+      const parts=MODIFIERS.filter(m=>overrides[m.key]??keys.has(m.key));
+      return {name:t.name,parts,total:parts.reduce((v,m)=>v+m.value,0)};
+    });
+  },[targets,checked,attacker,rangeType,flanking,conceal,cover,A.mods,auto.life.condMods,overrides]);
+  const modCount=(key:string)=>byTarget.filter(t=>t.parts.some(m=>m.key===key)).length;
   // 每个目标独立的 d20 掷骰（自动模式打开即掷；手动模式留空由 DM 填）
   const [rolls, setRolls] = useState<Record<string, TargetRoll>>({});
   // 手动模式：DM 手填的 d20 值（覆盖自动掷骰）
-  const [rollManual, setRollManual] = useState<Record<string, number>>({});
   // 手动模式：逐目标伤害输入 / 共享伤害输入 / 命中覆盖
-  const [dmgManual, setDmgManual] = useState<Record<string, string>>({});
-  const [sharedManual, setSharedManual] = useState("");
-  const [hitOverride, setHitOverride] = useState<Record<string, boolean>>({});
+  const [book] = useState(()=>review?.dice?.length ? recoverAttack(review.dice) : replay?.book ?? new RollHistory());
+  const [take,setTake] = useState<Take>("new");
+  const attackKey = (cid:string,n=1) => JSON.stringify(["攻击",cid,n]);
+  const damageKey = (cid:string,n=1) => JSON.stringify(["伤害",cid,n]);
+  const sharedKey = JSON.stringify(["共享伤害"]);
+  const previousAmount=(key:string)=>{
+    const event=book.current(key);
+    return event?.operation==="amount" ? String(event.total) : "";
+  };
+  const [dmgManual, setDmgManual] = useState<Record<string, string>>(()=>Object.fromEntries(targets.map(c=>[c.cid,previousAmount(damageKey(c.cid))])));
+  const [sharedManual, setSharedManual] = useState(()=>previousAmount(sharedKey));
+  const [hitOverride, setHitOverride] = useState<Record<string, boolean>>(review?.adjustments?.hits??{});
   // 目标行编辑展开的 cid（null = 收起）
   const [rowEdit, setRowEdit] = useState<string | null>(null);
   // 伤害骰预览：独立伤害逐命中目标掷一次；共享伤害全体掷一次（重击取最大）
@@ -189,55 +267,8 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
   // 重掷伤害骰的版本号：递增即重新掷骰
   const [dmgVer, setDmgVer] = useState(0);
 
-  // 多重攻击（批 4-4a）：逐段统计（每段独立攻加/防御/伤害表达式；同威能多次 = 各段同统计）
-  interface SegStats {
-    label?: string;
-    attackBonus: number;
-    defense: DefenseKey;
-    damageExpr: string;
-    /** 该段引用的威能显式重击表达式（批 6）：重击伤害取 critExpr 最大 */
-    critExpr?: string;
-  }
-
-  /** 效果型引用多重（multiRefs）：在攻击者攻击列表中解析引用 → 合成「虚拟多重攻击」（保留原名/频率/效果，攻击数据取引用威能）。
-   * 解析失败回退原威能（保持效果路径 → DM 裁决）。 */
-  const workingAttack = useMemo<AttackOption & { segRefs?: SegStats[] }>(() => {
-    const refs = attack.multiRefs ?? [];
-    if (refs.length === 0) return attack;
-    const segRefs: SegStats[] = [];
-    for (const ref of refs) {
-      const found = attacker.attacks.find(
-        (a) => a.attack !== null && !!a.damageExpr && a.name.replace(/（[^）]*）/g, "").includes(ref.name),
-      );
-      if (!found) return attack;
-      for (let i = 0; i < ref.count; i++) {
-        segRefs.push({
-          label: found.name.replace(/（[^）]*）/g, ""),
-          attackBonus: found.attack ?? 0,
-          defense: found.defense,
-          damageExpr: found.damageExpr,
-          critExpr: found.critExpr,
-        });
-      }
-    }
-    return {
-      ...(attacker.attacks.find((a) => a.key === attack.key && a.attack !== null) ?? attack),
-      key: attack.key,
-      name: attack.name,
-      kind: attack.kind,
-      freq: attack.freq,
-      effectText: attack.effectText,
-      effectSpecs: attack.effectSpecs,
-      coverage: attack.coverage,
-      unparsed: attack.unparsed,
-      multiHits: segRefs.length,
-      multiCond: false,
-      segRefs,
-    };
-  }, [attack, attacker.attacks]);
-
+  const workingAttack = attack;
   const isEffect = workingAttack.attack === null && !workingAttack.attackVar;
-  const rangeType = useMemo(() => parseRange(attack.range).type, [attack.range]);
   const independentDmg = rangeType === "melee" || rangeType === "ranged" || rangeType === "none";
 
   // 多重攻击段数（条件多重：仅当威能只以一个生物为目标时触发）
@@ -245,14 +276,15 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
     if (isEffect) return 1;
     const mh = workingAttack.multiHits ?? 0;
     if (mh <= 1) return 1;
-    if (workingAttack.multiCond && checked.size !== 1) return 1;
+    if (workingAttack.multiCond && (review ? !review.targets.some(t=>t.segments?.length) : checked.size !== 1)) return 1;
     return mh;
-  }, [isEffect, workingAttack, checked]);
+  }, [isEffect, workingAttack, checked, review]);
+  const slot = useMemo(()=>splitSlots(review?.targets,effHits),[review,effHits]);
 
   /** 每段统计（effHits>1 时生效）：引用多重取各段引用数据；同威能多次各段同统计 */
   const segPlan = useMemo<SegStats[] | null>(() => {
     if (effHits <= 1) return null;
-    if (workingAttack.segRefs) return workingAttack.segRefs.slice(0, effHits);
+    if (workingAttack.segRefs) return referencedPlan(workingAttack.segRefs.slice(0, effHits),workingAttack.damageExpr,dmgText);
     return Array.from({ length: effHits }, () => ({
       attackBonus: workingAttack.attack ?? 0,
       defense: workingAttack.defense,
@@ -264,9 +296,9 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
   // 多重攻击：逐目标逐段的 d20 掷骰（打开即掷，目标/段数变化取前 N 段）
   const [segRolls, setSegRolls] = useState<Record<string, TargetRoll[]>>({});
   // 手动模式：逐段 d20 输入 / 命中覆盖 / 伤害输入
-  const [segManualRoll, setSegManualRoll] = useState<Record<string, (number | undefined)[]>>({});
-  const [segHitOverride, setSegHitOverride] = useState<Record<string, (boolean | undefined)[]>>({});
-  const [segDmgManual, setSegDmgManual] = useState<Record<string, (number | undefined)[]>>({});
+  const [segHitOverride, setSegHitOverride] = useState<Record<string, (boolean | undefined)[]>>(review?.adjustments?.segmentHits??{});
+  const [segDmgManual, setSegDmgManual] = useState<Record<string, string[]>>(()=>Object.fromEntries(targets.map(c=>
+    [c.cid,Array.from({length:attack.multiHits??1},(_,i)=>previousAmount(damageKey(c.cid,i+1)))]))); 
   // 多重攻击：逐段自动伤害骰（重掷通过 dmgVer 触发）
   const [segDmg, setSegDmg] = useState<Record<string, DmgRoll[]>>({});
 
@@ -275,55 +307,62 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
   useEffect(() => {
     setChecked(new Set(targets.map((c) => c.cid)));
     if (isEffect) return;
-    if (!A.roll) return; // 关闭自动掷骰：d20 留空由 DM 填
+    setDmgText(review?.damageExpr??workingAttack.damageExpr);
+    const initialFace=(key:string)=>A.roll ? book.read(key,"1d20")?.total : book.current(key)?.total;
     const r: Record<string, TargetRoll> = {};
     const maxHits = workingAttack.multiHits ?? 1;
     const seg: Record<string, TargetRoll[]> = {};
     for (const c of targets) {
-      const d = rollD20();
-      r[c.cid] = { roll: d.total, isCrit: d.nat20 === true, isFumble: d.nat1 === true };
+      const d = initialFace(attackKey(c.cid));
+      if(d!==undefined)
+      r[c.cid] = { roll:d, isCrit:d===20, isFumble:d===1 };
       if (maxHits > 1) {
         const arr: TargetRoll[] = [];
         for (let i = 0; i < maxHits; i++) {
-          const sd = rollD20();
-          arr.push({ roll: sd.total, isCrit: sd.nat20 === true, isFumble: sd.nat1 === true });
+          const sd = initialFace(attackKey(c.cid,i+1));
+          if(sd===undefined)continue;
+          arr[i]={roll:sd,isCrit:sd===20,isFumble:sd===1};
         }
         seg[c.cid] = arr;
       }
     }
     setRolls(r);
     if (maxHits > 1) setSegRolls(seg);
-    setDmgText(workingAttack.damageExpr);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const modTotal = useMemo(() => MODIFIERS.filter((m) => mods.has(m.key)).reduce((s, m) => s + m.value, 0), [mods]);
-
+  // P0-8：已挂载效果的攻击骰/伤害骰修正与情境调整一并进入计算（可在抽屉看到来源）
+  const effectAtkMod = attackModOf(attacker);
+  const effectDmgMod = damageModOf(attacker);
+  /** 进入命中判定的调整值合计（情境 + 效果），同时写进 TargetResolution.modTotal 供日志追溯 */
+  const totalMod = (byTarget[0]?.total??0) + effectAtkMod;
+  // 自动调整来源说明（B4：所有自动修正都能在结算条看到来源）
+  const autoAdj={parts:byTarget.flatMap(t=>t.parts.map(m=>({label:t.name+" "+m.label+" "+fmtMod(m.value)})))};
+  const halfOnMiss = attack.halfDamageOnMiss === true;
   // 单个目标的命中判定（d20 可由 DM 编辑/覆盖）；多重攻击逐段独立判定
   const targetResults: TargetResolution[] = useMemo(() => {
     if (isEffect) return [];
     return targets
       .filter((c) => checked.has(c.cid))
       .map((c, ti) => {
+        const totalMod=byTarget[ti].total+effectAtkMod;
         // 多重攻击：逐段独立掷骰
         if (effHits > 1 && segPlan) {
           // 批 5：分目标多重攻击（multiSplit）：「对一个目标做一次X攻击，且对另一个目标做一次Y攻击」
           // 第 i 个被选中的目标只结算第 i 段（第 i 段打第 i 个目标）；目标数超过段数的多余目标不参与段结算。
-          // gi = 该段在 segPlan 中的真实下标（分目标=ti；同目标连击=si）。
           const split = workingAttack.multiSplit === true;
-          const splitPlan = split ? segPlan.slice(ti, ti + 1) : segPlan;
-          const splitOffset = split ? ti : 0;
+          const splitOffset = split ? (slot?.(c.cid,ti) ?? effHits) : 0;
+          const splitPlan = split ? segPlan.slice(splitOffset, splitOffset + 1) : segPlan;
           const segments: AttackSegment[] = splitPlan
             .map((sp, si): AttackSegment | null => {
               const gi = si + splitOffset;
               const r = segRolls[c.cid]?.[gi];
-              const manualRoll = segManualRoll[c.cid]?.[gi];
-              const rollVal = r ? r.roll : manualRoll;
+              const rollVal = r?.roll;
               if (rollVal === undefined) return null; // 手动模式尚未填 d20
-              const isCrit = r ? r.isCrit : rollVal === 20;
-              const isFumble = r ? r.isFumble : rollVal === 1;
-              const segTotal = rollVal + sp.attackBonus + modTotal;
-              const defVal = c[sp.defense] + defModOf(c, sp.defense); // 批 3-3b：目标防御修正
+              const isCrit = A.critFail && (r ? r.isCrit : rollVal === 20);
+              const isFumble = A.critFail && (r ? r.isFumble : rollVal === 1);
+              const segTotal = rollVal + sp.attackBonus + totalMod;
+              const defVal = c[sp.defense] + defModOf(c, sp.defense);
               let hit = isCrit || (!isFumble && segTotal >= defVal);
               const ov = segHitOverride[c.cid]?.[gi];
               if (ov !== undefined) hit = ov;
@@ -332,11 +371,11 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
                 label: sp.label,
                 roll: rollVal,
                 attackBonus: sp.attackBonus,
-                modTotal,
+                modTotal: totalMod,
                 total: segTotal,
                 hit,
-                crit: isCrit,
-                fumble: isFumble,
+                crit: hit && isCrit,
+                fumble: !hit && isFumble,
                 damage: 0, // 在 dmgResults 中填充
                 damageParts: [],
                 defense: defVal,
@@ -354,7 +393,7 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
             fumble: segments.some((x) => x.fumble),
             roll: s0.roll,
             attackBonus: s0.attackBonus,
-            modTotal,
+            modTotal: totalMod,
             total: s0.total,
             damageTotal: 0, // 在 dmgResults 中填充
             defense: s0.defense,
@@ -363,24 +402,23 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
           };
         }
         const r = rolls[c.cid];
-        const manualRoll = rollManual[c.cid];
-        const rollVal = r ? r.roll : manualRoll;
+        const rollVal = r?.roll;
         if (rollVal === undefined) return null; // 手动模式尚未填 d20
-        const isCrit = r ? r.isCrit : rollVal === 20;
-        const isFumble = r ? r.isFumble : rollVal === 1;
-        const total = rollVal + bonus + modTotal;
-        const defVal = c[attack.defense] + defModOf(c, attack.defense); // 批 3-3b：目标防御修正（全防御/奔跑等）
+        const isCrit = A.critFail && (r ? r.isCrit : rollVal === 20);
+        const isFumble = A.critFail && (r ? r.isFumble : rollVal === 1);
+        const total = rollVal + bonus + totalMod;
+        const defVal = c[attack.defense] + defModOf(c, attack.defense);
         let hit = isCrit || (!isFumble && total >= defVal);
         if (hitOverride[c.cid] !== undefined) hit = hitOverride[c.cid];
         return {
           cid: c.cid,
           name: c.name,
           hit,
-          crit: isCrit,
-          fumble: isFumble,
+          crit: hit && isCrit,
+          fumble: !hit && isFumble,
           roll: rollVal,
           attackBonus: bonus,
-          modTotal,
+          modTotal: totalMod,
           total,
           damageTotal: 0, // 在 dmgResults 中填充
           defense: defVal,
@@ -388,7 +426,7 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
         };
       })
       .filter((t): t is TargetResolution => t !== null);
-  }, [isEffect, targets, checked, rolls, bonus, modTotal, attack.defense, rollManual, hitOverride, effHits, segPlan, segRolls, segManualRoll, segHitOverride, workingAttack]);
+  }, [isEffect, targets, checked, rolls, bonus, byTarget, effectAtkMod, attack.defense, hitOverride, effHits, segPlan, slot, segRolls, segHitOverride, workingAttack, A.critFail, attacker, rangeType]);
 
   const hitTargets = useMemo(() => targetResults.filter((t) => t.hit), [targetResults]);
   // 命中键（含多段逐段命中状态）：作为自动伤害骰的触发依赖
@@ -400,9 +438,15 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
   /** 重击伤害（批 6）：威能带显式重击表达式（critExpr）时取该表达式最大；否则取普通伤害表达式最大 */
   const critDamageOf = (base: string, ce?: string) => maxDamage((ce ?? "").trim() ? ce! : base);
 
+  /** 需要掷伤害的目标：命中者 + （失手半伤时）未命中者 */
+  const damageTargets = useMemo(
+    () => (halfOnMiss ? targetResults : hitTargets),
+    [halfOnMiss, targetResults, hitTargets],
+  );
+
   // 自动掷伤害（auto.damage 开启时）
-  useEffect(() => {
-    if (isEffect || !A.damage || !text || !parseDiceExpr(text) || hitTargets.length === 0) {
+  useLayoutEffect(() => {
+    if (isEffect || !A.damage || !text || !parseDiceExpr(text) || damageTargets.length === 0) {
       setDmgRolls(null);
       setSegDmg({});
       return;
@@ -410,132 +454,140 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
     if (effHits > 1 && segPlan) {
       // 多段：逐目标逐段独立掷伤害
       const byT: Record<string, DmgRoll[]> = {};
-      for (const t of hitTargets) {
+      for (const t of damageTargets) {
         if (!t.segments) continue;
-        byT[t.cid] = t.segments.map((sg) => {
+        byT[t.cid] = [];
+        for (const sg of t.segments) {
+          if (!sg.hit && !halfOnMiss) continue;
           const expr = segPlan[sg.n - 1]?.damageExpr ?? text;
-          if (!parseDiceExpr(expr)) return { total: 0, parts: [] };
-          return sg.crit ? { total: critDamageOf(expr, segPlan[sg.n - 1]?.critExpr), parts: [] } : rollDiceExpr(expr) ?? { total: 0, parts: [] };
-        });
+          byT[t.cid][sg.n-1] = sg.crit ? { total: critDamageOf(expr, segPlan[sg.n - 1]?.critExpr), parts: [] } :
+            book.read(damageKey(t.cid,sg.n),expr) ?? {total:0,parts:[]};
+        }
       }
+      setDmgRolls(null);
       setSegDmg(byT);
       return;
     }
     if (independentDmg) {
       const byTarget: Record<string, DmgRoll> = {};
-      for (const t of hitTargets) {
-        byTarget[t.cid] = t.crit ? { total: critDamageOf(text, workingAttack.critExpr), parts: [] } : rollDiceExpr(text) ?? { total: 0, parts: [] };
+      for (const t of damageTargets) {
+        byTarget[t.cid] = t.crit ? { total: critDamageOf(text, workingAttack.critExpr), parts: [] } : book.read(damageKey(t.cid),text) ?? { total: 0, parts: [] };
       }
       setDmgRolls({ byTarget, shared: null });
     } else {
-      const allCrit = hitTargets.every((t) => t.crit);
+      const allCrit = damageTargets.every((t) => t.crit);
       if (allCrit) setDmgRolls({ byTarget: {}, shared: { total: critDamageOf(text, workingAttack.critExpr), parts: [] } });
       else {
-        const r = rollDiceExpr(text);
+        const r = book.read(sharedKey,text);
         setDmgRolls({ byTarget: {}, shared: r ? { total: r.total, parts: r.parts } : null });
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [segHitKey, text, independentDmg, isEffect, dmgVer, A.damage, effHits, segPlan]);
+  }, [segHitKey, text, independentDmg, isEffect, dmgVer, A.damage, effHits, segPlan, halfOnMiss, damageTargets]);
 
-  /** 逐目标最终伤害（自动骰 / 手动输入；未命中=0）。多重攻击逐段伤害填入 segments 并求和。 */
+  /** 逐目标最终伤害（自动骰 / 手动输入；未命中=0，失手半伤=半数）。
+   * B1：命中后在「骰值」上加入攻击者伤害骰修正（effectDmgMod），再交给目标侧管线。 */
+  const autoDamage = A.damage && !!parseDiceExpr(text);
+  const previewTargets = useMemo(() => targetResults.map(t=>{
+    if(!t.segments || !segPlan)return t;
+    return {...t,segments:t.segments.map(s=>{
+      const n=s.n-1;
+      const raw=Number(segDmgManual[t.cid]?.[n]);
+      return withSegmentDamage(s,segPlan[n],halfOnMiss,autoDamage,effectDmgMod,
+        segDmg[t.cid]?.[n], Number.isSafeInteger(raw) && raw>=0 ? raw : 0);
+    })};
+  }),[targetResults,segPlan,segDmg,segDmgManual,halfOnMiss,autoDamage,effectDmgMod]);
   const dmgResults: Record<string, number> = useMemo(() => {
     const out: Record<string, number> = {};
-    if (isEffect) return out;
+    if (isEffect || !text) return out;
     // 表达式无法解析时退化为手动伤害，避免应用被卡死
-    const invalid = dmgText.trim() !== "" && !parseDiceExpr(dmgText.trim());
-    for (const t of targetResults) {
-      // 多重攻击：逐段伤害
-      if (t.segments) {
-        let sum = 0;
-        for (const sg of t.segments) {
-          let dmg = 0;
-          let parts: number[] = [];
-          if (sg.hit) {
-            const expr = segPlan?.[sg.n - 1]?.damageExpr ?? text;
-            if (!A.damage || invalid) {
-              const v = parseInt(String(segDmgManual[t.cid]?.[sg.n - 1] ?? "").replace(/\s+/g, ""), 10);
-              dmg = isNaN(v) ? 0 : v;
-            } else if (sg.crit) {
-              dmg = critDamageOf(expr, segPlan?.[sg.n - 1]?.critExpr);
-            } else {
-              const r = segDmg[t.cid]?.[sg.n - 1];
-              dmg = r?.total ?? 0;
-              parts = r?.parts ?? [];
-            }
-          }
-          sg.damage = dmg;
-          sg.damageParts = parts;
-          sum += dmg;
-        }
-        out[t.cid] = sum;
+
+    const manualOf = (cid: string): number => {
+      const raw = independentDmg ? dmgManual[cid] : sharedManual;
+      const v = Number(raw);
+      return text && Number.isSafeInteger(v) && v>=0 ? v : 0;
+    };
+    const sharedBase = (): number => {
+      if (independentDmg) return 0;
+      const allCrit = damageTargets.every((x) => x.crit);
+      return allCrit ? critDamageOf(text, workingAttack.critExpr) : (dmgRolls?.shared?.total ?? 0);
+    };
+    for (const t of previewTargets) {
+      if(t.segments) {
+        out[t.cid] = t.segments.reduce((sum,s)=>sum+(s.fullDamage??s.damage),0);
         continue;
       }
-      if (!t.hit) {
-        out[t.cid] = 0;
-        continue;
-      }
-      if (!A.damage || invalid) {
-        // 手动伤害（自动掷伤害关闭或表达式无法解析时）
-        if (independentDmg) {
-          const v = parseInt((dmgManual[t.cid] ?? "").replace(/\s+/g, ""), 10);
-          out[t.cid] = isNaN(v) ? 0 : v;
+      if (t.hit) {
+        if (!autoDamage) {
+          out[t.cid] = manualOf(t.cid);
+        } else if (independentDmg) {
+          out[t.cid] = (t.crit ? critDamageOf(text, workingAttack.critExpr) : (dmgRolls?.byTarget[t.cid]?.total ?? 0)) + effectDmgMod;
         } else {
-          const v = parseInt((sharedManual ?? "").replace(/\s+/g, ""), 10);
-          out[t.cid] = isNaN(v) ? 0 : v;
+          const base = t.crit ? critDamageOf(text, workingAttack.critExpr) : sharedBase();
+          out[t.cid] = base + effectDmgMod;
         }
         continue;
       }
-      if (independentDmg) {
-        out[t.cid] = t.crit ? critDamageOf(text, workingAttack.critExpr) : (dmgRolls?.byTarget[t.cid]?.total ?? 0);
-      } else {
-        const shared = hitTargets.every((x) => x.crit) ? critDamageOf(text, workingAttack.critExpr) : (dmgRolls?.shared?.total ?? 0);
-        out[t.cid] = t.crit ? critDamageOf(text, workingAttack.critExpr) : shared;
+      if (halfOnMiss) {
+        const base = autoDamage
+          ? (independentDmg ? (dmgRolls?.byTarget[t.cid]?.total ?? 0) : sharedBase()) + effectDmgMod
+          : manualOf(t.cid);
+        out[t.cid] = base; // 失手半伤在抗力、易伤之后计算
+        continue;
       }
+      out[t.cid] = 0;
     }
     return out;
-  }, [isEffect, targetResults, A.damage, dmgManual, sharedManual, independentDmg, text, dmgRolls, hitTargets, segPlan, segDmg, segDmgManual]);
+  }, [isEffect, previewTargets, autoDamage, dmgManual, sharedManual, independentDmg, text, dmgRolls, damageTargets, segPlan, segDmg, segDmgManual, halfOnMiss, effectDmgMod, workingAttack.critExpr]);
 
-  const previewTotal = useMemo(() => {
-    if (isEffect) return null;
-    return targetResults.reduce((s, t) => s + (dmgResults[t.cid] ?? 0), 0);
-  }, [isEffect, targetResults, dmgResults]);
-
-  // 批 3 · 伤害修正（P3/P7 收敛）：复用 engine.computeDamage 对每个命中目标做「类型→抗力/易伤/免疫→虚弱/虚体」结算，
-  // 在结算条直接显示「裸伤害 → 实扣」，避免 DM 心算「结算条数值 ≠ 实际掉血」。
-  const effDamage = useMemo<Record<string, { raw: number; eff: number; adj: string[] }>>(() => {
+  // 批 3 · 伤害修正：复用 engine.computeDamage 对每个命中/半伤目标做「类型→抗力/易伤/免疫→虚弱/虚体」结算，
+  // 在结算条直接显示「裸伤害 → 实扣」；与 App 实际应用共用同一函数与同一组参数（B1）。
+  const effDamage = useMemo<Record<string, { raw: number; eff: number; adj: string[]; type?: string; dmgMod?: number; absorbed?: number }>>(() => {
     const type = workingAttack.damageType;
-    const out: Record<string, { raw: number; eff: number; adj: string[] }> = {};
-    for (const t of targetResults) {
+    const weakened = attacker.conditions.includes("weakened");
+    const noMod = !auto.life.damageMods;
+    const out: Record<string, { raw: number; eff: number; adj: string[]; type?: string; dmgMod?: number; absorbed?: number }> = {};
+    for (const t of previewTargets) {
       const raw = dmgResults[t.cid] ?? 0;
-      if (!t.hit || raw <= 0 || !type) {
-        out[t.cid] = { raw, eff: raw, adj: [] };
-        continue;
-      }
+      const applies = raw > 0 && (t.hit || halfOnMiss);
       const target = targets.find((x) => x.cid === t.cid);
-      if (!target) {
-        out[t.cid] = { raw, eff: raw, adj: [] };
+      if (!applies || !target) {
+        out[t.cid] = { raw, eff: raw, adj: [], ...(type ? { type } : {}) };
         continue;
       }
-      const r = computeDamage(target, raw, { type });
+      const r=sumDamage(damagePackets({...t,damageTotal:raw,halfAfterMods:!t.hit && halfOnMiss})
+        .map(packet=>computeDamage(target,packet.damageTotal,{type,weakened,noMod,halfAfterMods:packet.halfAfterMods})));
       const adj: string[] = [];
       if (r.immune) adj.push("免疫");
       if (r.resisted > 0) adj.push(`抗性-${r.resisted}`);
       if (r.vulnBonus > 0) adj.push(`易伤+${r.vulnBonus}`);
       if (r.weakenedHalf) adj.push("虚弱减半");
       if (r.insubHalf) adj.push("虚体减半");
-      out[t.cid] = { raw, eff: r.actual, adj };
+      if (r.halfAfterMods) adj.push("失手半伤");
+      // B4：临时生命吸收后才是实际扣血（与 dealDamage 顺序一致）
+      const absorbed = Math.min(Math.max(0, target.tempHp ?? 0), r.actual);
+      out[t.cid] = {
+        raw,
+        eff: Math.max(0, r.actual - absorbed),
+        adj,
+        ...(type ? { type } : {}),
+        ...(effectDmgMod ? { dmgMod: effectDmgMod } : {}),
+        ...(absorbed > 0 ? { absorbed } : {}),
+      };
     }
     return out;
-  }, [targetResults, dmgResults, targets, workingAttack.damageType]);
+  }, [previewTargets, dmgResults, targets, workingAttack.damageType, attacker, auto.life.damageMods, halfOnMiss, effectDmgMod]);
 
-  const toggleMod = (k: string) =>
-    setMods((prev) => {
-      const next = new Set(prev);
-      if (next.has(k)) next.delete(k);
-      else next.add(k);
-      return next;
-    });
+  const previewTotal = useMemo(() => {
+    if (isEffect) return null;
+    return targetResults.reduce((s, t) => s + (effDamage[t.cid]?.eff ?? dmgResults[t.cid] ?? 0), 0);
+  }, [isEffect, targetResults, dmgResults, effDamage]);
+
+  function toggleMod(k:string){
+    const enable=modCount(k)!==byTarget.length;
+    const peer:Record<string,string>={cover:"superCover",superCover:"cover",conceal:"totalConceal",totalConceal:"conceal"};
+    setOverrides(prev=>({...prev,[k]:enable,...(enable && peer[k]?{[peer[k]]:false}:{})}));
+  }
 
   const toggleTarget = (cid: string) =>
     setChecked((prev) => {
@@ -545,11 +597,64 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
       return next;
     });
 
+  const audit=book.history();
+  const [ruling,setRuling]=useState("");
+  const [replacement,setReplacement]=useState("");
+  function setFace(cid:string,n:number,v:number,reroll=false) {
+    if (!Number.isInteger(v)||v<1||v>20) return;
+    const key=attackKey(cid,n);
+    const roll=reroll ? book.reroll(key,take,ruling.trim()||"DM 授权重掷").total : book.input(key,v).total;
+    displayFace(cid,n,roll);
+  }
+  function displayFace(cid:string,n:number,roll:number){
+    const item={roll,isCrit:roll===20,isFumble:roll===1};
+    if(n===1)setRolls(prev=>({...prev,[cid]:item}));
+    setSegRolls(prev=>{
+      const arr=[...(prev[cid]??[])];arr[n-1]=item;
+      return {...prev,[cid]:arr};
+    });
+  }
+  function activeDamageKeys(cid?:string) {
+    const keys=new Set<string>();
+    for(const t of damageTargets){
+      if(cid && t.cid!==cid)continue;
+      if(t.segments){
+        for(const sg of t.segments) if(!sg.crit && (sg.hit || halfOnMiss))keys.add(damageKey(t.cid,sg.n));
+      } else if(!t.crit)keys.add(independentDmg?damageKey(t.cid):sharedKey);
+    }
+    return [...keys].filter(key=>book.current(key)?.parts.length);
+  }
+  function rerollDamage(cid?:string) {
+    for(const key of activeDamageKeys(cid))book.reroll(key,take,ruling.trim()||"DM 授权重掷伤害");
+    setDmgVer(v=>v+1);
+  }
+  const amounts=new Map<string,string>();
+  if(!isEffect && text && (!A.damage || !parseDiceExpr(text))){
+    for(const t of damageTargets){
+      if(t.segments){
+        for(const sg of t.segments)if(sg.hit||halfOnMiss)
+          amounts.set(damageKey(t.cid,sg.n),segDmgManual[t.cid]?.[sg.n-1]??"");
+      }else if(independentDmg)amounts.set(damageKey(t.cid),dmgManual[t.cid]??"");
+      else amounts.set(sharedKey,sharedManual);
+    }
+  }
+  const missingAmount=[...amounts.values()].some(v=>!/^[0-9]+$/.test(v.trim()) || !Number.isSafeInteger(Number(v)));
+  const invalidSlots = !!review && effHits > 1 && workingAttack.multiSplit === true &&
+    (!slot || targets.some(c=>checked.has(c.cid) && slot(c.cid,0)>=effHits));
+  const incomplete = invalidSlots || missingAmount || !isEffect && targets.filter(c=>checked.has(c.cid)).some((c,i)=>{
+    if(effHits===1)return !rolls[c.cid];
+    if(workingAttack.multiSplit){
+        const index=slot?.(c.cid,i);
+        return index===undefined || (index<effHits && !segRolls[c.cid]?.[index]);
+      }
+    return segPlan?.some((_,j)=>!segRolls[c.cid]?.[j]);
+  });
   const apply = () => {
+    if(incomplete)return;
     if (isEffect) {
       const effTargets = targets.filter((c) => checked.has(c.cid));
       onResolve({
-        attack,
+        attack:originalAttack,
         d20: null,
         attackBonus: 0,
         modTotal: 0,
@@ -576,17 +681,26 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
       });
       return;
     }
-    const res = targetResults.map((t) => ({ ...t, damageTotal: dmgResults[t.cid] ?? 0 }));
-    const segParts = res.flatMap((t) => t.segments?.flatMap((s) => s.damageParts) ?? []);
+    for(const [key,raw] of amounts){
+      const [, ,n]=JSON.parse(key);
+      const expr=segPlan?.[n-1]?.damageExpr ?? text;
+      book.amount(key,Number(raw),"DM 手填伤害 · "+expr+(halfOnMiss?"（失手按原值折半）":""));
+    }
+    const res = previewTargets.map((t) => {
+      const dmg = dmgResults[t.cid] ?? 0;
+      return { ...t, damageTotal: dmg, half: !t.hit && halfOnMiss && dmg > 0,halfAfterMods: !t.hit && halfOnMiss && !t.segments };
+    });
     onResolve({
-      attack,
+      attack:originalAttack,
       d20: res[0]?.roll ?? null,
+      adjustments:{modifiers:overrides,hits:hitOverride,segmentHits:segHitOverride},
+      dice: book.history().map(e=>({...e,actor:attacker.cid,power:attack.key,branch:review?.dice?.[0]?.branch??replay?.branch,choice:review?.dice?.[0]?.choice??replay?.choice})),
       attackBonus: bonus,
-      modTotal,
+      modTotal: totalMod,
       total: res[0]?.total ?? 0,
       targets: res,
       damageTotal: res.reduce((s, t) => s + t.damageTotal, 0),
-      damageParts: independentDmg ? segParts : (dmgRolls?.shared?.parts ?? []),
+      damageParts: autoDamage ? submittedParts(res,independentDmg,halfOnMiss,dmgRolls) : [],
       damageExpr: text,
       rangeText,
       isEffect: false,
@@ -642,7 +756,7 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
             onClick={() => setDrawerOpen((v) => !v)}
             title={drawerOpen ? "收起调整抽屉" : "展开调整抽屉（情境调整值/伤害/目标）"}
           >
-            <span className="es-settle-name">{attack.name}</span>
+            <span className="es-settle-name">{attack.name}{review?" · 中断后复核（沿用原骰）":""}</span>
             <span className="es-settle-range">{attack.range}{attack.target ? ` · ${attack.target}` : ""}</span>
           </button>
           <div className={"es-settle-status"}>
@@ -683,10 +797,10 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
             <div className="es-settle-empty">正在自动判定…</div>
           )}
           {!isEffect && targetResults.length === 0 && manual && (
-            <div className="es-settle-empty">手动模式：请在抽屉中填写各目标的 d20 骰值。</div>
+            <div className="es-settle-empty">请在下方「攻击骰」中填写 d20。</div>
           )}
           {!isEffect &&
-            targetResults.map((t) => {
+            previewTargets.map((t) => {
               const shared = !independentDmg;
               const dmg = dmgResults[t.cid] ?? 0;
               return (
@@ -697,10 +811,14 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
                     {shared && !t.segments && <span className="es-settle-shared">共享</span>}
                     {t.segments ? (
                       <>
-                        <span className={"es-settle-row-state " + (t.hit ? "hit" : "miss")}>
-                          {t.crit ? "⚡重击" : t.hit ? `${t.segments.filter((x) => x.hit).length}/${t.segments.length} 命中` : "未命中"}
-                        </span>
-                        {t.hit && dmg > 0 && <DmgCell eff={effDamage[t.cid]} />}
+                        {t.hit ? (
+                          <span className={"es-settle-row-state " + (t.hit ? "hit" : "miss")}>
+                            {t.crit ? "⚡重击" : t.hit ? `${t.segments.filter((x) => x.hit).length}/${t.segments.length} 命中` : "未命中"}
+                          </span>
+                        ) : (
+                          <span className="es-settle-row-state miss">{dmg > 0 ? "未命中（半伤）" : "未命中"}</span>
+                        )}
+                        {dmg > 0 && <DmgCell eff={effDamage[t.cid]} half={!t.hit && halfOnMiss} />}
                       </>
                     ) : (
                       <>
@@ -713,9 +831,9 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
                         <span className="es-settle-row-total">{t.total}</span>
                         <span className="es-settle-row-vs">vs {t.defenseLabel} {t.defense}</span>
                         <span className={"es-settle-row-state " + (t.hit ? "hit" : "miss")}>
-                          {t.crit ? "⚡重击" : t.fumble ? "✗失手" : t.hit ? "命中" : "未命中"}
+                          {t.crit ? "⚡重击" : t.fumble ? "✗失手" : t.hit ? "命中" : dmg > 0 ? "未命中（半伤）" : "未命中"}
                         </span>
-                        {t.hit && dmg > 0 && <DmgCell eff={effDamage[t.cid]} />}
+                        {dmg > 0 && <DmgCell eff={effDamage[t.cid]} half={!t.hit && halfOnMiss} />}
                       </>
                     )}
                     {targets.length > 1 && (
@@ -746,6 +864,7 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
                           <b className={"es-settle-seg-state " + (sg.hit ? "hit" : "miss")}>
                             {sg.crit ? "⚡重击" : sg.fumble ? "✗失手" : sg.hit ? "命中" : "未命中"}
                           </b>
+                          {!sg.hit && halfOnMiss && text && <i>失手半伤</i>}
                           {sg.damage > 0 && <i className="es-settle-seg-dmg">{sg.damage} 伤害</i>}
                         </span>
                       ))}
@@ -761,29 +880,7 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
                             <b className="es-settle-seg-edit-n">{sg.n}</b>
                             <label>
                               d20
-                              <input
-                                type="number"
-                                min={1}
-                                max={20}
-                                value={segRolls[t.cid]?.[sg.n - 1]?.roll ?? segManualRoll[t.cid]?.[sg.n - 1] ?? ""}
-                                placeholder="1–20"
-                                onChange={(e) => {
-                                  const v = parseInt(e.target.value, 10);
-                                  if (isNaN(v)) return; // 清空不清除已有值，避免该段行消失而无法重输
-                                  // 手动输入优先：覆盖该段 d20（auto 掷值同时清空该段）
-                                  setSegManualRoll((prev) => {
-                                    const arr = [...(prev[t.cid] ?? [])];
-                                    arr[sg.n - 1] = v;
-                                    return { ...prev, [t.cid]: arr };
-                                  });
-                                  setSegRolls((prev) => {
-                                    const arr = [...(prev[t.cid] ?? [])];
-                                    delete arr[sg.n - 1];
-                                    return { ...prev, [t.cid]: arr };
-                                  });
-                                  setDrawerOpen(true);
-                                }}
-                              />
+                              <FaceInput value={segRolls[t.cid]?.[sg.n - 1]?.roll} commit={v=>{setFace(t.cid,sg.n,v);setDrawerOpen(true);}}/>
                             </label>
                             {(!A.hit || manual) && (
                               <label>
@@ -805,7 +902,7 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
                                 </select>
                               </label>
                             )}
-                            {sg.hit && !A.damage && (
+                            {(sg.hit || halfOnMiss) && (!A.damage || dmgInvalid) && (
                               <label>
                                 伤害
                                 <input
@@ -815,7 +912,7 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
                                   onChange={(e) =>
                                     setSegDmgManual((prev) => {
                                       const arr = [...(prev[t.cid] ?? [])];
-                                      arr[sg.n - 1] = parseInt(e.target.value, 10);
+                                      arr[sg.n - 1] = e.target.value;
                                       return { ...prev, [t.cid]: arr };
                                     })
                                   }
@@ -829,25 +926,7 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
                           <div className="es-settle-edit-blk es-settle-edit-atk">
                             <label>
                               d20
-                              <input
-                                type="number"
-                                min={1}
-                                max={20}
-                                value={rolls[t.cid]?.roll ?? rollManual[t.cid] ?? ""}
-                                placeholder="1–20"
-                                onChange={(e) => {
-                                  const v = parseInt(e.target.value, 10);
-                                  if (isNaN(v)) return; // 清空不清除已有值，避免目标行消失而无法重输
-                                  // 手动输入优先于自动掷骰：始终可改，覆盖该目标的 d20
-                                  setRollManual((prev) => ({ ...prev, [t.cid]: v }));
-                                  setRolls((prev) => {
-                                    const n = { ...prev };
-                                    delete n[t.cid];
-                                    return n;
-                                  });
-                                  setDrawerOpen(true);
-                                }}
-                              />
+                              <FaceInput value={rolls[t.cid]?.roll} commit={v=>{setFace(t.cid,1,v);setDrawerOpen(true);}}/>
                             </label>
                             {(!A.hit || manual) && (
                               <label>
@@ -878,22 +957,22 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
                             </span>
                           </div>
                           <div className="es-settle-edit-blk es-settle-edit-dmg">
-                            {A.damage && !dmgInvalid && t.hit && dmg > 0 && (
+                            {autoDamage && (t.hit || halfOnMiss) && (
                               <span className="es-settle-edit-roll">
                                 {shared
-                                  ? hitTargets.every((x) => x.crit)
+                                  ? t.crit
                                     ? `${text} → 最大 ${critDamageOf(text, workingAttack.critExpr)}`
                                     : dmgRolls?.shared
-                                      ? formatDiceParts(dmgRolls.shared.parts, exprBonus(text))
+                                      ? formatDiceParts(dmgRolls.shared.parts, parseDiceExpr(text)?.bonus ?? 0)
                                       : "…"
                                   : t.crit
                                     ? `${text} → 最大 ${critDamageOf(text, workingAttack.critExpr)}`
                                     : dmgRolls?.byTarget[t.cid]
-                                      ? formatDiceParts(dmgRolls.byTarget[t.cid].parts, exprBonus(text))
+                                      ? formatDiceParts(dmgRolls.byTarget[t.cid].parts, parseDiceExpr(text)?.bonus ?? 0)
                                       : "…"}
                               </span>
                             )}
-                            <button className="es-settle-reroll" onClick={() => setDmgVer((v) => v + 1)}>重掷伤害</button>
+                            <button className="es-settle-reroll" disabled={!autoDamage || !activeDamageKeys(t.cid).length} onClick={() => rerollDamage(t.cid)}>{shared?"重掷共享伤害":"重掷伤害"}</button>
                           </div>
                         </div>
                       )}
@@ -917,18 +996,18 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
             </button>
           </div>
           <div className="es-settle-actions-right">
-            <button className="es-settle-cancel" onClick={onClose}>取消 <kbd>Esc</kbd></button>
+            <button className="es-settle-cancel" onClick={onClose}>{review?"中止原动作":"取消"} <kbd>Esc</kbd></button>
             <button
               className="es-settle-apply"
               onClick={apply}
-              disabled={isEffect ? effCount === 0 : targetResults.length === 0}
+              disabled={isEffect ? effCount === 0 : incomplete || targetResults.length === 0}
             >
               {isEffect
                 ? effCount === 0
                   ? "无勾选目标"
                   : `应用效果（${effCount} 个目标）`
-                : targetResults.length === 0
-                  ? "待填骰值"
+                : incomplete || targetResults.length === 0
+                  ? invalidSlots ? "原攻击段号缺失或冲突，请中止原动作" : missingAmount ? "待填伤害（非负整数）" : "待填骰值"
                   : hitTargets.length > 0 && dmgInvalid
                     ? `应用（伤害手动 · ${hitTargets.length}/${targetResults.length} 命中）`
                     : `应用（${previewTotal != null && previewTotal > 0 ? `${previewTotal} 伤害 · ` : ""}${hitTargets.length}/${targetResults.length} 命中）`}
@@ -949,14 +1028,25 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
                   {MODIFIERS.map((m) => (
                     <button
                       key={m.key}
-                      className={"es-mod" + (mods.has(m.key) ? " on" : "") + (m.value > 0 ? " pos" : " neg")}
+                      className={"es-mod" + (modCount(m.key)>0 ? " on" : "") + (m.value > 0 ? " pos" : " neg")}
                       title={m.tooltip}
                       onClick={() => toggleMod(m.key)}
                     >
-                      {m.label} {m.value > 0 ? `+${m.value}` : m.value}
+                      {modCount(m.key)>0 && modCount(m.key)<byTarget.length?"部分 · ":""}{m.label} {m.value > 0 ? `+${m.value}` : m.value}
                     </button>
                   ))}
                 </div>
+                {Object.keys(overrides).length>0 && <button onClick={()=>setOverrides({})}>恢复逐目标调整</button>}
+                {(autoAdj.parts.length > 0 || effectAtkMod !== 0 || effectDmgMod !== 0) && (
+                  <div className="es-crit-hint">
+                    实际调整：
+                    {[
+                      ...autoAdj.parts.map((p) => p.label),
+                      ...(effectAtkMod !== 0 ? [`效果攻击 ${fmtMod(effectAtkMod)}`] : []),
+                      ...(effectDmgMod !== 0 ? [`效果伤害 ${fmtMod(effectDmgMod)}`] : []),
+                    ].join(" · ")}
+                  </div>
+                )}
                 {attack.attackVar && (
                   <div className="es-settle-drawer-title es-settle-bonus-line">
                     攻加值（召唤兽＝召唤者等级 + N）
@@ -977,20 +1067,21 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
               <div className="es-settle-drawer-col">
                 <div className="es-settle-drawer-title">
                   伤害表达式
-                  {independentDmg ? "" : `（近程/区域：共享伤害${hitTargets.length} 个目标）`}
+                  {segPlan ? "（逐段独立，修改将覆盖各段基础表达式）" : independentDmg ? "" : `（近程/区域：共享伤害${hitTargets.length} 个目标）`}
                 </div>
+                {halfOnMiss && text && !autoDamage && <span>手填减半前的伤害值，失手时自动向下取半。</span>}
                 <div className="es-settle-drawer-dmg">
                   <input value={dmgText} onChange={(e) => setDmgText(e.target.value)} placeholder="如 2d6+4，留空则仅命中" />
                   {dmgInvalid && <span className="es-crit-hint">无法自动解析该表达式，请直接在下方为每个命中目标填写伤害</span>}
                   {anyCrit && dmgText.trim() && <span className="es-crit-hint">重击目标默认最大伤害</span>}
-                  {!dmgInvalid && A.damage && hitTargets.length > 0 && (
-                    <button className="es-settle-reroll" onClick={() => setDmgVer((v) => v + 1)}>重掷</button>
+                  {autoDamage && activeDamageKeys().length > 0 && (
+                    <button className="es-settle-reroll" onClick={() => rerollDamage()}>重掷全部伤害</button>
                   )}
                 </div>
-                {(!A.damage || dmgInvalid) && hitTargets.length > 0 && (
+                {(!A.damage || dmgInvalid) && damageTargets.some(t=>!t.segments) && (
                   independentDmg ? (
                     <div className="es-settle-drawer-dmg es-settle-manual-dmg">
-                      {hitTargets.map((ht) => (
+                      {damageTargets.filter(t=>!t.segments).map((ht) => (
                         <label key={ht.cid} className="es-settle-manual-dmg-row">
                           <span>{ht.name}</span>
                           <input
@@ -1013,6 +1104,61 @@ export default function AttackDialog({ attacker, attack, targets, rangeText, loc
               </div>
             </>
           )}
+          {!isEffect && <div className="es-settle-drawer-col" style={{maxHeight:220,overflowY:"auto"}}>
+            <div className="es-settle-drawer-title">攻击骰 · DM 裁定</div>
+            <input aria-label="替换或选择依据" placeholder="重掷、替换或选择依据" value={ruling} onChange={e=>setRuling(e.target.value)}/>
+            <input aria-label="替换骰值" placeholder="替换值" type="number" min={1} max={20} style={{width:72}} value={replacement} onChange={e=>setReplacement(e.target.value)}/>
+            <select aria-label="重掷采用规则" value={take} onChange={e=>setTake(e.target.value as Take)}>
+              <option value="new">使用新骰</option><option value="higher">取高</option><option value="lower">取低</option>
+            </select>
+            {targets.filter(c=>checked.has(c.cid)).map((c,i)=>{
+              const split=effHits>1 && workingAttack.multiSplit;
+              const index=slot?.(c.cid,i) ?? effHits;
+              if(split && index>=effHits)return null;
+              return Array.from({length:split?1:effHits},(_,j)=>{
+                const n=split?index+1:j+1;
+                const k=attackKey(c.cid,n);
+                const v=book.current(k)?.total;
+                const options=audit.filter(e=>e.key===k);
+                const valid=Number.isInteger(+replacement)&&+replacement>=1&&+replacement<=20;
+                return <div key={attackKey(c.cid,n)} style={{display:"flex",flexWrap:"wrap",alignItems:"center",gap:6,marginTop:5}}>
+                  <label>{c.name}{effHits>1?" · "+n+"段":""} d20 <FaceInput value={v} commit={face=>setFace(c.cid,n,face)}/></label>
+                  <button className="es-settle-reroll" disabled={!v} onClick={()=>setFace(c.cid,n,v!,true)}>重掷攻击</button>
+                  <button disabled={!v||!valid||!ruling.trim()} onClick={()=>{
+                    displayFace(c.cid,n,book.replaceFace(k,+replacement,ruling.trim()).total);
+                    setReplacement("");
+                  }}>替换</button>
+                  {options.length>1 && <select aria-label={c.name+"第"+n+"段选择历史骰面"} disabled={!ruling.trim()} value="" onChange={e=>{
+                    if(e.target.value)displayFace(c.cid,n,book.selectFace(k,e.target.value,ruling.trim()).total);
+                  }}>
+                    <option value="">选择已采用骰面</option>
+                    {options.map((o,index)=><option key={o.id} value={o.id}>第{index+1}次 · {o.total}</option>)}
+                  </select>}
+                </div>;
+              });
+            })}
+            {A.damage && !dmgInvalid && text && activeDamageKeys().map(k=>{
+              const event=book.current(k)!;
+              const [kind,id,n]=JSON.parse(k);
+              const label=id?(targets.find(c=>c.cid===id)?.name??id)+" · 第"+n+"段":kind;
+              return <details key={k}>
+                <summary>{label} · 逐骰重掷（{event.expr}）</summary>
+                <small>点击对应骰面重掷该颗骰。取高或取低按整组总值比较。</small>
+                <div style={{display:"flex",flexWrap:"wrap",gap:4}}>
+                  {event.parts.map((value,index)=><button key={index} type="button" className="es-settle-reroll"
+                    onClick={()=>{
+                      if(book.current(k)?.id!==event.id)return;
+                      book.reroll(k,take,ruling.trim()||"DM 授权局部重掷",[index]);
+                      setDmgVer(v=>v+1);
+                    }}>第{index+1}骰 · {value}</button>)}
+                </div>
+              </details>;
+            })}
+            <details><summary>骰值记录</summary>{audit.map(e=>{
+              const [kind,cid,n]=JSON.parse(e.key);
+              return <div key={e.id}>{cid?(targets.find(c=>c.cid===cid)?.name??cid)+" · 第"+n+"段 ":""}{kind} · {describeRoll(e)}</div>;
+            })}</details>
+          </div>}
           {targets.length > 1 && (
             <div className="es-settle-drawer-col">
               <div className="es-settle-drawer-title">

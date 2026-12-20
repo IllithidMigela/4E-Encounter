@@ -39,6 +39,7 @@ export default function TopBar({ actions, align, end }: Props) {
     <header className="es-topbar">
       <div className="es-brand">{brand}</div>
       <div className="es-top-actions">{actions}</div>
+      {end ? <div className="es-top-end">{end}</div> : null}
     </header>
   );
 }

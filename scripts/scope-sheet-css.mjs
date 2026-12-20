@@ -14,7 +14,9 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const srcRoot = join(root, "..", "4E-NEXT", "web", "src");
+const srcRoot = process.env.FOUR_E_SRC
+  ? process.env.FOUR_E_SRC
+  : join(root, "..", "4E-NEXT", "web", "src");
 // 多个源样式表 → 各自生成作用域化产物（sheet.css / sheet-extra.css / sheet-glance.css）
 // global: true 的文件整表保持全局（不加 .es-4e 前缀）。
 // styles.glance.css（速览页）全局化的原因：速览弹窗（SheetDialog/短休/长休/掷骰结果）与
@@ -35,13 +37,15 @@ const PORTAL_COMPONENTS = [
   "EntryCard.tsx", "EntryDetail.tsx", "CatalogPicker.tsx",
   // sheet-overhaul-v2 新增弹窗（createPortal → document.body）
   "FeatChoiceDialog.tsx", "PowerReplacementDialog.tsx", "RitualPicker.tsx", "SmartHover.tsx",
+  // 0.4.x 新增弹窗
+  "CombatPanel.tsx", "CompanionBeastPicker.tsx",
   // SheetDialog（MD3 对话框壳）：OverviewView（速览）把其弹窗 createPortal 到 document.body，
   // .sheet-dialog* 系列选择器必须保持全局才能命中 body 下的弹窗
   "SheetDialog.tsx",
 ];
 // CharacterSheet.tsx 内含 swap / base-item 两个 portal 片段，但其主体是内嵌卡（.sheet/.content 等），
 // 整文件收集会把主卡类名也全局化 → 只收 portal 片段用到的类前缀
-const CHARACTERSHEET_PORTAL_PREFIX = /^(picker-|swap-|base-|bi-|cl-|cr-|class-|equip-|hint$|incremental-|sf-|slot-filter|crop-)/;
+const CHARACTERSHEET_PORTAL_PREFIX = /^(picker-|swap-|base-|bi-|cl-|cr-|class-|equip-|hint$|incremental-|sf-|slot-filter|crop-|hybrid-)/;
 const EXCLUDE = new Set(["material-symbols-outlined"]);
 const portalClasses = new Set();
 for (const f of PORTAL_COMPONENTS) {
@@ -194,7 +198,7 @@ function scopeFile(css, global) {
     if (s.startsWith("@keyframes")) {
       // 动画名保持原名（宿主 es-* 动画名无冲突；改名会漏改 animation 引用）
       out += s + "{\n" + part.body + "\n}\n";
-    } else if (s.startsWith("@media")) {
+    } else if (s.startsWith("@media") || s.startsWith("@supports") || s.startsWith("@container")) {
       out += s + "{\n" + scopeRules(part.body, global) + "\n}\n";
     } else if (s.startsWith("@font-face") || s.startsWith("@import")) {
       out += part.raw; // 字体/引入原样保留
@@ -211,10 +215,18 @@ function scopeFile(css, global) {
   return out;
 }
 
+// 图标字体隔离：车卡器 0.4.x 的字体是「只含车卡器字形的子集」，
+// 若继续沿用宿主同名 family（Material Symbols Outlined）会把宿主图标替换成缺字子集。
+// 这里把作用域内的 family 改名，仅 .es-4e 内部使用子集字；portal 弹层与宿主继续用宿主的完整字体。
+const SYMBOL_FAMILY_SRC = "Material Symbols Outlined";
+const SYMBOL_FAMILY_SCOPED = "Material Symbols 4ENEXT";
+
 for (const entry of CSS_FILES) {
   const [srcName, destName, global] = entry;
   const dest = join(root, "src", "4ebuild", destName);
-  const out = scopeFile(readFileSync(join(srcRoot, srcName), "utf8"), global === true);
+  let out = scopeFile(readFileSync(join(srcRoot, srcName), "utf8"), global === true);
+  // 只对主样式表做字体改名（@font-face 与 .material-symbols-outlined 规则都在这里）
+  if (srcName === "styles.css") out = out.split(SYMBOL_FAMILY_SRC).join(SYMBOL_FAMILY_SCOPED);
   writeFileSync(dest, out, "utf-8");
   console.log("[scope-sheet-css] " + srcName + " -> " + destName + (global === true ? "（整表全局）" : "") + "（" + out.length + " 字节，portal 类 " + portalClasses.size + " 个）");
 }

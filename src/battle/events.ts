@@ -26,6 +26,14 @@ type Listener = (e: BattleEvent) => void;
 
 /** 战斗事件发射器：批 1 骨架；批 2 触发系统在此注册监听器 */
 export class BattleBus {
+  private chain: BattleEvent[] = [];
+  private count = 0;
+  private blocked = false;
+  private report?: (chain: BattleEvent[]) => void;
+  onLimit(report: (chain: BattleEvent[]) => void) {
+    this.report = report;
+    return () => { if (this.report === report) this.report = undefined; };
+  }
   private listeners = new Set<Listener>();
 
   /** 注册监听，返回解绑函数 */
@@ -35,7 +43,25 @@ export class BattleBus {
   }
 
   emit(e: BattleEvent): void {
-    for (const fn of this.listeners) fn(e);
+    if (this.blocked) return;
+    if (this.chain.length >= 24 || ++this.count > 512) {
+      this.blocked = true;
+      this.report?.([...this.chain,e]);
+      return;
+    }
+    this.chain.push(e);
+    try {
+      for (const fn of this.listeners) {
+        if (this.blocked) break;
+        fn(e);
+      }
+    } finally {
+      this.chain.pop();
+      if (!this.chain.length) {
+        this.count = 0;
+        this.blocked = false;
+      }
+    }
   }
 }
 

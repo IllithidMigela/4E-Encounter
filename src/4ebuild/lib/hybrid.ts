@@ -2,7 +2,7 @@
 // 混职类条目（hybrid:"是"）sourceText 内含「! 混职天赋选项」小节，其下为「!! 选项名」子节，
 // 每个子节标题即一个可由「混职天赋」专长选取的职业特性（如「原力守护者 Primal Guardian」）。
 import type { Entry } from "../data/types";
-import { cleanDisplayName } from "../sheet/character";
+import { cleanDisplayName, parseClassSurges } from "../sheet/character";
 import { classFeaturesHtml, classTraitHtml, parseFeatureSections, type FeatureSection } from "./wikirender";
 
 export interface HybridTalentRef { before: string; label: string; after: string; popup: string }
@@ -157,6 +157,7 @@ interface ClassTraitData {
   hp: number;
   php: number;
   surge: number;
+  surgeFixed: boolean;
   skills: string[];
   extra: number;
 }
@@ -177,7 +178,7 @@ function parseOneClassTrait(entry: Entry): ClassTraitData {
   const defTxt = cur(/^''?防御加值[：:]\s*''?([^\n]*)/m);
   const hp = parseFloat(cur(/^''?起始HP[：:]\s*''?([^\n]*)/m)) || 0;
   const php = parseFloat(cur(/^''?每级增加HP[：:]\s*''?([^\n]*)/m)) || 0;
-  const surge = parseFloat(cur(/^''?每日回复力[：:]\s*''?([^\n]*)/m)) || 0;
+  const surges = parseClassSurges(entry.sourceText, entry.hybrid === "是");
   const extraTxt = cur(/^''?额外受训技能[：:]\s*''?([^\n]*)/m);
   let extra = 0;
   const em = extraTxt.match(/选择(\d+)\s*个/);
@@ -193,7 +194,8 @@ function parseOneClassTrait(entry: Entry): ClassTraitData {
     defBonus: defTxt ? [defTxt] : [],
     hp,
     php,
-    surge,
+    surge: surges.value,
+    surgeFixed: surges.fixed,
     skills: splitList(cur(/^''?职业技能[：:]\s*''?([^\n]*)/m)),
     extra,
   };
@@ -231,7 +233,9 @@ export function mergedClassTraitText(entries: (Entry | undefined)[]): string | u
   if (defBonus) lines.push(`''防御加值：''${defBonus}`);
   lines.push(`''起始HP：''${hp} + 体质值`);
   lines.push(`''每级增加HP：''${php}`);
-  lines.push(`''每日回复力：''${surge} + 体质调整值`);
+  // 混职吸血鬼「你都只有2次恢复力」是固定次数：不与另一职业相加，也不加体质调整值
+  const fixedSurge = a.surgeFixed ? a.surge : b.surgeFixed ? b.surge : undefined;
+  lines.push(fixedSurge !== undefined ? `''每日回复力：''${fixedSurge}（固定次数，不加速度调整值）` : `''每日回复力：''${surge} + 体质调整值`);
   lines.push(`''受训技能：''1级时，从下列职业技能列表中，选择${trained}个受训技能。`);
   if (skills) lines.push(`''职业技能：''${skills}`);
   return lines.join("\n");

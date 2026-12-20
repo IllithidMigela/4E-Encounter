@@ -1,4 +1,13 @@
 /* ===== D&D 4E 遭遇战模拟器 · MD3 样式 ===== */
+/* 图标字体随包分发（完整变量字体），桌面版离线可用，不再依赖 Google Fonts CDN */
+@font-face {
+  font-family: "Material Symbols Outlined";
+  font-style: normal;
+  font-weight: 100 700;
+  font-display: block;
+  src: url("./assets/fonts/material-symbols-outlined.woff2") format("woff2");
+}
+
 :root {
   color-scheme: light;
   /* MD3 语义色（浅色） */
@@ -81,6 +90,10 @@ body {
   direction: ltr;
   font-size: 20px;
   vertical-align: middle;
+  font-feature-settings: "liga", "rlig";
+  font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 24;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
 }
 
 /* ===== 布局骨架 ===== */
@@ -694,6 +707,13 @@ body {
   margin-top: 2px;
 }
 
+.es-card-size {
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+  margin-top: 2px;
+  opacity: 0.8;
+}
+
 .es-card-del {
   position: absolute;
   top: 6px;
@@ -800,6 +820,13 @@ body {
   /* Excel 式原生滚动：滚轮纵向 + Shift/横向滚轮横向；Ctrl+滚轮缩放 */
 }
 
+/* 中键拖动平移中：统一显示抓取光标，避免棋子/格子的指针光标闪烁 */
+.es-map-wrap.panning,
+.es-map-wrap.panning * {
+  cursor: grabbing !important;
+  user-select: none;
+}
+
 /* 缩放容器：按实时 CELL*zoom 撑开真实尺寸供 es-map-wrap 滚动；内部为冻结行列标注 + 网格 */
 .es-map-scale {
   position: relative;
@@ -857,6 +884,9 @@ body {
 }
 
 .es-map-zoom-btn {
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
   width: 22px;
   height: 22px;
   border: none;
@@ -868,6 +898,10 @@ body {
   cursor: pointer;
 }
 
+.es-map-zoom-controls .es-map-zoom-btn .material-symbols-outlined {
+  font-size: 16px;
+  line-height: 1;
+}
 .es-map-zoom-btn:hover {
   background: color-mix(in srgb, var(--md-sys-color-primary) 14%, transparent);
 }
@@ -1139,7 +1173,7 @@ body.es-no-grid .es-cell-color {
   pointer-events: none;
   background:
     repeating-linear-gradient(45deg, rgba(76, 130, 60, 0.4) 0 3px, transparent 3px 9px),
-    color-mix(in srgb, #b6d7a8 45%, var(--md-sys-color-surface));
+    color-mix(in srgb, #b6d7a8 45%, transparent);
   border: 1px dashed rgba(76, 130, 60, 0.55);
   box-shadow: inset 0 0 0 999px color-mix(in srgb, #9ccb8a 12%, transparent);
 }
@@ -1162,7 +1196,7 @@ body.es-no-grid .es-cell-color {
     radial-gradient(circle at 70% 70%, rgba(70, 140, 205, 0.5) 0 3px, transparent 4px),
     radial-gradient(circle at 50% 20%, rgba(96, 170, 225, 0.4) 0 2px, transparent 3px),
     radial-gradient(circle at 20% 80%, rgba(96, 170, 225, 0.4) 0 2px, transparent 3px),
-    color-mix(in srgb, #9fd2f0 38%, var(--md-sys-color-surface));
+    color-mix(in srgb, #9fd2f0 45%, transparent);
   border: 1px dashed rgba(70, 140, 205, 0.6);
 }
 
@@ -1174,7 +1208,7 @@ body.es-no-grid .es-cell-color {
   background:
     linear-gradient(to bottom right, transparent 0 47%, rgba(40, 30, 30, 0.32) 48% 52%, transparent 53%),
     linear-gradient(to bottom left, transparent 0 47%, rgba(40, 30, 30, 0.32) 48% 52%, transparent 53%),
-    color-mix(in srgb, #6b5a54 40%, var(--md-sys-color-surface));
+    color-mix(in srgb, #6b5a54 45%, transparent);
   border: 1px dashed rgba(90, 70, 70, 0.8);
 }
 
@@ -1401,123 +1435,136 @@ body.es-no-grid .es-cell-color {
 
 /* 地图背景对齐面板（导入地图功能）：锚定 es-map-area 左下，不阻塞地图；层级低于全屏数据条(20)/模态(120) */
 .es-map-bg-dlg {
+  --bg-accent: var(--md-sys-color-primary);
+  --bg-line: var(--md-sys-color-outline-variant);
+  --bg-control: var(--md-sys-color-surface);
   position: absolute;
   bottom: 44px;
   left: 16px;
   z-index: 15;
-  width: 300px;
-  padding: 10px 12px;
-  background: color-mix(in srgb, var(--md-sys-color-inverse-surface, #2f3033) 92%, transparent);
-  color: var(--md-sys-color-inverse-on-surface, #f1f0f4);
-  border-radius: var(--md-shape-m);
-  box-shadow: var(--md-elev-3);
+  width: min(312px, calc(100% - 32px));
+  max-height: calc(100% - 56px);
+  overflow: auto;
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  border: 1px solid var(--bg-line);
+  border-radius: 14px;
+  box-shadow: 0 4px 16px #14234426;
   font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
-
-.es-map-bg-dlg-head {
+.es-map-bg-dlg-head, .es-map-bg-dlg-foot, .es-map-bg-row {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+}
+.es-map-bg-dlg-head {
+  padding: 10px 12px;
+  font-size: 14px;
   font-weight: 700;
-  margin-bottom: 8px;
 }
 .es-map-bg-dlg-head .material-symbols-outlined {
-  font-size: 16px;
+  color: var(--bg-accent);
+  font-size: 18px;
 }
-
-.es-map-bg-dlg-body {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.es-map-bg-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.es-map-bg-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 7px;
+  padding: 12px;
+  background: var(--md-sys-color-surface-container-low, var(--bg-control));
+  border-block: 1px solid var(--bg-line);
 }
 .es-map-bg-row > span:first-child {
-  flex: 0 0 64px;
-  color: var(--md-sys-color-inverse-on-surface, #f1f0f4);
-  opacity: 0.85;
+  flex: 0 0 66px;
+  white-space: nowrap;
+  color: var(--md-sys-color-on-surface-variant);
 }
 .es-map-bg-row input[type="range"] {
+  margin: 0;
+  width: 0;
   flex: 1;
-  accent-color: var(--md-sys-color-primary, #4cc9f0);
   min-width: 0;
-}
-
-/* 微调步进按钮（− 值 +）：滑块大范围调整，按钮逐格精确微调 */
-.es-map-bg-step {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex: 0 0 auto;
-}
-.es-map-bg-step button {
-  width: 18px;
-  height: 18px;
-  padding: 0;
-  border: none;
-  border-radius: 4px;
-  background: color-mix(in srgb, var(--md-sys-color-inverse-on-surface, #f1f0f4) 18%, transparent);
-  color: var(--md-sys-color-inverse-on-surface, #f1f0f4);
-  font-size: 13px;
-  line-height: 1;
+  accent-color: var(--bg-accent);
   cursor: pointer;
 }
-.es-map-bg-step button:hover {
-  filter: brightness(1.2);
-}
-.es-map-bg-step b {
-  min-width: 46px;
-  text-align: center;
-  font-variant-numeric: tabular-nums;
-  font-weight: 600;
-}
-
-.es-map-bg-num {
-  width: 52px;
-  padding: 2px 4px;
-  border: 1px solid var(--md-sys-color-outline-variant);
-  border-radius: var(--md-shape-xs);
-  background: var(--md-sys-color-surface, #fff);
-  color: var(--md-sys-color-on-surface, #1c1b1f);
-  font-size: 12px;
-}
-.es-map-bg-sep {
-  color: var(--md-sys-color-inverse-on-surface, #f1f0f4);
-  opacity: 0.7;
-}
-
-.es-map-bg-dlg-foot {
+.es-map-bg-step, .es-map-bg-shift, .es-map-bg-num {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin-top: 10px;
+  background: var(--bg-control);
+  border: 1px solid var(--bg-line);
+  border-radius: 8px;
+  color: inherit;
+  text-align: center;
+  font: inherit;
 }
-
-.es-map-bg-btn {
+.es-map-bg-step b {
+  width: 68px;
+  font-weight: 500;
+}
+.es-map-bg-step button, .es-map-bg-btn {
   border: none;
-  padding: 4px 10px;
-  border-radius: 999px;
-  font-size: 12px;
+  background: transparent;
+  color: var(--bg-accent);
+  font: inherit;
   font-weight: 600;
+  border-radius: 7px;
+  padding: 0;
   cursor: pointer;
-  background: color-mix(in srgb, var(--md-sys-color-inverse-on-surface, #f1f0f4) 16%, transparent);
-  color: var(--md-sys-color-inverse-on-surface, #f1f0f4);
+  white-space: nowrap;
 }
-.es-map-bg-btn:hover {
-  filter: brightness(1.12);
+.es-map-bg-step button {
+  width: 24px;
+  height: 24px;
+  font-size: 16px;
+}
+.es-map-bg-shift, .es-map-bg-num {
+  flex: 1;
+  min-width: 0;
+}
+.es-map-bg-shift .es-map-bg-btn {
+  flex: 1;
+  height: 26px;
+  font-size: 16px;
+  line-height: 1;
+}
+.es-map-bg-shift::before {
+  content: "";
+  order: 1;
+  height: 14px;
+  border-left: 1px solid var(--bg-line);
+}
+.es-map-bg-shift button:last-child { order: 2; }
+.es-map-bg-num { width: 0; height: 28px; padding-left: 12px; }
+.es-map-bg-sep { color: var(--md-sys-color-on-surface-variant); }
+.es-map-bg-dlg-foot {
+  padding: 9px 10px;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+.es-map-bg-dlg-foot .es-map-bg-btn {
+  height: 30px;
+  padding: 0 8px;
+  border-radius: 15px;
+}
+.es-map-bg-rotate {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  width: 68px;
+}
+.es-map-bg-rotate .material-symbols-outlined { font-size: 17px; }
+.es-map-bg-btn.danger { color: var(--md-sys-color-error); }
+.es-map-bg-step button:hover, .es-map-bg-btn:hover {
+  background: color-mix(in srgb, currentColor 10%, transparent);
 }
 .es-map-bg-btn.primary {
-  background: var(--md-sys-color-primary, #4cc9f0);
-  color: var(--md-sys-color-on-primary, #00313d);
+  background: var(--bg-accent);
+  color: var(--md-sys-color-on-primary);
+  min-width: 52px;
 }
-.es-map-bg-btn.danger {
-  background: var(--md-sys-color-error);
-  color: var(--md-sys-color-on-error);
-}
+.es-map-bg-btn.primary:hover { filter: brightness(1.1); }
 .es-map-bg-spacer {
   flex: 1;
 }
@@ -1602,6 +1649,25 @@ body.es-no-grid .es-cell-color {
 /* 棋子子元素不拦截指针，保证拖拽捕获到整块令牌 */
 .es-token > span {
   pointer-events: none;
+}
+
+/* 图片仅在棋子内部裁切，名字/血条/状态仍由外层保持可见 */
+.es-token-art {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+}
+
+.es-token-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transform-origin: center;
+  pointer-events: none;
+  user-select: none;
 }
 
 .es-token-pc {
@@ -1738,10 +1804,10 @@ body.es-no-grid .es-cell-color {
   display: none;
 }
 
-/* 同名怪物右上角序号（规格 2.2.2） */
+/* 同名怪物右下角序号（规格 2.2.2） */
 .es-token-seq {
   position: absolute;
-  top: -6px;
+  bottom: -6px;
   right: -4px;
   min-width: 14px;
   height: 14px;
@@ -1769,8 +1835,9 @@ body.es-no-grid .es-cell-color {
   transform: translateX(-50%);
   display: flex;
   gap: 2px;
-  max-width: 150%;
-  flex-wrap: wrap;
+  z-index: 3;
+  width: max-content;
+  flex-wrap: nowrap;
   justify-content: center;
   pointer-events: none;
 }
@@ -1784,8 +1851,18 @@ body.es-no-grid .es-cell-color {
   border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, 0.35);
   white-space: nowrap;
-  pointer-events: auto; /* 胶囊本身可 hover 看全名 */
+  pointer-events: none;
+  color:white;
+  padding-inline:3px;
+  box-shadow:0 1px 3px #0005;
 }
+.es-token-cond--mark { background:#6334ac }
+.es-token-cond--hold { background:#924608 }
+.es-token-cond--damage { background:#ae2034 }
+.es-token-cond--note { background:#106665 }
+.es-token-cond--more { background:#374557 }
+.map-link-ring { position:absolute; inset:1px; border-radius:inherit; pointer-events:none; z-index:2; border:3px solid #ffcb59; box-shadow:0 0 0 1px #512a05 }
+.map-link-ring.target { border:3px dashed #58f4ed; box-shadow:0 0 0 1px #014349 }
 .es-token-cond--harm {
   background: #c62828;
   color: #fff;
@@ -2054,7 +2131,10 @@ body.es-no-grid .es-cell-color {
 .es-token-hovercard {
   position: fixed;
   z-index: 45;
-  transform: translate(-50%, calc(-100% - 8px));
+  max-height:calc(100vh - 12px);
+  overflow:hidden;
+  overflow-wrap:anywhere;
+  font-size:12px;
   min-width: 168px;
   max-width: 260px;
   background: var(--md-sys-color-surface-container-high);
@@ -2097,18 +2177,22 @@ body.es-no-grid .es-cell-color {
   margin-top: 2px;
 }
 .es-token-hover-effect {
-  font-size: 10px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  white-space: nowrap;
+  font-size: 12px;
+  padding: 3px 6px;
+  border-radius: 6px;
+  white-space: normal;
+  color:var(--md-sys-color-on-surface);
 }
+.es-token-hover-effect small { display:block; font-size:11px }
+.es-token-hover-effect.note { background:color-mix(in srgb,#108b84 18%,transparent) }
+.map-linked-target { border-left:3px solid #109e98; padding-left:6px }
 .es-token-hover-effect.harm {
   background: color-mix(in srgb, #c62828 22%, transparent);
-  color: #ffb4ab;
+  color:var(--md-sys-color-on-surface);
 }
 .es-token-hover-effect.buff {
   background: color-mix(in srgb, #1565c0 22%, transparent);
-  color: #aac7ff;
+  color:var(--md-sys-color-on-surface);
 }
 
 /* 批 4b-2：hover 联动万律——迷你规则卡（fixed 定位；点击「查看全文」跳转全文） */
@@ -2343,10 +2427,10 @@ body.es-no-grid .es-cell-color {
 .es-roster-full .material-symbols-outlined {
   font-size: 15px;
 }
-/* 每行移除按钮：位于最右角格列（与表头展开按钮同一列），窄格居中 */
+/* 每行移除按钮：位于最右角格列（与表头展开按钮同一列），窄格居左 */
 .es-roster-table tbody td.c-full {
   width: 34px;
-  text-align: center;
+  text-align: left;
   padding: 2px 4px;
   position: sticky;
   right: 0;
@@ -2379,11 +2463,12 @@ body.es-no-grid .es-cell-color {
 .es-row-del .material-symbols-outlined {
   font-size: 15px;
 }
-/* 展开态：数据栏铺满中间内容栏（不覆盖左右栏），覆盖地图与底栏区域 */
+/* 展开态：数据栏铺满整个战斗舞台，作为覆盖层盖住地图与其它悬浮窗（先攻轮 / 布置桌面·回合栏 / 棋子栏）。
+   层级：浮窗 30–39 < 覆盖层 42 < 棋子右键菜单 / 悬浮卡 / 攻击结算条 / 弹窗；收起后浮窗原样露出，不改各开关状态 */
 .es-roster-expand {
   position: absolute;
   inset: 0;
-  z-index: 20;
+  z-index: 42;
   display: flex;
   flex-direction: column;
   padding: 10px 16px 14px;
@@ -2478,7 +2563,7 @@ body.es-no-grid .es-cell-color {
   padding: 6px;
   font-size: 11px;
   font-weight: 600;
-  text-align: center;
+  text-align: left;
   white-space: nowrap;
   background: var(--md-sys-color-surface-container-high);
   color: var(--md-sys-color-on-surface-variant);
@@ -2486,7 +2571,7 @@ body.es-no-grid .es-cell-color {
 }
 .es-roster-table td {
   padding: 5px 6px;
-  text-align: center;
+  text-align: left;
   white-space: nowrap;
   border-bottom: 1px solid rgba(0, 0, 0, 0.06);
 }
@@ -2522,21 +2607,20 @@ body.es-no-grid .es-cell-color {
   z-index: 4;
   text-align: left;
 }
-.es-roster-table td.c-name::before {
-  content: "";
-  display: inline-block;
-  width: 7px;
-  height: 7px;
+.es-roster-eye {
+  display: grid;
+  place-items: center;
+  flex: none;
+  padding: 2px;
+  background: transparent;
+  border: 0;
   border-radius: 50%;
-  margin-right: 6px;
-  vertical-align: 1px;
+  cursor: pointer;
 }
-.es-roster-table tr.pc td.c-name::before {
-  background: var(--pc);
-}
-.es-roster-table tr.monster td.c-name::before {
-  background: var(--monster);
-}
+.es-roster-eye:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
+.es-roster-eye .material-symbols-outlined { font-size: 16px; }
+.es-roster-table tr.pc .es-roster-eye { color: var(--pc); }
+.es-roster-table tr.monster .es-roster-eye { color: var(--monster); }
 .es-roster-table td.hp-low b {
   color: var(--md-sys-color-error);
 }
@@ -2559,6 +2643,10 @@ body.es-no-grid .es-cell-color {
 }
 .es-roster-table td.es-roster-interact:hover {
   background: color-mix(in srgb, var(--md-sys-color-primary) 8%, transparent);
+}
+/* 先攻列：右键修改先攻总值（仅已掷先攻、该棋子进入轮序后可交互） */
+.es-roster-table td.c-init.es-roster-interact {
+  cursor: context-menu;
 }
 .es-roster-table td.c-conds.has-conds {
   color: var(--md-sys-color-error);
@@ -2587,25 +2675,60 @@ body.es-no-grid .es-cell-color {
   margin-top: 2px;
 }
 
-/* 左侧纯数值统计列（先攻/等级/AC/强韧/反射/意志 = 第 3–8 列）大幅收窄：半个字符宽即可 */
+/* 展开态：当前效果从窄列移到角色行下方整行展示，尽量多显示文本（最多 3 行） */
+.es-roster-table tr.es-roster-effrow {
+  height: auto;
+}
+.es-roster-table tr.es-roster-effrow td {
+  padding: 0 10px 7px;
+  border-top: none;
+  text-align: left;
+  white-space: normal;
+}
+.es-roster-effline {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+.es-roster-effline-label {
+  flex: none;
+  padding-top: 1px;
+  font-size: 10px;
+  line-height: 1.6;
+  color: color-mix(in srgb, var(--md-sys-color-on-surface) 50%, transparent);
+}
+.es-roster-effline-text {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  max-height: calc(1.6em * 3);
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--md-sys-color-on-surface-variant);
+  overflow-wrap: anywhere;
+}
+
+/* 左侧纯数值统计列（先攻/等级/AC/强韧/反射/意志 = 第 3–8 列）：
+   去掉固定宽度上限，按内容自适应（与 10–12 列一致），文字统一居左；
+   最小宽度 + 内边距保证短数值右侧有留白，左对齐一眼可见 */
 .es-roster-table th:nth-child(n+3):nth-child(-n+8),
 .es-roster-table td:nth-child(n+3):nth-child(-n+8) {
-  width: 26px;
-  min-width: 26px;
-  max-width: 26px;
-  padding-left: 2px;
-  padding-right: 2px;
-  text-align: center;
+  min-width: 32px;
+  padding-left: 5px;
+  padding-right: 5px;
+  text-align: left;
 }
-/* 临时 / 恢复力 / 能力补充（第 10–12 列）同样收窄 */
+/* 临时 / 恢复力值 / 恢复力（第 10–12 列）：去掉固定宽度上限，按表头内容自适应，
+   避免“恢复力值/恢复力”等多字表头溢出到相邻列造成堆叠；最小宽度保证数据列不塌 */
 .es-roster-table th:nth-child(n+10):nth-child(-n+12),
 .es-roster-table td:nth-child(n+10):nth-child(-n+12) {
-  width: 30px;
-  min-width: 30px;
-  max-width: 30px;
-  padding-left: 2px;
-  padding-right: 2px;
-  text-align: center;
+  min-width: 32px;
+  padding-left: 5px;
+  padding-right: 5px;
+  text-align: left;
 }
 /* 生命值列（第 9 列）：紧凑内边距（“75/75”宽度自适） */
 .es-roster-table th.c-hp,
@@ -2613,24 +2736,21 @@ body.es-no-grid .es-cell-color {
   padding-left: 3px;
   padding-right: 3px;
 }
-/* 姓名列：居中（彩色圆点与姓名一并居中） */
+/* 姓名列：居左（彩色圆点与姓名一并居左） */
 .es-roster-table td.c-name {
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 5px;
 }
-.es-roster-table td.c-name::before {
-  margin-right: 0;
-  flex: none;
-}
+.es-roster-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* 左侧「详情」按钮列 */
 .es-roster-table th.c-details,
 .es-roster-table td.c-details {
   width: 46px;
   min-width: 46px;
   padding: 2px;
-  text-align: center;
+  text-align: left;
 }
 .es-detail-btn {
   padding: 2px 7px;
@@ -2650,6 +2770,18 @@ body.es-no-grid .es-cell-color {
 }
 .es-roster-table td.c-effects.has-effects {
   color: var(--md-sys-color-on-surface-variant);
+}
+/* 列宽分配：姓名与各短数值列（第 2–12 列）只按内容占宽（width:1% 是收缩提示，min-width 仍生效），
+   多余的横向宽度全部留给长文本列（当前异常状态 / 当前效果）。
+   原来表格 width:100% 时余量被均摊到每一列，展开后数值与表头之间会出现大片空隙。 */
+.es-roster-table th:nth-child(n+2):nth-child(-n+12) {
+  width: 1%;
+}
+/* 长文本列：展开态去掉宽度上限，由它吸收剩余宽度（收起态仍限宽，避免底栏横向滚动过长）；
+   单元格内多行文本靠左起排，不居中 */
+.es-roster-expand .es-roster-table td.c-conds,
+.es-roster-expand .es-roster-table td.c-effects {
+  max-width: none;
 }
 /* 全屏详情页：覆盖式模态（点击遮罩关闭；z-index 高于规则提示/悬浮卡）。
    只遮左+中栏，右栏棋子栏保留可视与可交互（right = 右栏宽度 --es-right-w，默认 336）。 */
@@ -2727,6 +2859,38 @@ body.es-no-grid .es-cell-color {
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: 10px;
   padding: 1px 8px;
+}
+/* 详情页改名：名字旁的小按钮 + 内联输入框 */
+.es-detail-name-edit {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: transparent;
+  color: var(--md-sys-color-primary);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+  cursor: pointer;
+}
+.es-detail-name-edit:hover {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
+}
+.es-detail-name-input {
+  min-width: 180px;
+  max-width: 100%;
+  padding: 2px 8px;
+  border-radius: var(--md-shape-s);
+  border: 1px solid var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font: inherit;
+  font-size: 18px;
+  font-weight: 700;
+}
+.es-detail-name-input:focus {
+  outline: 2px solid color-mix(in srgb, var(--md-sys-color-primary) 45%, transparent);
+  outline-offset: 1px;
 }
 .es-detail-sub {
   margin-top: 4px;
@@ -3043,7 +3207,8 @@ body.es-no-grid .es-cell-color {
 /* HP/状态浮层：fixed 定位向上弹出（渲染在滚动容器外，不被裁剪） */
 .es-roster-pop {
   position: fixed;
-  z-index: 40;
+  /* 高于全屏战斗数据覆盖层(42)，否则展开态里改生命值 / 状态的弹层会被盖住 */
+  z-index: 46;
   transform: translate(-50%, calc(-100% - 10px));
   min-width: 200px;
   background: var(--md-sys-color-surface-container-high);
@@ -3068,6 +3233,16 @@ body.es-no-grid .es-cell-color {
   font-size: 12px;
   text-align: center;
   color: var(--md-sys-color-on-surface-variant);
+}
+.es-roster-pop-init {
+  min-width: 240px;
+}
+.es-roster-pop-hint {
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: center;
+  color: var(--md-sys-color-on-surface-variant);
+  opacity: 0.85;
 }
 .es-roster-hp-btns {
   display: grid;
@@ -3961,6 +4136,181 @@ body.es-no-grid .es-cell-color {
   color: var(--md-sys-color-error, #cf4444) !important;
 }
 
+.es-token-art-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 260;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  background: rgba(0, 0, 0, 0.45);
+}
+
+.es-token-art-dialog {
+  width: min(92vw, 380px);
+  max-height: calc(100vh - 32px);
+  overflow-y: auto;
+  border-radius: 16px;
+  background: var(--md-sys-color-surface-container-low, #f7f2fa);
+  color: var(--md-sys-color-on-surface, #1d1b20);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
+.es-token-art-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.es-token-art-close {
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 50%;
+  cursor: pointer;
+}
+
+.es-token-art-close:hover {
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.es-token-art-stage {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  overflow: hidden;
+  background: #c9c9c9;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+
+.es-token-art-stage:active {
+  cursor: grabbing;
+}
+
+.es-token-art-stage > img {
+  pointer-events: none;
+  user-select: none;
+}
+
+/* 圆形取景遮罩：中间透出画面，四角压暗，贴近棋子圆形显示效果 */
+.es-token-art-mask {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
+  outline: 2px solid rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+}
+
+.es-token-art-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #4a4a4a;
+  font-size: 13px;
+}
+
+.es-token-art-zoom {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 16px 2px;
+}
+
+.es-token-art-zoom input[type="range"] {
+  flex: 1;
+  min-width: 0;
+}
+
+.es-token-art-zoom-btn {
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: inherit;
+  font-size: 18px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.es-token-art-zoom-btn:hover {
+  background: rgba(0, 0, 0, 0.08);
+}
+
+.es-token-art-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  padding: 2px 16px 8px;
+}
+
+.es-token-art-link {
+  border: none;
+  background: transparent;
+  padding: 4px 0;
+  color: var(--md-sys-color-primary, #6750a4);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.es-token-art-link.danger {
+  color: var(--md-sys-color-error, #cf4444);
+}
+
+.es-token-art-link:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.es-token-art-file {
+  display: none;
+}
+
+.es-token-art-error {
+  padding: 0 16px 4px;
+  color: var(--md-sys-color-error, #cf4444);
+  font-size: 11px;
+}
+
+.es-token-art-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 8px 14px 12px;
+}
+
+.es-token-art-btn {
+  border: none;
+  padding: 7px 20px;
+  border-radius: 999px;
+  background: var(--md-sys-color-surface-container-high, #e8def8);
+  color: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.es-token-art-btn.primary {
+  background: var(--md-sys-color-primary, #6750a4);
+  color: var(--md-sys-color-on-primary, #fff);
+}
+
+.es-token-art-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 /* 批 4b-1：右键菜单 行动/效果/数据 子菜单 */
 .es-token-menu-note {
   padding: 6px 12px;
@@ -4096,6 +4446,45 @@ body.es-no-grid .es-cell-color {
 }
 .es-token-odadd .es-token-menu-item:disabled {
   opacity: 0.4;
+}
+
+/* 右键菜单：插入备注 */
+.es-token-noteadd {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 8px 8px;
+}
+.es-token-noteadd textarea {
+  width: 100%;
+  min-height: 72px;
+  resize: vertical;
+  box-sizing: border-box;
+  padding: 6px 8px;
+  border-radius: var(--md-shape-s);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.es-token-noteadd textarea:focus {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -1px;
+}
+.es-token-noteadd .es-token-menu-item {
+  width: auto;
+  text-align: center;
+  padding: 5px 10px;
+  background: var(--md-sys-color-primary-container);
+  font-size: 12px;
+}
+.es-token-noteadd .es-token-menu-item:disabled {
+  opacity: 0.4;
+}
+.es-token-noteadd .es-token-menu-note {
+  padding: 0;
 }
 
 .es-token-data {
@@ -4897,6 +5286,7 @@ body.es-no-grid .es-cell-color {
   cursor: not-allowed;
 }
 
+
 .es-loading {
   padding: 30px;
   text-align: center;
@@ -4963,6 +5353,14 @@ body.es-no-grid .es-cell-color {
 .es-nav-item.on {
   background: var(--md-sys-color-primary);
   color: var(--md-sys-color-on-primary);
+}
+
+/* 底部导航组：调试 + 遭遇流，固定在导航栏最底部，仅遭遇视图打开时出现 */
+.es-nav-bottom {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
 }
 
 .es-nav-label {
@@ -5641,12 +6039,93 @@ body.es-no-grid .es-cell-color {
 }
 
 /* ===== 设置/导出视图 ===== */
+/* 设置页双栏：左列自动化，右列其余偏好卡片 */
+.es-set-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0 16px;
+  align-items: start;
+  max-width: 1440px;
+}
+
+.es-set-col {
+  min-width: 0;
+}
+
+.es-set-grid .es-set-card {
+  max-width: none;
+}
+
+@media (max-width: 980px) {
+  .es-set-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
 .es-set-card {
   background: var(--md-sys-color-surface-container);
   border-radius: var(--md-shape-m);
   padding: 14px 16px;
   margin-bottom: 16px;
   max-width: 720px;
+}
+
+.es-set-head-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+
+.es-set-head-row h3 {
+  margin: 0;
+}
+
+.es-set-card.collapsed .es-set-head-row {
+  margin-bottom: 0;
+}
+
+.es-set-fold-btn {
+  margin-left: auto;
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-primary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.es-set-fold-btn:hover {
+  border-color: var(--md-sys-color-primary);
+}
+
+/* 面板设置：左栏 / 右栏分段选择 */
+.es-side-seg {
+  margin-left: auto;
+  flex: none;
+  display: flex;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.es-side-seg button {
+  border: none;
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 12px;
+  padding: 4px 12px;
+  cursor: pointer;
+}
+
+.es-side-seg button + button {
+  border-left: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.es-side-seg button.on {
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
 }
 
 .es-set-card h3 {
@@ -5779,7 +6258,8 @@ body.es-no-grid .es-cell-color {
   left: calc((100vw + var(--es-left-w, 260px) - var(--es-right-w, 336px)) / 2);
   transform: translateX(-50%);
   bottom: 0;
-  z-index: 25;
+  /* 高于遭遇视图悬浮窗（30–39），保证结算条不被浮窗遮挡 */
+  z-index: 44;
   width: max-content;
   max-width: calc(100vw - var(--es-left-w, 260px) - var(--es-right-w, 336px) - 16px);
   display: flex;
@@ -5792,6 +6272,21 @@ body.es-no-grid .es-cell-color {
   box-shadow: 0 -6px 24px rgba(0, 0, 0, 0.18);
   max-height: 44vh;
   overflow: hidden;
+}
+
+/* D-053：借机/反应改为居中弹窗（覆盖 .es-settlebar 的底部条定位） */
+.es-oa-dialog {
+  position: static;
+  left: auto;
+  bottom: auto;
+  transform: none;
+  width: min(760px, 100%);
+  max-width: 100%;
+  max-height: 82vh;
+  overflow-y: auto;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 12px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
 }
 
 .es-settlebar.hit {
@@ -5913,6 +6408,29 @@ body.es-no-grid .es-cell-color {
 
 .es-settle-row-line:hover {
   background: rgba(128, 128, 128, 0.08);
+}
+
+/* 多触发排序：▲▼ 调整结算顺序（仅多个触发时出现） */
+.es-oa-order {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0;
+  margin-right: 2px;
+}
+
+.es-oa-order button {
+  border: none;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 8px;
+  line-height: 8px;
+  padding: 0 2px;
+  cursor: pointer;
+}
+
+.es-oa-order button:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 
 .es-settle-row-name {
@@ -6835,7 +7353,7 @@ body.es-no-grid .es-cell {
   cursor: default;
 }
 
-/* 第二行：先攻轮（横滚、居中；当前行动者始终在正中间，内容多时两端可滚动）+ 右侧「下一回合」按钮 */
+/* 先攻轮随回合自动居中，两侧固定轮次和下一回合。 */
 .es-init-main {
   display: flex;
   flex-direction: row;
@@ -6850,24 +7368,25 @@ body.es-no-grid .es-cell {
   min-height: 0;
   display: flex;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   gap: 1px;
   overflow-x: auto;
-  scrollbar-width: thin;
+  scrollbar-width: none;
   padding: 2px 4px;
 }
 
 /* 先攻栏左侧「第 X 轮」指示（不可按，占位）与右侧「下一回合」按钮等宽对称，保证先攻轮整条居中 */
 .es-init-side,
 .es-init-next {
-  flex: 0 0 108px;
+  flex: 0 0 94px;
+  white-space: nowrap;
 }
 
 .es-init-side {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  padding: 7px 14px;
+  padding: 7px 6px;
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: 999px;
   background: var(--md-sys-color-surface-container-high);
@@ -6885,7 +7404,7 @@ body.es-no-grid .es-cell {
   align-items: center;
   justify-content: center;
   gap: 4px;
-  padding: 7px 14px;
+  padding: 7px 6px;
   border: none;
   border-radius: 999px;
   background: var(--md-sys-color-primary);
@@ -7100,6 +7619,17 @@ body.es-no-grid .es-cell {
   padding: 10px;
 }
 
+/* 棋子详情作为布置页签时保持原有贴边留白 */
+.es-setup-body--flush {
+  padding: 0;
+}
+
+/* 右栏内的布置面板撑满右栏高度（内部各自滚动） */
+.es-right > .es-setup {
+  flex: 1;
+  min-height: 0;
+}
+
 /* 场景面板：地图尺寸（自顶部操作栏迁入） */
 .es-scene-size {
   display: flex;
@@ -7121,6 +7651,47 @@ body.es-no-grid .es-cell {
   border-radius: var(--md-shape-s);
   font-size: 13px;
   text-align: center;
+}
+
+/* 场景面板：地形工具显示不透明度（紧接地图尺寸行，只影响地图上地形覆盖层的显示） */
+.es-scene-opacity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--md-sys-color-on-surface-variant);
+  padding: 6px 10px;
+  margin: -4px 0 10px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: var(--md-shape-m);
+  background: var(--md-sys-color-surface);
+}
+
+.es-scene-opacity input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  accent-color: var(--md-sys-color-primary);
+  cursor: pointer;
+}
+
+.es-scene-opacity b {
+  flex: 0 0 38px;
+  text-align: right;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--md-sys-color-on-surface);
+}
+
+/* 地形工具覆盖层显示不透明度：由场景面板「地形不透明度」滑块通过 --es-terrain-opacity 控制；
+   只作用于地图内已绘制的地形（墙体 / 边框墙 / 困难 / 水域 / 坠落 / 迷雾），预览与规则数据不受影响 */
+.es-map .es-obstacle,
+.es-map .es-difficult,
+.es-map .es-water,
+.es-map .es-chasm,
+.es-map .es-fog,
+.es-map .edge-wall:not(.preview) {
+  opacity: var(--es-terrain-opacity, 1);
 }
 
 /* 场景面板：画笔工具 */
@@ -8451,6 +9022,91 @@ body.es-no-grid .es-cell {
   color: var(--md-sys-color-on-surface-variant);
 }
 
+/* 手动先攻弹窗 */
+.es-dialog.es-manual-init {
+  width: 520px;
+}
+
+.es-manual-init-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 46vh;
+  overflow-y: auto;
+  margin: 8px 0;
+}
+
+.es-manual-init-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--md-shape-s);
+  background: var(--md-sys-color-surface-container-low);
+  cursor: text;
+}
+
+.es-manual-init-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.es-manual-init-name.pc {
+  color: var(--md-sys-color-primary);
+}
+
+.es-manual-init-name.monster {
+  color: var(--md-sys-color-tertiary);
+}
+
+.es-manual-init-mod {
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
+}
+
+.es-manual-init-input {
+  width: 84px;
+  padding: 4px 8px;
+  border-radius: var(--md-shape-s);
+  border: 1px solid var(--md-sys-color-outline);
+  background: var(--md-sys-color-surface);
+  color: var(--md-sys-color-on-surface);
+  font-size: 13px;
+  text-align: right;
+}
+
+.es-manual-init-input:focus {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -1px;
+}
+
+.es-manual-init-input.invalid {
+  border-color: var(--md-sys-color-error);
+}
+
+.es-manual-init-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 10px;
+  margin: 4px 0 8px;
+  font-size: 12px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.es-manual-init-preview-item.pc {
+  color: var(--md-sys-color-primary);
+}
+
+.es-manual-init-preview b {
+  color: var(--md-sys-color-primary);
+  font-variant-numeric: tabular-nums;
+}
+
 /* 角色卡视图：左栏（导入/队伍管理/角色池列表）+ 右栏车卡器速览（占剩余全部空间） */
 .es-chars-cols {
   display: grid;
@@ -8500,6 +9156,7 @@ body.es-no-grid .es-cell {
 }
 
 .es-char-mini {
+  position: relative;
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: var(--md-shape-s);
   padding: 6px 10px;
@@ -8517,11 +9174,78 @@ body.es-no-grid .es-cell {
 
 .es-char-mini-name {
   font-weight: 600;
+  padding-right: 20px;
 }
 
 .es-char-mini-sub {
   font-size: 11.5px;
   color: var(--md-sys-color-on-surface-variant);
+  padding-right: 20px;
+}
+
+/* 删除按钮固定在卡片右上角 */
+.es-char-mini-del {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: var(--md-shape-s);
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.es-char-mini-del:hover {
+  background: var(--md-sys-color-error-container);
+  color: var(--md-sys-color-on-error-container);
+}
+
+.es-char-mini-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 3px;
+}
+
+.es-char-mini-foot .es-char-mini-edit {
+  margin-top: 0;
+}
+
+/* 玩家名：样式对齐 .es-char-mini-sub（11.5px / on-surface-variant），右下角贴边 */
+.es-char-mini-player {
+  margin-left: auto;
+  width: 76px;
+  min-width: 0;
+  padding: 1px 2px;
+  border: none;
+  border-bottom: 1px dashed var(--md-sys-color-outline-variant);
+  border-radius: 0;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  font: inherit;
+  font-size: 11.5px;
+  text-align: right;
+}
+
+.es-char-mini-player::placeholder {
+  color: var(--md-sys-color-outline);
+}
+
+.es-char-mini-player:focus {
+  outline: none;
+  border-bottom-style: solid;
+  border-bottom-color: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-surface);
 }
 
 .es-char-mini-edit {
@@ -8603,6 +9327,51 @@ body.es-no-grid .es-cell {
   font-size: 16px;
 }
 
+/* 棋子栏顶部名字条：当前棋子名 + 改名入口（PC / 怪物通用） */
+.es-side-namebar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container);
+}
+.es-side-namebar-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 14px;
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.es-side-namebar-edit {
+  flex: none;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: transparent;
+  color: var(--md-sys-color-primary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.es-side-namebar-edit:hover {
+  background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent);
+}
+.es-side-namebar-input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 7px;
+  border-radius: var(--md-shape-s);
+  border: 1px solid var(--md-sys-color-primary);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+}
+/* 隐藏详情数据：右栏只留姓名与先攻 */
 .es-open-char {
   width: 100%;
   display: flex;
@@ -8653,6 +9422,38 @@ body.es-no-grid .es-cell {
 
 .es-token-glance .gl-abi-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+/* 防御四项：棋子栏速览里由 2×2 改为一行四列（AC / 强韧 / 反射 / 意志）。
+   窄栏下压缩 ± 临时加值控件与单元格内边距，保证四格一排不换行、不溢出 */
+.es-token-glance .gl-def-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.es-token-glance .gl-def-cell {
+  padding: 8px 2px;
+}
+
+.es-token-glance .gl-def-temp {
+  gap: 1px;
+}
+
+.es-token-glance .gl-def-temp-val {
+  min-width: 18px;
+  font-size: 11px;
+}
+
+.es-token-glance .gl-def-temp .gl-step {
+  width: 18px;
+  height: 18px;
+  font-size: 11px;
+}
+
+/* 「属性与技能」整块挪到速览最下方（备注之后）：.gl-body 是 grid，用 order 调整视觉顺序，
+   不改 4ebuild 同步源码（OverviewView.tsx 随车卡器同步会被覆盖） */
+.es-token-glance .gl-body > .z-abi {
+  order: 99;
 }
 
 .es-token-glance .gl-bar {
@@ -8902,6 +9703,52 @@ body.es-no-grid .es-cell {
   color: var(--md-sys-color-on-surface-variant);
   padding: 10px 2px;
   text-align: center;
+}
+
+/* 规则编译核对（自动映射 + 来源标记） */
+.es-builder-compiled {
+  border-top: 1px dashed var(--md-sys-color-outline-variant);
+  padding: 8px 0;
+}
+
+.es-builder-compiled:first-of-type {
+  border-top: none;
+}
+
+.es-builder-cchead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 4px;
+  flex-wrap: wrap;
+}
+
+.es-builder-ccname {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--md-sys-color-on-surface);
+}
+
+.es-builder-cstep {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 2px 0;
+  font-size: 12px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.es-builder-cstext {
+  flex: 1;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.es-builder-cunparsed {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--md-sys-color-error);
+  line-height: 1.5;
 }
 
 /* 单个威能编辑器 */
@@ -9154,6 +10001,387 @@ body.es-no-grid .es-cell {
   text-decoration: underline dotted;
 }
 
+/* ===== 遭遇视图 · 地图满屏 + 四个边栏悬浮窗 ===== */
+/* 舞台：地图铺满，浮窗绝对定位覆盖其上（面板不占布局空间） */
+.es-float-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--md-sys-color-surface);
+}
+
+.es-map-area--float {
+  position: absolute;
+  inset: 0;
+  padding: 12px;
+}
+
+/* 浮窗外壳：拖拽移动 / 右下角缩放 / 折叠 / 关闭 */
+.es-float-win {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: color-mix(in srgb, var(--md-sys-color-surface-container) var(--panel-opacity, 100%), transparent);
+  backdrop-filter: blur(9px) saturate(115%);
+  border: 1px solid var(--md-sys-color-outline-variant);
+  border-radius: 12px;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.16);
+  overflow: hidden;
+}
+
+/* 收起后只留一枚小胶囊：宽度随标题内容收缩，影子也收小 */
+.es-float-win.collapsed {
+  width: auto !important;
+  max-width: min(260px, calc(100% - 16px));
+  height: auto !important;
+  border-radius: 999px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+}
+
+.es-float-win.collapsed .es-float-head {
+  padding: 4px 6px 4px 9px;
+  border-bottom: none;
+}
+
+.es-float-win.collapsed .es-float-title {
+  flex: none;
+  max-width: 140px;
+}
+
+/* 停靠窗口收起态固定吸附在角落 / 顶底居中：胶囊不可拖走（展开后可拖动） */
+.es-float-win.collapsed.docked-corner .es-float-head {
+  cursor: default;
+}
+
+.es-float-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 6px 6px 10px;
+  background: color-mix(in srgb, var(--md-sys-color-surface-container-high) var(--panel-opacity, 100%), transparent);
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  cursor: move;
+  user-select: none;
+  touch-action: none;
+}
+
+.es-float-head .es-panel-opacity {
+  width: clamp(60px, 23%, 150px);
+  min-width: 0;
+  height: 20px;
+  padding: 0;
+  margin: 0 5px;
+  accent-color: var(--md-sys-color-primary);
+  cursor: pointer;
+}
+
+.es-float-win .es-float-body > :is(.es-setup, .es-initiative, .es-left-body, .es-roster-bar) {
+  background-color: transparent;
+}
+
+.es-float-icon {
+  font-size: 16px;
+  color: var(--md-sys-color-primary);
+}
+
+.es-float-title {
+  flex: 1;
+  min-width: 0;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.es-float-btn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: pointer;
+}
+
+.es-float-btn:hover {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+
+.es-float-btn .material-symbols-outlined {
+  font-size: 16px;
+  pointer-events: none;
+}
+
+.es-float-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.es-float-win.collapsed .es-float-body {
+  display: none;
+}
+
+/* 右下角缩放手柄 */
+.es-float-resize {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 18px;
+  height: 18px;
+  cursor: nwse-resize;
+  touch-action: none;
+  z-index: 2;
+}
+.es-float-resize::after {
+  content: "";
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid var(--md-sys-color-outline);
+  border-bottom: 2px solid var(--md-sys-color-outline);
+  border-bottom-right-radius: 2px;
+  opacity: 0.7;
+}
+
+/* 左栏浮窗：内容区自己滚动 */
+.es-float-win--left .es-left-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 右栏浮窗：布置面板撑满窗口高度（内部各自滚动） */
+.es-float-win--right .es-float-body > .es-setup {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 先攻栏浮窗：去掉原来的底边，按窗口收窄内边距 */
+.es-float-win--initiative .es-initiative {
+  border-bottom: none;
+  padding: 6px 8px;
+}
+
+/* 战斗数据浮窗：高度由窗口决定，禁用原底栏的固定高度与内部拖拽手柄 */
+.es-float-win--roster .es-roster-bar {
+  flex: 1;
+  height: auto !important;
+}
+.es-float-win--roster .es-roster-resize {
+  display: none;
+}
+
+.es-float-win--roster {
+  backdrop-filter: blur(12px) saturate(80%);
+}
+.es-float-win:not(.es-float-win--initiative) {
+  --pane-tint: color-mix(in srgb, var(--md-sys-color-surface) var(--panel-opacity), transparent);
+  scrollbar-width: thin;
+}
+.es-float-win .es-setup-tabs {
+  background: transparent;
+  gap: 4px;
+  padding: 5px 8px;
+  border: 0;
+}
+.es-float-win .es-setup-tab {
+  border: 0;
+  padding: 5px 3px;
+  font-size: 12px;
+  border-radius: 15px;
+}
+.es-float-win .es-setup-tab.on {
+  color: var(--md-sys-color-on-primary);
+  background: var(--md-sys-color-primary);
+}
+.es-float-win :is(.es-setup-body,.es-roster-scroll,.gl-body) { scrollbar-width: thin; }
+.es-float-win .es-scene-size { background: var(--pane-tint); padding: 5px 7px; margin-bottom: 4px; }
+.es-float-win .es-scene-tools { grid-template-columns: repeat(2,minmax(0,1fr)); gap: 5px; }
+.es-float-win .es-scene-tool {
+  flex-direction: row;
+  padding: 6px 7px;
+  min-height: 33px;
+  border-radius: 8px;
+  gap: 6px;
+}
+.es-float-win .es-scene-tool:not(.on):not(:hover) {
+  background: var(--pane-tint);
+  border-color: transparent;
+}
+.es-float-win .es-scene-swatch { width: 16px; height: 16px; flex: none; }
+.es-float-win .es-scene-group { margin: 9px 0 4px; }
+.es-float-win .es-token-side :is(.es-side-namebar,.es-token-glance,.glance,.gl-shell,.gl-body,.glance-main,.glance-nav) {
+  background: transparent;
+  box-shadow: none;
+}
+.es-float-win .es-token-side .es-open-char { padding: 4px; min-height: 28px; background: var(--pane-tint); }
+.es-float-win .es-token-glance { padding: 4px; }
+.es-float-win .es-token-glance .gl-shell { border-radius: 10px; }
+.es-float-win .es-token-glance .gl-bar {
+  background: var(--pane-tint);
+  padding: 7px 9px;
+  gap: 5px;
+}
+.es-float-win .es-token-glance .gl-rest-btn { min-height: 26px; padding: 3px 8px; height: auto; }
+.es-float-win .es-token-glance .gl-sub { padding: 4px 9px; background: var(--pane-tint); }
+.es-float-win--roster .es-roster-table thead th {
+  background: var(--pane-tint);
+  backdrop-filter: blur(14px);
+  padding-block: 3px;
+}
+.es-float-win--roster .es-roster-table tbody tr td {
+  padding-block: 2px;
+  height: 28px;
+  border-bottom-color: color-mix(in srgb, currentColor 10%, transparent);
+}
+.es-float-win--roster.is-compact .es-roster-table :is(th,td):is(:nth-child(4),:nth-child(11),:nth-child(12)) { display: none; }
+.es-roster-table th:is(.c-conds, .c-effects),
+.es-roster-table td.c-conds:not(.has-conds),
+.es-roster-table td.c-effects:not(.has-effects),
+.es-roster-table tbody td.c-full { text-align: center; }
+.es-float-win--roster.is-compact .es-roster-table th.c-full { width: 30px; }
+.es-roster-table {
+  font-variant-numeric: tabular-nums;
+}
+.es-roster-table :is(th, td):nth-child(n+3):nth-child(-n+12) {
+  text-align: center;
+}
+.es-roster-table :is(th, td).c-details {
+  width: 32px;
+  min-width: 32px;
+  text-align: center;
+}
+.es-roster-table .es-detail-btn {
+  display: inline-grid;
+  place-items: center;
+  border: none;
+  padding: 4px;
+  background: transparent;
+  color: var(--md-sys-color-primary);
+}
+.es-detail-btn .material-symbols-outlined { font-size: 16px; }
+.es-roster-table tbody tr.cur td:first-child {
+  box-shadow: inset 3px 0 var(--md-sys-color-primary);
+}
+.es-roster-table tbody tr.cur td {
+  background-color: color-mix(in srgb, var(--md-sys-color-primary) 18%, transparent);
+}
+.es-roster-table tbody tr:not(.cur):hover td {
+  background-color: color-mix(in srgb, var(--md-sys-color-primary) 9%, transparent);
+}
+.es-roster-table tbody tr td:is(.c-name, .c-full) {
+  background-color: transparent;
+  backdrop-filter: blur(12px);
+  border-inline: none;
+}
+.es-roster-table tbody tr.cur td:is(.c-name, .c-full) {
+  background-color: color-mix(in srgb, var(--md-sys-color-primary) 18%, transparent);
+}
+.es-roster-table .c-hp { min-width: 58px; }
+.roster-health {
+  display: block;
+  height: 3px;
+  border-radius: 3px;
+  overflow: hidden;
+  margin: 2px 3px 0;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.roster-health > span { display: block; height: 100%; background: #238568; }
+.hp-low .roster-health > span { background: #ce572f; }
+
+/* 先攻栏浮窗底部的操作提示：单行省略，不额外占地图空间 */
+.es-float-hint {
+  flex: none;
+  padding: 4px 12px 8px;
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+  font-size: 12px;
+  color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ===== 桌面版 · 面板独立窗口（把浮窗拖到其它显示器） =====
+   独立窗口加载同一份 dist，只渲染一块面板：撑满窗口高度，不再画浮窗外框。 */
+.es-panelwin {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+  overflow: hidden;
+  background: var(--md-sys-color-surface-container);
+}
+
+.es-panelwin-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* 先攻栏窗口：贴顶排列，提示条留在底部 */
+.es-panelwin--initiative .es-initiative {
+  flex: none;
+  border-bottom: none;
+  padding: 6px 8px;
+}
+.es-panelwin--initiative .es-float-hint {
+  border-top: 1px solid var(--md-sys-color-outline-variant);
+}
+
+/* 左栏窗口：内容区自己滚动（与内嵌浮窗一致） */
+.es-panelwin--left .es-left-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+/* 棋子栏窗口：布置面板撑满窗口高度 */
+.es-panelwin--right .es-setup {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 战斗数据窗口：表格铺满，隐藏给底栏用的拖拽手柄 */
+.es-panelwin--roster {
+  padding: 8px 10px 10px;
+}
+.es-panelwin--roster .es-roster-bar {
+  flex: 1;
+  height: auto !important;
+}
+.es-panelwin--roster .es-roster-resize {
+  display: none;
+}
+
+/* 还没收到主窗口快照时的占位 */
+.es-panelwin--wait {
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 24px;
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 13px;
+  text-align: center;
+}
+
+
 .es-builder-cand {
   border: 1px solid var(--md-sys-color-outline-variant);
   background: var(--md-sys-color-primary-container);
@@ -9254,3 +10482,162 @@ body.es-no-grid .es-cell {
   }
 }
 
+
+/* ===== 车卡器速览（内嵌）· 遭遇模拟器专用加成 =====
+   这些样式原本写在同步生成的 sheet-glance.css 里，会被每次同步覆盖；
+   现在收归宿主样式，并用 .es-4e 限定，不影响宿主其他区域。 */
+.es-4e .glance-main {
+  display: flex;
+  align-items: flex-start;
+  border-radius: 0 0 var(--md-sys-shape-corner-extra-large) var(--md-sys-shape-corner-extra-large);
+}
+.es-4e .glance-main > .gl-body {
+  flex: 1;
+  min-width: 0;
+}
+.es-4e .glance-nav {
+  position: sticky;
+  top: 70px;
+  flex: none;
+  width: 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  align-items: center;
+  padding: 8px 2px;
+  box-sizing: border-box;
+}
+.es-4e .glance-nav-btn {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  writing-mode: vertical-rl;
+  text-orientation: upright;
+  min-width: 22px;
+  padding: 8px 4px;
+  letter-spacing: 2px;
+  line-height: 1;
+  border: none;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
+}
+.es-4e .glance-nav-btn:hover {
+  background: var(--md-sys-color-secondary-container);
+  color: var(--md-sys-color-on-secondary-container);
+}
+.es-4e .glance-nav-top {
+  writing-mode: horizontal-tb;
+  text-orientation: mixed;
+  padding: 5px 2px;
+  min-width: 24px;
+  letter-spacing: 0;
+  font-size: 15px;
+  line-height: 1;
+}
+.es-4e .gl-chip-atk {
+  flex: none;
+  margin-left: 2px;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--md-sys-shape-corner-full);
+  border: none;
+  cursor: pointer;
+  background: var(--md-sys-color-primary-container);
+  color: var(--md-sys-color-on-primary-container);
+  font-size: 13px;
+  line-height: 1;
+  transition: filter var(--md-sys-motion-duration-short3) var(--md-sys-motion-easing-standard);
+}
+.es-4e .gl-chip-atk:hover {
+  filter: brightness(1.08);
+}
+.es-4e .gl-chip-atk:disabled {
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant);
+  cursor: not-allowed;
+}
+.manual-attack {
+  position: fixed;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 120;
+  max-width: 88vw;
+  width: max-content;
+  max-height: 45vh;
+  overflow: auto;
+  border-radius: 14px;
+  background: var(--md-sys-color-surface-container);
+  color: var(--md-sys-color-on-surface);
+  box-shadow: var(--md-elev-2);
+  padding: 14px;
+  font-size: 13px;
+}
+.manual-target { display:flex; align-items:center; gap:6px; flex-wrap:wrap; margin-top:8px }
+.manual-target b { min-width: 8em }
+.manual-target input { width: 76px }
+.manual-target :is(button,input,select) { border:1px solid var(--md-sys-color-outline-variant); border-radius:8px; padding:6px; background:var(--md-sys-color-surface); color:inherit }
+.manual-target button[aria-pressed=true], .manual-target button.md-btn:enabled { background:var(--md-sys-color-primary); color:var(--md-sys-color-on-primary) }
+.manual-target button:disabled { opacity:.5 }
+.manual-status { display:inline-flex; gap:4px; flex-wrap:wrap }
+.manual-target:last-child { justify-content:flex-end; position:sticky; bottom:-14px; background:var(--md-sys-color-surface-container); padding-block:8px }
+.manual-desk { width:min(560px,85vw); max-height:75vh; border:0; border-radius:16px; padding:18px; background:var(--md-sys-color-surface); color:var(--md-sys-color-on-surface); font-size:13px; line-height:1.7 }
+.manual-desk::backdrop { background:#15234244 }
+.manual-desk header { display:flex; align-items:center; justify-content:space-between; font-size:16px }
+.manual-desk section { padding:10px 0; border-top:1px solid var(--md-sys-color-outline-variant); margin-top:8px }
+.manual-desk :is(select,input,button:not(.md-btn)) { max-width:100%; border:1px solid var(--md-sys-color-outline-variant); border-radius:8px; color:inherit; background:var(--md-sys-color-surface-container); padding:6px; margin:3px }
+.manual-desk label { display:inline-flex; align-items:center; padding:5px }
+.manual-desk button:disabled { opacity:.45 }
+.manual-desk p { max-height:9em; overflow:auto; margin:6px }
+.manual-desk summary { cursor:pointer; padding:6px 0; font-weight:600 }
+.manual-group { background:var(--md-sys-color-surface-container); border-radius:10px; padding:4px 10px; margin:5px 0 }
+.manual-group form { display:flex; flex-wrap:wrap; align-items:center }
+.manual-task { display:flex; gap:4px; align-items:center; flex-wrap:wrap; margin-top:4px }
+.manual-task span { flex:1; min-width:130px }
+.manual-task input { width:78px }
+.manual-target .manual-status input[list] { width:120px }
+.manual-target .manual-status { align-items:center }
+.manual-attack .manual-group button { margin:3px; padding:5px 8px; border-radius:8px; background:var(--md-sys-color-surface); color:inherit; border:1px solid var(--md-sys-color-outline-variant) }
+.es-zone.manual-aura { background:rgba(140,98,222,.22); border:1px dashed #9467d9; }
+.manual-group textarea { width:100%; min-height:60px; resize:vertical; color:inherit; background:var(--md-sys-color-surface); border:1px solid var(--md-sys-color-outline-variant); padding:6px; border-radius:8px }
+.es-token-menu { max-height:calc(100vh - 16px); overflow-y:auto }
+.quick-health { padding:3px 4px 8px; border-bottom:1px solid var(--md-sys-color-outline-variant); display:grid; gap:5px }
+.quick-health div { display:flex; gap:4px }
+.quick-health :is(button,input) { flex:1; min-width:0; border-radius:7px; padding:6px 3px; border:1px solid var(--md-sys-color-outline-variant); background:var(--md-sys-color-surface); color:inherit; font-size:12px }
+.quick-health input { flex:1.6; padding-left:7px }
+.quick-health button[aria-pressed=true],.quick-health button:not([type]):enabled { background:var(--md-sys-color-primary); color:var(--md-sys-color-on-primary) }
+.quick-health button:disabled { opacity:.5 }
+.quick-health small { font-size:12px; text-align:center; font-variant-numeric:tabular-nums }
+.es-sw-edgeWall {background:linear-gradient(90deg,transparent 34%,#514339 34% 66%,transparent 66%);border:1px dashed #898987}
+.es-top-tools {display:flex;flex-shrink:0}
+.es-top-tool {white-space:nowrap}
+@media(max-width:1250px){.es-battle-tools .es-top-tool{padding-inline:8px}}
+
+/* ===== 书目徽标（DDI 导入：按所属书目区分同名/同源怪物） ===== */
+.es-mon-book,
+.es-library-item-book,
+.es-team-entry-book,
+.es-team-row-book {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 16px;
+  vertical-align: middle;
+  white-space: nowrap;
+  background: var(--md-sys-color-surface-container-highest, #e6e0e9);
+  color: var(--md-sys-color-on-surface-variant, #49454f);
+  border: 1px solid var(--md-sys-color-outline-variant, #cac4d0);
+}

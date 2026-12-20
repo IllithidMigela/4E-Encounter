@@ -10,7 +10,10 @@ import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { KIND_LABEL } from "./types";
 import type { AttackKind, AttackOption, CombatantStats, DefenseKey } from "./types";
 import { blocksByCategory } from "./effectTemplates";
-import { validateEffectText, computeCoverage, predict, suggestForSentence, grammarHints, PLACEHOLDER_ZH } from "./effectValidation";
+import { validateEffectText, predict, suggestForSentence, grammarHints, PLACEHOLDER_ZH } from "./effectValidation";
+import { parsePowerEffects,sizeToSquares } from "./monsterParse";
+import { compileAttack } from "./compile/compiler";
+import SourceBadge from "./compile/SourceBadge";
 
 interface Props {
   onDeploy: (stats: CombatantStats) => void;
@@ -94,10 +97,18 @@ function newAttack(kind: AttackKind, i: number): AttackDraft {
   };
 }
 
-/** 效果文本 → 组装 AttackOption 的 effectSpecs/coverage/unparsed */
-function effectMeta(text: string): Pick<AttackOption, "coverage" | "unparsed"> {
-  const { coverage, unparsed } = computeCoverage(text);
-  return coverage === "fully" ? { coverage } : { coverage, unparsed };
+/** 效果文本 → 组装 AttackOption 的 effectSpecs/coverage/unparsed（自动映射，表达不了的保留原文） */
+function effectMeta(text: string): Pick<AttackOption, "coverage" | "unparsed" | "effectSpecs"> {
+  if (!text.trim()) return {};
+  const { specs } = parsePowerEffects(text);
+  const manuals = specs.filter((s) => s.kind === "manual");
+  const coverage =
+    specs.length === 0 || manuals.length === 0 ? "fully" : manuals.length === specs.length ? "manual" : "partial";
+  return {
+    coverage,
+    ...(specs.length > 0 ? { effectSpecs: specs } : {}),
+    ...(manuals.length > 0 ? { unparsed: manuals.map((s) => s.raw) } : {}),
+  };
 }
 
 function toStats(d: MonsterDraft, attacks: AttackDraft[]): CombatantStats {
@@ -115,7 +126,7 @@ function toStats(d: MonsterDraft, attacks: AttackDraft[]): CombatantStats {
     xp: n(d.xp, 0) || undefined,
     origin: d.origin || undefined,
     category: d.category || undefined,
-    size: 1,
+    size: sizeToSquares(d.size),
     sizeClass: d.size,
     maxHp,
     bloodied: Math.floor(maxHp / 2),
@@ -158,6 +169,7 @@ export default function MonsterBuilder({ onDeploy }: Props) {
   };
 
   const stats = useMemo(() => toStats(draft, attacks), [draft, attacks]);
+  const compiled = useMemo(() => stats.attacks.map((a) => compileAttack(a)), [stats.attacks]);
   const blockGroups = useMemo(() => blocksByCategory(), []);
 
   return (
@@ -231,6 +243,37 @@ export default function MonsterBuilder({ onDeploy }: Props) {
             {stats.attacks.length === 0 && <div className="es-builder-empty">尚未添加任何威能</div>}
             <StatBlockPreview stats={stats} activeKey={activeKey} />
           </div>
+          {/* ===== 规则编译（自动映射 + 来源标记，供核对） ===== */}
+          <div className="es-builder-section">
+            <div className="es-builder-section-title">规则编译（自动映射，可核对来源）</div>
+            {compiled.length === 0 && <div className="es-builder-empty">添加威能后显示编译结果</div>}
+            {compiled.map((wf) => (
+              <div key={wf.id} className="es-builder-compiled">
+                <div className="es-builder-cchead">
+                  <span className="es-builder-ccname">{wf.name || "新能力"}</span>
+                  {wf.coverage === "partial" && (
+                    <span className="wst-pcov partial" title="已解析主体，部分效果需 DM 裁决">
+                      部分自动
+                    </span>
+                  )}
+                  {wf.coverage === "manual" && (
+                    <span className="wst-pcov manual" title="解析不出可执行效果，由 DM 裁决">
+                      需裁决
+                    </span>
+                  )}
+                </div>
+                {wf.steps.map((s, i) => (
+                  <div key={i} className="es-builder-cstep">
+                    <SourceBadge source={s.source} />
+                    <span className="es-builder-cstext">{s.text ?? s.op.op}</span>
+                  </div>
+                ))}
+                {wf.unparsed.length > 0 && (
+                  <div className="es-builder-cunparsed">保留原文：{wf.unparsed.join("；")}</div>
+                )}
+              </div>
+            ))}
+          </div>
         </div>
       </div>
     </div>
@@ -248,6 +291,7 @@ const CAT_CN: Record<AttackKind, string> = {
   immediate: "触发动作",
   aura: "灵气",
   trait: "特性",
+  none: "无动作",
 };
 
 /** 预览描述行：仅有命中加值时显示攻击行（特性等被动效果不显示），行间用 <br/> 分隔 */

@@ -4,13 +4,7 @@ import { ABILITY_LABELS, ABILITY_KEYS } from "./character";
 import type { Entry } from "../data/types";
 import { useIncremental } from "../lib/incremental";
 import { DeepSearchField, matchByName, matchDeep } from "./DeepSearch";
-
-export interface RestrictInfo {
-  level: number;
-  raceNames: string[];
-  classNames: string[];
-  myNames: string[];
-}
+import { checkPrereq, matchedSupport, type PrereqCtx } from "./prereq";
 
 interface Props {
   title: string;
@@ -22,20 +16,8 @@ interface Props {
   onClear?: () => void; // 提供时在头部显示「清除选择」按钮（仅在已选择时）
   renderSub?: (e: Entry) => string | undefined;
   abilityFilter?: boolean;
-  restrict?: RestrictInfo;
-}
-
-// 独立词匹配（避免「半精灵」误匹配「精灵」）
-function containsWord(text: string, word: string): boolean {
-  let idx = text.indexOf(word);
-  while (idx >= 0) {
-    const before = idx > 0 ? text[idx - 1] : "";
-    const after = idx + word.length < text.length ? text[idx + word.length] : "";
-    const isCn = (ch: string) => ch !== "" && /[\u4e00-\u9fff]/.test(ch);
-    if (!isCn(before) && !isCn(after)) return true;
-    idx = text.indexOf(word, idx + 1);
-  }
-  return false;
+  /** 前提判定上下文（传了才按前提过滤：明确不满足的隐藏，无法核对的保留并标注） */
+  prereq?: PrereqCtx;
 }
 
 // 种族属性增益是否包含指定属性（abilityTwo 为「或」列表）
@@ -45,10 +27,11 @@ function raceGrants(entry: Entry, ability: string): boolean {
   return two.includes(ability);
 }
 
-export default function PickerModal({ title, entries, loading, selectedId, onSelect, onClose, onClear, renderSub, abilityFilter, restrict }: Props) {
+export default function PickerModal({ title, entries, loading, selectedId, onSelect, onClose, onClear, renderSub, abilityFilter, prereq }: Props) {
   const [query, setQuery] = useState("");
   const [deep, setDeep] = useState(false); // 全文搜索开关
   const [abilFilter, setAbilFilter] = useState<string[]>([]);
+  const [ignorePrereq, setIgnorePrereq] = useState(false); // 无视前提：显示被前提过滤掉的条目
 
   function toggleAbility(a: string) {
     setAbilFilter((sel) => {
@@ -62,22 +45,12 @@ export default function PickerModal({ title, entries, loading, selectedId, onSel
     const q = query.trim().toLowerCase();
     return entries.filter((e) => {
       if (abilFilter.length > 0 && !abilFilter.every((a) => raceGrants(e, a))) return false;
-      if (restrict) {
-        const pre = e.prerequisite ?? "";
-        // 等级前置：如「21级」
-        const lvM = pre.match(/(\d+)级/);
-        if (lvM && restrict.level < parseInt(lvM[1], 10)) return false;
-        // 种族/职业前置：提及但当前角色不满足 → 限制
-        const found: string[] = [];
-        for (const n of restrict.raceNames) if (n && containsWord(pre, n)) found.push(n);
-        for (const n of restrict.classNames) if (n && containsWord(pre, n)) found.push(n);
-        if (found.length && !found.some((n) => restrict.myNames.includes(n))) return false;
-      }
+      if (prereq && !ignorePrereq && checkPrereq(e.prerequisite ?? "", prereq) === "blocked") return false;
       if (q && !(deep ? matchDeep(e, q) : matchByName(e, q))) return false;
       return true;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entries, query, deep, abilFilter, restrict]);
+  }, [entries, query, deep, abilFilter, prereq, ignorePrereq]);
 
   const { visible, sentinelRef, done } = useIncremental(filtered, 80);
   return createPortal(
@@ -109,15 +82,41 @@ export default function PickerModal({ title, entries, loading, selectedId, onSel
             </div>
           </div>
         )}
-        <DeepSearchField value={query} deep={deep} onChange={setQuery} onToggleDeep={() => setDeep((d) => !d)} />
+        <DeepSearchField
+          value={query}
+          deep={deep}
+          onChange={setQuery}
+          onToggleDeep={() => setDeep((d) => !d)}
+          extra={
+            prereq ? (
+              <div
+                className={"deep-search-toggle" + (ignorePrereq ? " active" : "")}
+                title={ignorePrereq ? "已显示全部条目（包括不满足前提的）；点击恢复按前提过滤" : "显示被前提过滤掉的条目，选不选由你自行判断"}
+              >
+                <span className="deep-search-label">无视前提</span>
+                <label className="deep-search-switch">
+                  <input type="checkbox" checked={ignorePrereq} onChange={() => setIgnorePrereq((v) => !v)} />
+                  <span className="deep-search-slider" />
+                </label>
+              </div>
+            ) : undefined
+          }
+        />
         <div className="picker-table">
           {loading && entries.length === 0 && <p className="hint">正在加载数据…</p>}
-          {!loading && visible.map((e) => (
-            <button key={e.id} type="button" className={e.id === selectedId ? "picker-row selected" : "picker-row"} onClick={() => { onSelect(e.id); onClose(); }}>
-              <span className="picker-row-name">{e.name}{e.nameEn ? " " + e.nameEn : ""}</span>
-              {renderSub && <span className="picker-row-sub">{renderSub(e)}</span>}
-            </button>
-          ))}
+          {!loading && visible.map((e) => {
+            const verdict = prereq ? checkPrereq(e.prerequisite ?? "", prereq) : "ok";
+            const support = prereq ? matchedSupport(e.prerequisite ?? "", prereq) : [];
+            return (
+              <button key={e.id} type="button" className={e.id === selectedId ? "picker-row selected" : "picker-row"} onClick={() => { onSelect(e.id); onClose(); }}>
+                <span className="picker-row-name">{e.name}{e.nameEn ? " " + e.nameEn : ""}</span>
+                {renderSub && <span className="picker-row-sub">{renderSub(e)}</span>}
+                {support.length > 0 && <span className="picker-row-sub">来源：{support.join(" / ")}</span>}
+                {verdict === "confirm" && <span className="picker-row-sub">前提需自行确认</span>}
+                {ignorePrereq && verdict === "blocked" && <span className="picker-row-sub picker-row-warn">前提不满足</span>}
+              </button>
+            );
+          })}
           {!done && <div ref={sentinelRef} className="incremental-sentinel">滚动加载更多…</div>}
           {filtered.length === 0 && <p className="hint">无匹配条目。</p>}
         </div>

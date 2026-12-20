@@ -1,6 +1,6 @@
 // 全屏详情页：罗列单个棋子的完整数据与当前状态，并提供「动态数据」的快捷操作。
 // 由战斗数据栏（RosterPanel）左列「详情」按钮触发；原右栏「动态数据」表已并入此页（HP/临时/再生/持续伤害）。
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ActiveEffect, Combatant, ConditionKey, DamageType } from "../types";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "../types";
 import { condUntilOf as condUntilOfShared, fmtMod } from "../engine";
@@ -26,7 +26,7 @@ function condExpiry(c: Combatant, k: ConditionKey): string {
 }
 
 function attackKindLabel(k: string): string {
-  const map: Record<string, string> = { standard: "标准动作", move: "移动动作", minor: "次要动作", free: "自由动作", immediate: "触发", trait: "特性", aura: "灵气" };
+  const map: Record<string, string> = { standard: "标准动作", move: "移动动作", minor: "次要动作", free: "自由动作", immediate: "触发", trait: "特性", aura: "灵气", none: "无动作" };
   return map[k] ?? k;
 }
 
@@ -121,6 +121,10 @@ export default function CombatantDetail({ c, onClose, onApplyDamageTo, onApplyHe
   const [effDur, setEffDur] = useState("");
   /** 预设效果多选：选中的标签列表 */
   const [selEffs, setSelEffs] = useState<string[]>([]);
+  /** 改名：内联编辑棋子名字（Enter/失焦保存，Esc 取消） */
+  const [nameEditing, setNameEditing] = useState(false);
+  const [nameDraft, setNameDraft] = useState(c.name);
+  const cancelNameRef = useRef(false);
 
   useEffect(() => {
     setRegen(c.regeneration != null ? String(c.regeneration) : "");
@@ -136,6 +140,9 @@ export default function CombatantDetail({ c, onClose, onApplyDamageTo, onApplyHe
     setCondDur("");
     setManualC("");
     setManualDur("");
+    setNameEditing(false);
+    setNameDraft(c.name);
+    cancelNameRef.current = false;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [c.cid]);
 
@@ -219,13 +226,66 @@ export default function CombatantDetail({ c, onClose, onApplyDamageTo, onApplyHe
     onPatchCid(c.cid, { effects: (c.effects ?? []).filter((_, idx) => idx !== i) });
   };
 
+  /** 提交改名：空值或未变化则还原；否则写回棋子数据（cid 不变，先攻/绑定等引用不受影响） */
+  const commitName = () => {
+    if (cancelNameRef.current) {
+      cancelNameRef.current = false;
+      setNameDraft(c.name);
+      setNameEditing(false);
+      return;
+    }
+    const next = nameDraft.trim();
+    if (next && next !== c.name) {
+      onPatchCid(c.cid, {
+        name: next,
+        // PC 的速览/角色卡读 rawChar.name，改名时一并写回，避免两处名字不一致
+        ...(c.rawChar ? { rawChar: { ...c.rawChar, name: next } } : {}),
+      });
+    } else setNameDraft(c.name);
+    setNameEditing(false);
+  };
+
   return (
     <div className="es-detail" onClick={onClose}>
       <div className="es-detail-card" onClick={(e) => e.stopPropagation()}>
         <header className="es-detail-head">
           <div>
             <div className="es-detail-name">
-              {c.name}
+              {nameEditing ? (
+                <input
+                  className="es-detail-name-input"
+                  value={nameDraft}
+                  autoFocus
+                  title="修改棋子名字：Enter 保存，Esc 取消"
+                  onFocus={(e) => e.currentTarget.select()}
+                  onChange={(e) => setNameDraft(e.target.value)}
+                  onBlur={commitName}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      e.currentTarget.blur();
+                    } else if (e.key === "Escape") {
+                      cancelNameRef.current = true;
+                      e.currentTarget.blur();
+                    }
+                  }}
+                />
+              ) : (
+                <>
+                  {c.name}
+                  <button
+                    className="es-detail-name-edit"
+                    title="修改棋子名字（不影响先攻、绑定等引用）"
+                    onClick={() => {
+                      cancelNameRef.current = false;
+                      setNameDraft(c.name);
+                      setNameEditing(true);
+                    }}
+                  >
+                    改名
+                  </button>
+                </>
+              )}
               {c.tier && <em>{c.tier}</em>}
               {c.role && <em>{c.role}</em>}
             </div>

@@ -3,11 +3,19 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
+  "main": "desktop/main.cjs",
+  "author": "D&D 4E 中文社区",
   "description": "D&D 4E 中文社区遭遇战模拟器（DM 工具型，与车卡器并行）",
   "scripts": {
     "dev": "vite",
-    "build": "node scripts/copy-data.mjs && node scripts/import-creatures.mjs && node scripts/build-rules.mjs && node scripts/clean-dist.mjs && tsc --noEmit && vite build",
+    "build": "node scripts/copy-data.mjs && node scripts/import-creatures.mjs && node scripts/import-ddi.mjs && node scripts/build-rules.mjs && node scripts/clean-dist.mjs && tsc --noEmit && vite build && node scripts/touch-build-stamp.mjs",
     "preview": "vite preview",
+    "desktop": "electron .",
+    "desktop:dev": "node scripts/desktop-dev.mjs",
+    "desktop:green": "npm run build && electron-builder --dir && node scripts/desktop-green.mjs",
+    "desktop:green:sync": "npm run build && node scripts/desktop-green.mjs --sync",
+    "desktop:pack": "electron-builder --win portable",
+    "desktop:build": "npm run build && electron-builder --win portable",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "copy-data": "node scripts/copy-data.mjs",
@@ -17,6 +25,7 @@
     "creatures:build": "node scripts/build-creatures.mjs",
     "creatures:check": "node scripts/build-creatures.mjs",
     "creatures:import": "node scripts/import-creatures.mjs",
+    "ddi:import": "node scripts/import-ddi.mjs",
     "creatures:class": "python scripts/build-creature-class.py \"D:/01跑团/DND跑团/DND-4E/【4】工程文件/4E遭遇模拟器/怪物数据/数据/DnD4E-怪物手册1~3合订本（六巫翻译-灵霜整理）.xlsx\" public/data/creature-class.json"
   },
   "dependencies": {
@@ -26,13 +35,18 @@
     "html-to-image": "^1.11.13",
     "jspdf": "^4.2.1",
     "react": "^19.0.0",
+    "react-colorful": "^5.9.0",
     "react-dom": "^19.0.0",
     "react-easy-crop": "^5.0.0"
   },
   "devDependencies": {
+    "@types/node": "^26.6.3",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0",
+    "fake-indexeddb": "^6.2.9",
     "typescript": "^5.7.2",
     "vite": "^6.0.5",
     "vitest": "^4.1.11"

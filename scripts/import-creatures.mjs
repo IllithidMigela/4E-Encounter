@@ -91,6 +91,10 @@ function legacyToEntry(e) {
     tags: Array.isArray(e.tags) ? e.tags : String(e.tags ?? "").split(/[,，]/).map((s) => s.trim()).filter(Boolean),
     ...(e.source ? { source: e.source } : {}),
     ...(e.magazine ? { magazine: e.magazine } : {}),
+    // DDI 导入条目的额外字段（书目列表与 DDI 记录号）原样保留，供 import-ddi 幂等重导与前端按书目区分
+    ...(Array.isArray(e.books) && e.books.length ? { books: e.books } : {}),
+    ...(e.ddiId ? { ddiId: e.ddiId } : {}),
+    ...(e.ddiBook ? { ddiBook: e.ddiBook } : {}),
     sourceText: e.sourceText,
   };
   for (const k of META_KEYS) {

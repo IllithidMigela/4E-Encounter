@@ -1,295 +1,161 @@
-// 从车卡器 .d4e.json 导入角色，重算战斗属性（与车卡器 deriveStats 保持一致）
-import { BASE_WEAPONS } from "./baseWeapons";
-import type { AttackOption, CharacterSummary, CombatantStats, DefenseKey } from "./types";
+// 从车卡器 .d4e.json / 车卡器 Character 导入角色，重算战斗属性。
+// 计算口径与车卡器人物页/速览页完全一致：防御走 deriveDefenses（装备自动加值 + 职业特性 + 魔法增强 + 重甲判定 + AC 属性替换），
+// 生命/属性走 deriveStats —— 不再手写第二套，避免两边数字漂移（D-058 修复：战斗 AC 曾漏算装备加值）。
+import { BASE_WEAPONS, findBaseItem, type BaseWeapon } from "./4ebuild/lib/baseitems";
+import { shiftDamageDie } from "./4ebuild/lib/damageDice";
+import { enhancementBonusForLevel, itemLevels } from "./4ebuild/lib/levelprices";
+import { collectProficiencyTokens, isProficient } from "./4ebuild/sheet/proficiency";
+import type { AttackOption, CharacterSummary, CombatantStats } from "./types";
+import type { Entry } from "./4ebuild/data/types";
+import {
+  applyAbilityBonus,
+  cleanDisplayName,
+  customSum,
+  deriveStats,
+  migrateCharacter,
+  resolveClassStats,
+  parseRaceDefenses,
+  racialBonus,
+  type AbilityKey,
+  type Character,
+  type ClassStats,
+} from "./4ebuild/sheet/character";
+import { deriveDefenses, speedInfo, type DefenseCtx } from "./4ebuild/sheet/defense";
 
-export type AbilityKey = "str" | "con" | "dex" | "int" | "wis" | "cha";
-export const ABILITY_KEYS: AbilityKey[] = ["str", "con", "dex", "int", "wis", "cha"];
-const ABILITY_ZH: Record<string, AbilityKey> = { 力量: "str", 体质: "con", 敏捷: "dex", 智力: "int", 感知: "wis", 魅力: "cha" };
+const ABILITY_KEYS: AbilityKey[] = ["str", "con", "dex", "int", "wis", "cha"];
 const ABILITY_NAMES: Record<AbilityKey, string> = { str: "力量", con: "体质", dex: "敏捷", int: "智力", wis: "感知", cha: "魅力" };
-
-const DEFENSE_SOURCES = ["feat", "enhance", "armor", "shield", "other"] as const;
-
-export interface ClassStats {
-  baseHp: number;
-  hpPerLevel: number;
-  surges: number;
-  fort: number;
-  ref: number;
-  will: number;
-}
-
-export interface RaceDefenseBonus {
-  fort?: number;
-  ref?: number;
-  will?: number;
-}
-
-export function abilityModifier(score: number): number {
-  return Math.floor((score - 10) / 2);
-}
-
-export function parseClassStats(text: string): ClassStats {
-  const pick = (re: RegExp): number => {
-    const m = text.match(re);
-    return m ? parseFloat(m[1]) : 0;
-  };
-  return {
-    baseHp: pick(/起始HP：[^0-9]*(\d+(?:\.\d+)?)/),
-    hpPerLevel: pick(/每级增加HP：[^0-9]*(\d+(?:\.\d+)?)/),
-    surges: pick(/每日回复力：[^0-9]*(\d+(?:\.\d+)?)/),
-    fort: pick(/\+(\d+(?:\.\d+)?)强韧/),
-    ref: pick(/\+(\d+(?:\.\d+)?)反射/),
-    will: pick(/\+(\d+(?:\.\d+)?)意志/),
-  };
-}
-
-export function parseRaceDefenses(text: string): RaceDefenseBonus {
-  const out: RaceDefenseBonus = {};
-  const grab = (k: keyof RaceDefenseBonus, zh: string) => {
-    const m = text.match(new RegExp("你在" + zh + "上获得\\+?(\\d+)种族加值"));
-    if (m) out[k] = parseInt(m[1], 10);
-  };
-  grab("fort", "强韧");
-  grab("ref", "反射");
-  grab("will", "意志");
-  return out;
-}
-
-function parseRaceAbilities(race?: { abilityOne?: string; abilityTwo?: string }): { one?: AbilityKey; two: AbilityKey[] } {
-  const one = race?.abilityOne ? ABILITY_ZH[race.abilityOne] : undefined;
-  const two = (race?.abilityTwo ?? "")
-    .split("或")
-    .map((s) => ABILITY_ZH[s.trim()])
-    .filter((k): k is AbilityKey => !!k);
-  return { one, two };
-}
-
-function racialBonus(race: { abilityOne?: string; abilityTwo?: string } | undefined, choice?: AbilityKey): Partial<Record<AbilityKey, number>> {
-  const { one, two } = parseRaceAbilities(race);
-  const bonus: Partial<Record<AbilityKey, number>> = {};
-  if (one) bonus[one] = 2;
-  const picked = choice ?? two[0];
-  if (picked) bonus[picked] = (bonus[picked] ?? 0) + 2;
-  return bonus;
-}
-
-function applyAbilityBonus(abilities: Record<AbilityKey, number>, bonus: Partial<Record<AbilityKey, number>>): Record<AbilityKey, number> {
-  const out = { ...abilities };
-  for (const [k, v] of Object.entries(bonus)) {
-    if (v) out[k as AbilityKey] += v;
-  }
-  return out;
-}
-
-function sumDefenseMods(m: Record<string, number> | undefined): number {
-  if (!m) return 0;
-  let s = 0;
-  for (const src of DEFENSE_SOURCES) s += Number(m[src] ?? 0);
-  return s;
-}
-
-/** 体型中文 → 占格数 */
-function sizeToSquares(sizeText: string | undefined): number {
-  if (!sizeText) return 1;
-  if (/超巨型/.test(sizeText)) return 9;
-  if (/巨型/.test(sizeText)) return 4;
-  if (/大型/.test(sizeText)) return 2;
-  return 1;
-}
 
 /** .d4e.json 存档的角色对象（宽松索引签名；车卡器 Character 序列化后同构） */
 export interface RawD4e {
   [k: string]: unknown;
 }
 
+/** 推导角色战斗属性所需的词条上下文（与速览页 useGlance 同源同缓存） */
+export interface BuildCharContext {
+  classes: Entry[];
+  classMap: Map<string, Entry>;
+  raceMap: Map<string, Entry>;
+  featMap: Map<string, Entry>;
+  itemMap: Map<string, Entry>;
+}
+
 /** 解析 .d4e.json 存档，返回角色对象（兼容结构校验） */
 export function parseD4eJson(json: string): { ok: boolean; char?: RawD4e; error?: string } {
   try {
     const data = JSON.parse(json);
-    if (!data || data.app !== "dnd4e-kcc" || !data.pages?.character) {
-      return { ok: false, error: "文件格式不正确（请使用车卡器导出的 .d4e.json）。" };
+    // 旧版车卡器导出 app="dnd4e-kcc"，4E-NEXT（0.3+）导出 app="4enext"；角色数据都在 pages.character
+    const isCard = data && (data.app === "dnd4e-kcc" || data.app === "4enext") && data.pages?.character;
+    if (!isCard) {
+      return { ok: false, error: "文件格式不正确（请使用车卡器导出的角色卡 JSON）。" };
     }
-    return { ok: true, char: data.pages.character };
+    // 旧版卡缺少后来新增的 combatMods / defenseMods / customBonuses 等字段，先迁移再进入战斗推导。
+    return { ok: true, char: migrateCharacter(data.pages.character) as unknown as RawD4e };
   } catch {
     return { ok: false, error: "文件无法解析为 JSON。" };
   }
 }
 
-/** 生成导入角色的基础近战/远程攻击 */
-function buildBasicAttacks(c: RawD4e, mods: Record<AbilityKey, number>, halfLevel: number): AttackOption[] {
-  const attacks: AttackOption[] = [];
-  const slots: unknown[] = Array.isArray(c.equipmentSlots) ? (c.equipmentSlots as unknown[]) : [];
-
-  // 匹配装备里的武器：取每把武器中文名（空格前）与条目名比较
-  const chineseName = (item: unknown): string => {
-    const s = String(item ?? "").trim();
-    const idx = s.search(/[A-Za-z]/);
-    return (idx > 0 ? s.slice(0, idx) : s).trim();
-  };
-  let meleeDice: string | undefined;
-  let meleeReach = false;
-  let rangedDice: string | undefined;
-  for (const item of slots) {
-    if (!item) continue;
-    const cn = chineseName(item);
-    for (const w of BASE_WEAPONS) {
-      const wCn = w.name.split(" ")[0];
-      if (wCn && cn.includes(wCn)) {
-        if (/远程/.test(w.category) || /重投/.test(w.traits) || /弓|弩|投石索/.test(w.name)) {
-          rangedDice = w.dice;
-        } else {
-          meleeDice = w.dice;
-          if (/触及/.test(w.traits)) meleeReach = true;
-        }
-        break;
-      }
-    }
-  }
-
-  // 基本近战攻击：攻击 = ½等级 + 力量 + 2(熟练)
-  const meleeAttack = halfLevel + mods.str + 2;
-  attacks.push({
-    key: "basic-melee",
-    name: "基本近战攻击",
-    kind: "standard",
-    range: meleeReach ? "近战2" : "近战1",
-    target: "一个生物",
-    attack: meleeAttack,
-    defense: "ac",
-    damageExpr: (meleeDice ?? "1d8") + (mods.str >= 0 ? "+" : "") + mods.str,
-    effectText: "由导入角色自动生成，可在右侧面板编辑。",
-  });
-
-  // 基本远程攻击：攻击 = ½等级 + 敏捷 + 2
-  const rangedAttack = halfLevel + mods.dex + 2;
-  attacks.push({
-    key: "basic-ranged",
-    name: "基本远程攻击",
-    kind: "standard",
-    range: "远程10",
-    target: "一个生物",
-    attack: rangedAttack,
-    defense: "ac",
-    damageExpr: (rangedDice ?? "1d8") + (mods.dex >= 0 ? "+" : "") + mods.dex,
-    effectText: "由导入角色自动生成，可在右侧面板编辑。",
-  });
-  return attacks;
+/** 体型中文 → 占格数 */
+function sizeToSquares(sizeText: string | undefined): number {
+  if (!sizeText) return 1;
+  if (/超巨型/.test(sizeText)) return 4;
+  if (/巨型|超大型/.test(sizeText)) return 3;
+  if (/大型/.test(sizeText)) return 2;
+  return 1;
 }
 
-/** 由 .d4e.json 角色对象重算战斗属性 */
-export function buildCharacterCombatant(
-  c: RawD4e,
-  classMap: Map<string, unknown>,
-  raceMap: Map<string, unknown>,
-): CombatantStats {
-  const abilities = (c.abilities ?? {}) as Partial<Record<AbilityKey, number>>;
-  const level = Math.max(1, Number(c.level ?? 1) || 1);
-  const halfLevel = Math.floor(level / 2);
+/** 生成导入角色的基础近战/远程攻击；武器数值与人物页攻击面板使用同一组基础物品和擅长规则。 */
+function buildBasicAttacks(c: RawD4e, ctx: BuildCharContext, mods: Record<AbilityKey, number>, halfLevel: number): AttackOption[] {
+  const char = c as unknown as Character;
+  const weapons: { slot: number; weapon: BaseWeapon }[] = [];
 
-  const raceId = c.raceId as string | undefined;
-  const race = raceId ? raceMap.get(raceId) : undefined;
-  const raceEntry = race as { abilityOne?: string; abilityTwo?: string; speed?: string; size?: string; name?: string } | undefined;
-
-  const classId = c.classId as string | undefined;
-  const classEntry = classId ? (classMap.get(classId) as { sourceText?: string; name?: string } | undefined) : undefined;
-  const classId2 = c.classId2 as string | undefined;
-  const classEntry2 = c.hybrid && classId2 ? (classMap.get(classId2) as { sourceText?: string; name?: string } | undefined) : undefined;
-
-  // 种族属性加值
-  const bonus = racialBonus(raceEntry, c.raceAbility2Choice as AbilityKey | undefined);
-  const effRaw: Record<AbilityKey, number> = { str: 10, con: 10, dex: 10, int: 10, wis: 10, cha: 10 };
-  for (const k of ABILITY_KEYS) {
-    const v = abilities[k];
-    if (typeof v === "number") effRaw[k] = v;
+  // 新版卡把基础武器存在 baseItems；equipmentSlots 里是对应的魔法物品，不能直接当武器名匹配。
+  for (const [key, id] of Object.entries(char.baseItems ?? {})) {
+    if (typeof id !== "string") continue;
+    const base = findBaseItem(id);
+    if (base?.kind === "weapon" && base.weapon) weapons.push({ slot: Number(key), weapon: base.weapon });
   }
-  const eff = applyAbilityBonus(effRaw, bonus);
-  const mods = ABILITY_KEYS.reduce(
-    (acc, k) => {
-      acc[k] = abilityModifier(eff[k]);
-      return acc;
-    },
-    {} as Record<AbilityKey, number>,
-  );
 
-  // 职业数值（混职合并）
-  const a = classEntry ? parseClassStats(classEntry.sourceText ?? "") : { baseHp: 0, hpPerLevel: 0, surges: 0, fort: 0, ref: 0, will: 0 };
-  let cls: ClassStats = a;
-  if (classEntry2) {
-    const b = parseClassStats(classEntry2.sourceText ?? "");
-    cls = {
-      baseHp: Math.floor(a.baseHp + b.baseHp),
-      hpPerLevel: Math.floor(a.hpPerLevel + b.hpPerLevel),
-      surges: Math.floor(a.surges + b.surges),
-      fort: a.fort + b.fort,
-      ref: a.ref + b.ref,
-      will: a.will + b.will,
+  // 旧卡没有 baseItems 时保留名称匹配兜底；词条 id 先转成显示名再匹配。
+  if (weapons.length === 0) {
+    const slots = Array.isArray(char.equipmentSlots) ? char.equipmentSlots : [];
+    slots.forEach((item, slot) => {
+      if (!item) return;
+      const display = ctx.itemMap.get(String(item))?.name ?? String(item);
+      const latin = display.search(/[A-Za-z]/);
+      const cn = (latin > 0 ? display.slice(0, latin) : display).trim();
+      const weapon = BASE_WEAPONS.find((w) => {
+        const name = w.name.split(/\s/)[0];
+        return !!name && cn.includes(name);
+      });
+      if (weapon) weapons.push({ slot, weapon });
+    });
+  }
+  weapons.sort((a, b) => a.slot - b.slot);
+
+  const classEntry = char.classId ? ctx.classMap.get(char.classId) : undefined;
+  const classEntry2 = char.hybrid && char.classId2 ? ctx.classMap.get(char.classId2) : undefined;
+  const raceEntry = char.raceId ? ctx.raceMap.get(char.raceId) : undefined;
+  const profTokens = collectProficiencyTokens({
+    classText: classEntry?.sourceText,
+    classText2: classEntry2?.sourceText,
+    raceText: raceEntry?.sourceText,
+    featNames: [
+      ...(char.featSlots ?? []).map((id) => ctx.featMap.get(id)?.name ?? ""),
+      ...(char.classGrantedFeatIds ?? []).map((id) => ctx.featMap.get(id)?.name ?? ""),
+    ],
+    featChoiceTokens: Object.values(char.featChoices ?? {}).map((v) => String(v).split(/\s/)[0]),
+  });
+
+  const enhanceOf = (slot: number): number => {
+    const id = char.equipmentSlots?.[slot];
+    if (!id) return 0;
+    const entry = ctx.itemMap.get(id);
+    const levels = entry ? itemLevels(entry.itemLevel) : [];
+    if (!levels.length) return 0;
+    const tier = Math.min(char.equipmentEnhance?.[slot] ?? 1, levels.length);
+    return enhancementBonusForLevel(levels[tier - 1]);
+  };
+
+  const makeAttack = (equipped: { slot: number; weapon: BaseWeapon } | undefined, ranged: boolean): AttackOption => {
+    const weapon = equipped?.weapon;
+    const slot = equipped?.slot ?? -1;
+    // 重投武器用于远程基本攻击时用力量；其他远程武器用敏捷。
+    const ability: AbilityKey = ranged && weapon && !/重投/.test(weapon.traits) ? "dex" : ranged && !weapon ? "dex" : "str";
+    const attackRows = char.combatMods?.attacks ?? [];
+    const rowIndex = slot >= 0
+      ? attackRows.findIndex((r) => r.ability === ability && (r.profSlot ?? 0) === slot)
+      : -1;
+    const attackRow = rowIndex >= 0 ? attackRows[rowIndex] : undefined;
+    const damageRows = char.combatMods?.damages ?? [];
+    const alignedDamage = rowIndex >= 0 ? damageRows[rowIndex] : undefined;
+    const damageRow = alignedDamage?.ability === ability
+      ? alignedDamage
+      : damageRows.find((r) => r.ability === ability && (r.enhanceSlot ?? 0) === slot);
+    const enhance = weapon ? enhanceOf(slot) : 0;
+    const proficient = !!weapon && (!!attackRow?.profOverride || isProficient(weapon, profTokens));
+    const attackExtra = (attackRow?.classBonus ?? 0) + (attackRow?.feat ?? 0) + customSum(char.customBonuses?.attack?.[rowIndex]);
+    const damageExtra = (damageRow?.feat ?? 0) + customSum(char.customBonuses?.damage?.[damageRow ? damageRows.indexOf(damageRow) : -1]);
+    const damageBonus = mods[ability] + enhance + damageExtra;
+    const dice = weapon ? shiftDamageDie(weapon.dice, char.weaponDieSteps?.[slot] ?? 0, weapon.category) : "1d8";
+    const normalRange = weapon?.range?.match(/^(\d+)\//)?.[1];
+
+    return {
+      key: ranged ? "basic-ranged" : "basic-melee",
+      name: ranged ? "基本远程攻击" : "基本近战攻击",
+      kind: "standard",
+      range: ranged ? `远程${normalRange ?? "10"}` : weapon && /触及/.test(weapon.traits) ? "近战2" : "近战1",
+      target: "一个生物",
+      attack: halfLevel + mods[ability] + (proficient ? weapon.prof : 0) + enhance + attackExtra,
+      defense: "ac",
+      damageExpr: `${dice}${damageBonus >= 0 ? "+" : ""}${damageBonus}`,
+      effectText: weapon ? `使用${weapon.name}；由角色卡自动生成，可在右侧面板编辑。` : "未识别到对应武器，使用可编辑的默认值。",
     };
-  }
-
-  const rd = parseRaceDefenses((race as { sourceText?: string } | undefined)?.sourceText ?? "");
-  const dm = (c.defenseMods ?? {}) as Partial<Record<DefenseKey, Record<string, number>>>;
-
-  const ac = 10 + halfLevel + Math.max(mods.dex, mods.int) + sumDefenseMods(dm.ac);
-  const fort = 10 + halfLevel + Math.max(mods.str, mods.con) + cls.fort + sumDefenseMods(dm.fort) + (rd.fort ?? 0);
-  const ref = 10 + halfLevel + Math.max(mods.dex, mods.int) + cls.ref + sumDefenseMods(dm.ref) + (rd.ref ?? 0);
-  const will = 10 + halfLevel + Math.max(mods.wis, mods.cha) + cls.will + sumDefenseMods(dm.will) + (rd.will ?? 0);
-  const initiative = mods.dex + halfLevel;
-
-  const maxHpBase = cls.baseHp + (eff.con ?? 10) + cls.hpPerLevel * Math.max(0, level - 1);
-  const hpBonus = Number(c.hpBonus ?? 0) || 0;
-  // 混职/半值职业可能出现小数，最终值一律向下取整为整数
-  const maxHp = Math.max(1, Math.floor(maxHpBase + hpBonus));
-  const bloodied = Math.floor(maxHp / 2);
-  const surgeValueBase = Math.floor(maxHp / 4) + (Number(c.surgeValueBonus ?? 0) || 0);
-  const surgesTotal = Math.floor(cls.surges + (eff.con ?? 10) + (Number(c.surgeBonus ?? 0) || 0));
-
-  // hpNow 覆盖
-  const hpNow = (c.hpNow ?? {}) as Partial<Record<"max" | "bloodied" | "surgeValue" | "surges", number | undefined>>;
-  const finalMax = hpNow.max !== undefined ? Math.max(1, Math.floor(Number(hpNow.max) || 1)) : maxHp;
-  const finalBloodied = hpNow.bloodied !== undefined ? Math.max(1, Math.floor(Number(hpNow.bloodied) || 1)) : bloodied;
-  const finalSurgeValue = hpNow.surgeValue !== undefined ? Math.max(0, Math.floor(Number(hpNow.surgeValue) || 0)) : surgeValueBase;
-  const finalSurges = hpNow.surges !== undefined ? Math.max(0, Math.floor(Number(hpNow.surges) || 0)) : surgesTotal;
-
-  // 速度 = 种族基础速度 + 修正
-  const speedMods = (c.speedMods ?? {}) as Record<string, number>;
-  const speedNum = parseInt(String(raceEntry?.speed ?? ""), 10);
-  const speedTotal = (speedMods.power ?? 0) + (speedMods.feat ?? 0) - (speedMods.armor ?? 0) + (speedMods.item ?? 0) + (speedMods.other ?? 0);
-  const speed = Number.isNaN(speedNum) ? 6 : speedNum + speedTotal;
-
-  // 角色摘要（展示车卡信息）
-  const summary: CharacterSummary = {
-    race: raceEntry?.name,
-    className: classEntry?.name,
-    abilities: Object.fromEntries(ABILITY_KEYS.map((k) => [ABILITY_NAMES[k], eff[k]])) as Record<string, number>,
-    trainedSkills: Array.isArray(c.trainedSkills) ? (c.trainedSkills as string[]).filter(Boolean) : [],
-    powerNames: flattenPowerNames(c),
-    featNames: (Array.isArray(c.featSlots) ? (c.featSlots as unknown[]).filter(Boolean) : []).map(String),
-    equipmentNames: (Array.isArray(c.equipmentSlots) ? (c.equipmentSlots as unknown[]).filter(Boolean) : []).map(String),
-    paragon: (c.paragonPathId as string) || undefined,
-    epic: (c.epicDestinyId as string) || undefined,
   };
 
-  return {
-    kind: "pc",
-    name: String(c.name ?? "未命名角色"),
-    level,
-    size: sizeToSquares(raceEntry?.size),
-    maxHp: finalMax,
-    bloodied: finalBloodied,
-    hp: finalMax,
-    tempHp: Math.max(0, Number(c.tempHp ?? 0) || 0),
-    surges: finalSurges,
-    surgesLeft: finalSurges,
-    surgeValue: finalSurgeValue,
-    ac,
-    fort,
-    ref,
-    will,
-    init: initiative,
-    speed: Math.max(1, speed),
-    attacks: buildBasicAttacks(c, mods, halfLevel),
-    char: summary,
-  };
+  const melee = weapons.find(({ weapon }) => !/远程/.test(weapon.category));
+  const ranged = weapons.find(({ weapon }) => /远程/.test(weapon.category) || /轻投|重投/.test(weapon.traits));
+  return [makeAttack(melee, false), makeAttack(ranged, true)];
 }
 
 function flattenPowerNames(c: RawD4e): string[] {
@@ -303,4 +169,84 @@ function flattenPowerNames(c: RawD4e): string[] {
     }
   }
   return arr;
+}
+
+/** 由角色对象重算战斗属性（与速览页 derive.ts 同口径） */
+export function buildCharacterCombatant(c: RawD4e, ctx: BuildCharContext): CombatantStats {
+  const char = c as unknown as Character;
+  const raw = c; // 宽松索引签名形态，供 buildBasicAttacks / flattenPowerNames 读取原始字段
+  const level = Math.max(1, Number(char.level ?? 1) || 1);
+
+  const raceEntry = char.raceId ? ctx.raceMap.get(char.raceId) : undefined;
+  const classEntry = char.classId ? ctx.classMap.get(char.classId) : undefined;
+  const classEntry2 = char.hybrid && char.classId2 ? ctx.classMap.get(char.classId2) : undefined;
+
+  // 属性：基础值 + 种族加值（与人物页 effectiveAbilities 同口径）
+  const abilities = applyAbilityBonus(char.abilities, racialBonus(raceEntry, char.raceAbility2Choice));
+
+  // 与人物页/速览页共用职业推导，保留混职防御选择、固定回复力等特殊规则。
+  const cls: ClassStats = (classEntry ? resolveClassStats(char, classEntry, classEntry2) : undefined) ??
+    { baseHp: 0, hpPerLevel: 0, surges: 0, fort: 0, ref: 0, will: 0 };
+
+  const raceDefs = parseRaceDefenses(raceEntry?.sourceText ?? "");
+  // 防御：与速览页共用 deriveDefenses —— 装备自动加值（护甲/盾牌）+ 魔法物品增强 + 职业特性 + 重甲判定 + AC 属性替换
+  const defCtx: DefenseCtx = { classEntry, classEntry2, classes: ctx.classes, featMap: ctx.featMap, itemMap: ctx.itemMap };
+  const defense = deriveDefenses(char, defCtx);
+  const stats = deriveStats({ ...char, abilities, defenseMods: defense.statDefenseMods }, cls, raceDefs, defense.acKey);
+
+  // hpNow.max / hpNow.surges 是当前生命与剩余回复力，不是上限；上限只由角色构筑与临时加值决定。
+  const maxHp = Math.max(1, Math.floor(stats.maxHp + (Number(char.hpBonus ?? 0) || 0)));
+  const bloodied = Math.floor(maxHp / 2);
+  const surgeValueAuto = Math.floor(maxHp / 4) + (Number(char.surgeValueBonus ?? 0) || 0);
+  const surgesTotal = Math.max(0, Math.floor(stats.surges + (Number(char.surgeBonus ?? 0) || 0)));
+
+  const hpNow = (char.hpNow ?? {}) as Partial<Record<"max" | "surgeValue" | "surges", number | undefined>>;
+  const hpNumber = Number(hpNow.max);
+  const currentHp = hpNow.max !== undefined && Number.isFinite(hpNumber)
+    ? Math.max(-maxHp, Math.min(maxHp, Math.floor(hpNumber)))
+    : maxHp;
+  const surgesNumber = Number(hpNow.surges);
+  const surgesLeft = hpNow.surges !== undefined && Number.isFinite(surgesNumber)
+    ? Math.max(0, Math.min(surgesTotal, Math.floor(surgesNumber)))
+    : surgesTotal;
+  const finalSurgeValue = hpNow.surgeValue !== undefined ? Math.max(0, Math.floor(Number(hpNow.surgeValue) || 0)) : surgeValueAuto;
+
+  const initiative = stats.initiative + customSum(char.customBonuses?.init);
+  const speed = Math.max(1, speedInfo(char, raceEntry, defense.primalPredatorSpeed).value);
+
+  // 角色摘要（展示车卡信息）
+  const summary: CharacterSummary = {
+    race: raceEntry ? cleanDisplayName(raceEntry.name) : undefined,
+    className: classEntry ? cleanDisplayName(classEntry.name) : undefined,
+    abilities: Object.fromEntries(ABILITY_KEYS.map((k) => [ABILITY_NAMES[k], abilities[k]])) as Record<string, number>,
+    trainedSkills: Array.isArray(char.trainedSkills) ? (char.trainedSkills as string[]).filter(Boolean) : [],
+    powerNames: flattenPowerNames(raw),
+    featNames: (Array.isArray(char.featSlots) ? (char.featSlots as unknown[]).filter(Boolean) : []).map(String),
+    equipmentNames: (Array.isArray(char.equipmentSlots) ? (char.equipmentSlots as unknown[]).filter(Boolean) : []).map(String),
+    paragon: (char.paragonPathId as string) || undefined,
+    epic: (char.epicDestinyId as string) || undefined,
+  };
+
+  return {
+    kind: "pc",
+    name: String(char.name ?? "未命名角色"),
+    level,
+    size: sizeToSquares(raceEntry?.size),
+    sizeClass:raceEntry?.size,
+    maxHp,
+    bloodied,
+    hp: currentHp,
+    tempHp: Math.max(0, Number(char.tempHp ?? 0) || 0),
+    surges: surgesTotal,
+    surgesLeft,
+    surgeValue: finalSurgeValue,
+    ac: stats.ac,
+    fort: stats.fort,
+    ref: stats.ref,
+    will: stats.will,
+    init: initiative,
+    speed,
+    attacks: buildBasicAttacks(raw, ctx, stats.mods, stats.halfLevel),
+    char: summary,
+  };
 }
