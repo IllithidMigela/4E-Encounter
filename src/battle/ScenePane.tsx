@@ -2,7 +2,7 @@ import { brushColor, brushOpacity } from "./colorLegend";
 import { TERRAIN_KEYS, type TerrainKey } from "./terrainLegend";
 // 场景面板（布置桌面·场景）：地图尺寸调整 + 画笔工具分组
 // 分组：基础工具（选择/擦除）· 地形工具（墙体/困难/水域/坠落/迷雾等）· 涂色工具（涂色 + 颜色选择）
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { TerrainTool } from "../types";
 import { TERRAIN_TOOLS } from "../types";
 
@@ -50,7 +50,18 @@ export default function ScenePane({ colors, colorNotes, onColorNote, currentTerr
   // 松开/关闭取色器（blur）时才一次性提交到全局并记入历史
   const [showTerrain, setShowTerrain] = useState(false);
   const rgb = mapColor.slice(0, 7);
-  const opacity = brushOpacity(mapColor);
+  // 拖动期间只刷新本面板，避免每一步都重绘地图或等待独立窗口回传。
+  const [opacity, setOpacity] = useState(() => brushOpacity(mapColor));
+  const draggingOpacity = useRef(false);
+  useEffect(() => {
+    if (!draggingOpacity.current) setOpacity(brushOpacity(mapColor));
+  }, [mapColor]);
+  function finishOpacity(input: HTMLInputElement) {
+    if (!draggingOpacity.current) return;
+    draggingOpacity.current = false;
+    const next = brushColor(draftColor, input.valueAsNumber);
+    if (next !== mapColor) onSetMapColor(next);
+  }
   const [draftColor, setDraftColor] = useState(rgb);
   useEffect(() => setDraftColor(rgb), [rgb]);
   /** 单个工具按钮（swatchBg 可覆盖样块底色，涂色工具显示当前颜色） */
@@ -182,13 +193,27 @@ export default function ScenePane({ colors, colorNotes, onColorNote, currentTerr
           />
           <span>{draftColor}</span>
         </label>
-        <label className="es-scene-tool" style={{ paddingInline: 2, fontSize: 11 }} title="仅影响新涂的格子，100% 为实色">
-          <input type="range" min={0} max={100} step={1} value={opacity}
-            style={{ width: "90%", margin: 0 }} aria-label="涂色不透明度"
-            onChange={e => onSetMapColor(brushColor(draftColor, Number(e.target.value)))} />
-          <span>不透明度 {opacity}%</span>
-        </label>
       </div>
+      <label className="es-scene-opacity" style={{ marginTop: 8 }} title="仅影响新涂的格子，100% 为实色">
+        <span>涂色不透明度</span>
+        <input type="range" min={0} max={100} step={1} value={opacity}
+          aria-label="涂色不透明度"
+          onPointerDown={e => {
+            if (e.button !== 0) return;
+            draggingOpacity.current = true;
+            e.currentTarget.setPointerCapture(e.pointerId);
+          }}
+          onChange={e => {
+            const value = e.currentTarget.valueAsNumber;
+            setOpacity(value);
+            if (!draggingOpacity.current) onSetMapColor(brushColor(draftColor, value));
+          }}
+          onLostPointerCapture={e => finishOpacity(e.currentTarget)}
+          onPointerUp={e => finishOpacity(e.currentTarget)}
+          onBlur={e => finishOpacity(e.currentTarget)}
+        />
+        <b>{opacity}%</b>
+      </label>
       {/* 历史涂色：最近 16 个使用过的颜色，点击即设为当前画笔色 */}
       <div className="es-scene-history">
         {colorHistory.length === 0 ? (
