@@ -28,17 +28,17 @@ function clampMap(n: number): number {
 }
 
 const descriptions: Record<TerrainKey, string> = {
-  wall: "无法穿过，阻挡视线和效果线。",
-  edgeWall: "墙沿格边延伸，无法跨过这条边。",
-  transparentWall: "可透过墙观察，但阻挡移动和效果线。",
-  lowWall: "提供部分掩护，不阻挡效果线。移动按普通格计算。",
-  difficult: "每进入一格，额外消耗 1 点移动力。",
-  water: "浅水通常按困难地形计算，深水可能无法通行。",
-  chasm: "无法直接走过，跌入时可能受到坠落伤害。",
-  lightFog: "轻度遮蔽，远程攻击可能受到命中减值。",
-  heavyFog: "重度遮蔽，难以看清目标，攻击可能受到命中减值。",
-  dark: "没有光照，具备黑暗视觉的生物仍能看清。",
-  dim: "光线微弱，具备昏暗视觉或黑暗视觉的生物仍能看清。",
+  wall: "墙体所占的格子是障碍地形。生物不能进入该格。墙体阻挡视线和效果线。",
+  edgeWall: "生物不能穿过墙体所在的格边。墙体阻挡视线和效果线。",
+  transparentWall: "生物不能进入透明墙所占的格子。透明墙阻挡效果线，但不阻挡视线。",
+  lowWall: "矮墙为其后的目标提供部分掩护，但不阻挡效果线。跨过矮墙无需花费额外移动。",
+  difficult: "生物每进入一格困难地形，须额外花费1格移动。",
+  water: "水深及腰或更浅的格子是困难地形。水深过腰时，没有游泳速度的生物须进行运动检定才能游过。",
+  chasm: "生物被迫越过边缘时，可立即进行一次豁免检定。若成功，则在越过边缘前的最后一格倒地。若失败，则坠落。此次被迫移动随即结束。",
+  lightFog: "薄雾使该格轻度障目。格内的目标具有部分隐蔽。",
+  heavyFog: "浓雾使该格重度障目。格内的目标对邻近的攻击者具有部分隐蔽，对其他攻击者具有全隐蔽。",
+  dark: "黑暗使该格完全障目。格内的目标具有全隐蔽。具有黑暗视觉的生物无视此隐蔽。",
+  dim: "昏暗光照使该格轻度障目。格内的目标具有部分隐蔽。具有昏暗视觉或黑暗视觉的生物无视此隐蔽。",
 };
 
 export default function ScenePane({ currentTerrain, sceneTool, onSetSceneTool, mapCols, mapRows, onSetMapSize, mapColor, onSetMapColor, colorHistory, terrainOpacity, onSetTerrainOpacity }: Props) {
