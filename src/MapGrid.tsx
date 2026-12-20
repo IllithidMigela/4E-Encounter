@@ -1245,6 +1245,13 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         ref={wrapRef}
         className={"es-map-wrap" + (panning ? " panning" : "")}
         onPointerDownCapture={handlePanStart}
+        onContextMenuCapture={aim ? (e) => {
+          // 在棋子的右键菜单前处理，也覆盖平移后露出的地图空白。
+          e.preventDefault();
+          e.stopPropagation();
+          setHoverCell(null);
+          onCancelAim();
+        } : undefined}
         onMouseDown={(e) => {
           // 阻止浏览器中键自动滚动；拖动由 handlePanStart 接管
           if (e.button === 1) e.preventDefault();
@@ -1798,7 +1805,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               onCancelAim();
             }}
           >
-            取消瞄准 ✕
+            取消瞄准（右键）✕
           </button>
         </div>
       )}
