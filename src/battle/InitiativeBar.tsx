@@ -1,5 +1,6 @@
 // 先攻栏（顶栏）：未掷先攻时显示「投掷先攻 / 手动先攻 / 以突袭轮开始」按钮；掷过先攻后按钮消失、轮形先攻填满顶栏（当前行动者最大、越远越小、可见边缘贴合 1px）；右侧为「下一回合」按钮；点击条目联动棋子栏
-import { useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
+import { tokenNumbers } from "./tokenNumbers";
 import type { Combatant } from "../types";
 import { freshActionBudget } from "./resolve";
 import { isDead } from "../engine";
@@ -31,6 +32,7 @@ function ringDist(i: number, cur: number, n: number): number {
 }
 
 export default function InitiativeBar({ turnOrder, turnIndex, round, combatants, canRoll, onRollInitiative, onManualInitiative, onSurprise, onSelectCombatant, onEndTurn, autoActionBudget, onDeathSave, onSpendActionPoint }: Props) {
+  const numbers = useMemo(() => tokenNumbers(combatants), [combatants]);
   const n = turnOrder.length;
   const queue = useRef<HTMLDivElement>(null);
   const current = turnOrder[turnIndex];
@@ -92,6 +94,7 @@ export default function InitiativeBar({ turnOrder, turnIndex, round, combatants,
           ) : (
             seq.map(({ cid, dist }) => {
               const c = combatants.find((x) => x.cid === cid);
+              const number = numbers.get(cid);
               const isCur = cid === turnOrder[turnIndex];
               const scale = 1 / (1 + dist * 0.45);
               // 卡片在固定盒内做 transform:scale 缩放，盒内左右留白各为 (W-W·s)/2；
@@ -104,8 +107,9 @@ export default function InitiativeBar({ turnOrder, turnIndex, round, combatants,
                   className={"es-init-item" + (isCur ? " cur" : "") + (c?.kind === "pc" ? " pc" : " monster")}
                   style={{ transform: `scale(${scale})`, marginLeft: -pad, marginRight: -pad }}
                   onClick={() => c && onSelectCombatant(c.cid)}
-                  title={c?.name}
+                  title={number ? `${c?.name} #${number}` : c?.name}
                 >
+                  {number && <span className="es-token-seq">{number}</span>}
                   <span className="es-init-name">{c?.name ?? cid}</span>
                   {c && (
                     <span className="es-init-hp">{c.hp <= 0 ? "死亡" : c.hp + "/" + c.maxHp}</span>

@@ -7425,7 +7425,9 @@ body.es-no-grid .es-cell {
   text-align: center;
 }
 
+.es-init-item > .es-token-seq { right: 1px; bottom: 1px; }
 .es-init-item {
+  position: relative;
   flex-shrink: 0;
   display: flex;
   flex-direction: column;
