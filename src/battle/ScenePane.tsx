@@ -1,3 +1,4 @@
+import { brushColor, brushOpacity } from "./colorLegend";
 import { TERRAIN_KEYS, type TerrainKey } from "./terrainLegend";
 // 场景面板（布置桌面·场景）：地图尺寸调整 + 画笔工具分组
 // 分组：基础工具（选择/擦除）· 地形工具（墙体/困难/水域/坠落/迷雾等）· 涂色工具（涂色 + 颜色选择）
@@ -48,8 +49,10 @@ export default function ScenePane({ colors, colorNotes, onColorNote, currentTerr
   // 取色器草稿色：拖动滑块时 onChange 高频触发，只更新本地状态（避免每次触发全局重渲染 + localStorage 写入导致卡顿）；
   // 松开/关闭取色器（blur）时才一次性提交到全局并记入历史
   const [showTerrain, setShowTerrain] = useState(false);
-  const [draftColor, setDraftColor] = useState(mapColor);
-  useEffect(() => setDraftColor(mapColor), [mapColor]);
+  const rgb = mapColor.slice(0, 7);
+  const opacity = brushOpacity(mapColor);
+  const [draftColor, setDraftColor] = useState(rgb);
+  useEffect(() => setDraftColor(rgb), [rgb]);
   /** 单个工具按钮（swatchBg 可覆盖样块底色，涂色工具显示当前颜色） */
   const toolBtn = (key: Exclude<TerrainTool, null>, swatchBg?: string) => {
     const t = TERRAIN_TOOLS.find((x) => x.key === key);
@@ -86,28 +89,31 @@ export default function ScenePane({ colors, colorNotes, onColorNote, currentTerr
           </div>
         );
       })}
-      {colors.map(color => (
-        <div className="es-terrain-row es-painted-row" key={color}>
-          <span className="es-scene-swatch" style={{ backgroundColor: color }} title={color} />
-          {editing === color ? (
-            <textarea autoFocus aria-label={color + " 地形描述"} defaultValue={colorNotes[color] ?? ""}
-              placeholder="输入地形描述" rows={2}
-              onChange={e => onColorNote(color, e.currentTarget.value)}
-              onBlur={() => setEditing(null)}
-              onKeyDown={e => {
-                e.stopPropagation();
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  e.currentTarget.blur();
-                }
-              }} />
-          ) : (
-            <button type="button" title="点击编辑地形描述" onClick={() => setEditing(color)}>
-              {colorNotes[color] || "点击添加地形描述"}
-            </button>
-          )}
-        </div>
-      ))}
+      {colors.map(sample => {
+        const color = sample.slice(0, 7);
+        return (
+          <div className="es-terrain-row es-painted-row" key={color}>
+            <span className="es-scene-swatch" style={{ backgroundColor: sample }} title={color + " · " + brushOpacity(sample) + "%"} />
+            {editing === color ? (
+              <textarea autoFocus aria-label={color + " 地形描述"} defaultValue={colorNotes[color] ?? ""}
+                placeholder="输入地形描述" rows={2}
+                onChange={e => onColorNote(color, e.currentTarget.value)}
+                onBlur={() => setEditing(null)}
+                onKeyDown={e => {
+                  e.stopPropagation();
+                  if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    e.currentTarget.blur();
+                  }
+                }} />
+            ) : (
+              <button type="button" title="点击编辑地形描述" onClick={() => setEditing(color)}>
+                {colorNotes[color] || "点击添加地形描述"}
+              </button>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 
@@ -163,7 +169,7 @@ export default function ScenePane({ colors, colorNotes, onColorNote, currentTerr
       {/* 涂色工具：涂色按钮 + 颜色选择器（样块/按钮实时显示当前颜色） */}
       <div className="es-scene-group">涂色工具</div>
       <div className="es-scene-tools">
-        {toolBtn("color", mapColor)}
+        {toolBtn("color", brushColor(draftColor, opacity))}
         <label
           className={"es-scene-tool es-scene-color" + (sceneTool === "color" ? " on" : "")}
           title="涂色颜色（点击色块选取，涂色模式下按住左键拖动连续涂色）"
@@ -172,9 +178,15 @@ export default function ScenePane({ colors, colorNotes, onColorNote, currentTerr
             type="color"
             value={draftColor}
             onChange={(e) => setDraftColor(e.target.value)}
-            onBlur={() => onSetMapColor(draftColor)}
+            onBlur={() => onSetMapColor(brushColor(draftColor, opacity))}
           />
           <span>{draftColor}</span>
+        </label>
+        <label className="es-scene-tool" style={{ paddingInline: 2, fontSize: 11 }} title="仅影响新涂的格子，100% 为实色">
+          <input type="range" min={0} max={100} step={1} value={opacity}
+            style={{ width: "90%", margin: 0 }} aria-label="涂色不透明度"
+            onChange={e => onSetMapColor(brushColor(draftColor, Number(e.target.value)))} />
+          <span>不透明度 {opacity}%</span>
         </label>
       </div>
       {/* 历史涂色：最近 16 个使用过的颜色，点击即设为当前画笔色 */}
@@ -185,10 +197,10 @@ export default function ScenePane({ colors, colorNotes, onColorNote, currentTerr
           colorHistory.map((c) => (
             <button
               key={c}
-              className={"es-scene-history-swatch" + (c === mapColor ? " on" : "")}
+              className={"es-scene-history-swatch" + (c === rgb ? " on" : "")}
               style={{ background: c }}
               title={"使用颜色 " + c}
-              onClick={() => onSetMapColor(c)}
+              onClick={() => onSetMapColor(brushColor(c, opacity))}
             />
           ))
         )}

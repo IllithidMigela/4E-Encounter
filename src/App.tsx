@@ -1,4 +1,4 @@
-import { readColorNotes } from "./battle/colorLegend";
+import { readColorNotes, isCellColor } from "./battle/colorLegend";
 import { visionBetween } from "./battle/vision";
 import { placeLowWall } from "./battle/lowWall";
 import { reachableCells } from "./battle/effectLine";
@@ -692,8 +692,10 @@ export default function App() {
   const [colorHistory, setColorHistory] = useState<string[]>(loadColorHistory);
   const applyMapColor = useCallback((c: string) => {
     setMapColor(c);
+    const rgb = c.slice(0, 7);
     setColorHistory((prev) => {
-      const n = [c, ...prev.filter((x) => x !== c)].slice(0, COLOR_HISTORY_LIMIT);
+      if (prev[0] === rgb) return prev;
+      const n = [rgb, ...prev.filter((x) => x !== rgb)].slice(0, COLOR_HISTORY_LIMIT);
       saveColorHistory(n);
       return n;
     });
@@ -5522,7 +5524,7 @@ export default function App() {
       const colorNext: Record<string, string> = {};
       if (data.cellColors && typeof data.cellColors === "object") {
         for (const [k, v] of Object.entries(data.cellColors as Record<string, unknown>)) {
-          if (/^\d+,\d+$/.test(k) && typeof v === "string" && /^#[0-9a-fA-F]{6}$/.test(v)) colorNext[k] = v;
+          if (/^\d+,\d+$/.test(k) && isCellColor(v)) colorNext[k] = v.toLowerCase();
         }
       }
       const restored: Combatant[] = [];
