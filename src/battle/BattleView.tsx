@@ -1,4 +1,4 @@
-// 遭遇视图：地图铺满内容区，先攻栏 / 左栏(布置桌面·回合栏) / 右栏棋子栏 / 底部战斗数据四块改为可拖拽悬浮窗（位置与尺寸会记忆）；
+// 遭遇视图：地图铺满内容区，先攻栏 / 左栏(桌面工具·回合栏) / 右栏棋子栏 / 底部战斗数据四块改为可拖拽悬浮窗（位置与尺寸会记忆）；
 // 工具条(地图尺寸+开关)位于顶部操作栏，顶部四个开关继续控制各浮窗显隐。
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AttackOption, BattleActionKind, Combatant, CombatantStats, ConditionKey, FogLevel, MovePreview, ObjectTarget, OngoingDamage, Party, PartyMember, TerrainTool, Zone, ZoneBuild } from "../types";
@@ -179,7 +179,7 @@ export interface BattleViewProps {
   /** 先攻轮浮窗开关（顶部「先攻轮」按钮与浮窗关闭按钮共用） */
   initiativeOpen: boolean;
   onSetInitiativeOpen: (open: boolean) => void;
-  /** 悬浮窗关闭按钮：与顶部「布置桌面 / 回合栏」开关同步 */
+  /** 悬浮窗关闭按钮：与顶部「桌面工具 / 回合栏」开关同步 */
   onSetLeftOpen: (open: boolean) => void;
   /** 悬浮窗关闭按钮：与顶部「棋子栏」开关同步 */
   onSetSideOpen: (open: boolean) => void;
@@ -287,7 +287,7 @@ export default function BattleView(props: BattleViewProps) {
     };
   }, [viewW, viewH]);
 
-  /** 布置桌面浮窗的实时矩形：回合栏收起时自动排在它下方；布置桌面关闭 / 收起时按槽位自动上移 */
+  /** 桌面工具浮窗的实时矩形：回合栏收起时自动排在它下方；桌面工具关闭 / 收起时按槽位自动上移 */
   const [leftLive, setLeftLive] = useState<{ x: number; y: number; w: number; h: number; collapsed: boolean } | null>(null);
   const turnDockY = !leftOpen
     ? 8
@@ -859,11 +859,11 @@ export default function BattleView(props: BattleViewProps) {
             </FloatingPanel>
           )}
 
-          {/* 浮窗二·左栏：布置桌面 / 回合栏 */}
+          {/* 浮窗二·左栏：桌面工具 / 回合栏 */}
           {leftOpen && !detached.left && (
             <FloatingPanel
               id="left"
-              title="布置桌面"
+              title="桌面工具"
               icon="dashboard"
               defaultRect={floatDefaults.left}
               bounds={stageSize}

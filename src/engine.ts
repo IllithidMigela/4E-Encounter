@@ -141,6 +141,16 @@ export function sameTeam(
   return teamOf(a, byCid) === teamOf(b, byCid);
 }
 
+/** 斜移时占地扫过的两个外角。只检查实体墙，不把生物当作填满格子的墙。 */
+function clipsWallCorner(walls: ReadonlySet<string>, a: Point, b: Point, size: number) {
+  if (a.x === b.x || a.y === b.y) return false;
+  const frontX = b.x > a.x ? b.x + size - 1 : b.x;
+  const frontY = b.y > a.y ? b.y + size - 1 : b.y;
+  const backX = b.x > a.x ? a.x : a.x + size - 1;
+  const backY = b.y > a.y ? a.y : a.y + size - 1;
+  return walls.has(frontX + "," + backY) || walls.has(backX + "," + frontY);
+}
+
 /**
  * 生成移动路径：**最短步数** BFS（8 向），不自动绕行。
  * - 仅寻找步数最少的、可通行的路径到达终点目标格（含困难地形也照走，是否超出移动力交由调用方校验）；
@@ -199,10 +209,7 @@ export function buildPath(
       for (const [dx, dy] of dirs) {
         const np = { x: cur.x + dx, y: cur.y + dy };
         if (!inBounds(np.x, np.y, size)) continue;
-        // 斜向：不得斜穿由障碍（墙）围成的拐角；穿过生物允许
-        if (dx !== 0 && dy !== 0) {
-          if (wall.has(cur.x + dx + "," + cur.y) && wall.has(cur.x + "," + (cur.y + dy))) continue;
-        }
+        if (clipsWallCorner(wall, cur, np, size)) continue;
         const k = key(np);
         if (parent.has(k) || occupiesBlocked(np.x, np.y)) continue;
         if(hasEdges && !validatePath([cur,np],empty,cols,rows,size,edges).ok)continue;
@@ -232,7 +239,7 @@ export function buildPath(
 
 /** 校验整条移动路径中每个位置的棋子是否合规。
  * 按棋子占地（size×size，左上角为 path[i]）逐格检查越界 / 遇障碍 / 占位；
- * 对单格棋子额外检查斜向穿角——只有障碍（墙）会围堵拐角，生物不填满格子，斜穿生物合法。
+ * 按棋子体型检查斜向穿角——只有障碍（墙）会围堵拐角，生物不填满格子，斜穿生物合法。
  * 返回第一个非法位置下标及原因；全合规则 ok=true。 */
 export function validatePath(
   path: Point[],
@@ -247,9 +254,8 @@ export function validatePath(
     const p = path[i];
     // 整块占地逐格检查
     if(insideEdge(wall,p.x,p.y,size))return {ok:false,index:i,reason:"棋子不能跨墙占格"};
-    if(i>0)for(let dx=0;dx<size;dx++)for(let dy=0;dy<size;dy++){
-      if(crossesEdge(wall,path[i-1].x+dx,path[i-1].y+dy,p.x+dx,p.y+dy))
-        return {ok:false,index:i,reason:"边框墙体阻挡移动"};
+    if (i > 0 && stepCrossesEdge(wall, path[i - 1], p, size)) {
+      return { ok: false, index: i, reason: "边框墙体阻挡移动" };
     }
     for (let dy = 0; dy < size; dy++) {
       for (let dx = 0; dx < size; dx++) {
@@ -263,14 +269,8 @@ export function validatePath(
         }
       }
     }
-    // 斜向穿角（经典 4e 规则，仅单格棋子）：仅障碍围堵两侧才算无法斜穿
-    if (size === 1 && i > 0) {
-      const a = path[i - 1];
-      if (a.x !== p.x && a.y !== p.y) {
-        if (wall.has(a.x + "," + p.y) && wall.has(p.x + "," + a.y)) {
-          return { ok: false, index: i, reason: `第 ${i + 1} 步斜穿障碍拐角，两侧被墙围堵无法通行` };
-        }
-      }
+    if (i > 0 && clipsWallCorner(wall, path[i - 1], p, size)) {
+      return { ok: false, index: i, reason: "不可斜穿墙体拐角" };
     }
   }
   return { ok: true, index: -1 };
@@ -1033,7 +1033,7 @@ export function forcedMoveReach(
     if (ok && walls?.size) {
       // 边框墙体（格边键 V/H）：一步跨越格边墙 或 落点占地内部夹墙 → 该步不可达
       const prev = { x: from.x + dir.dx * (i - 1), y: from.y + dir.dy * (i - 1) };
-      if (stepCrossesEdge(walls, prev, { x, y }, size) || insideEdge(walls, x, y, size)) ok = false;
+      if (clipsWallCorner(walls, prev, { x, y }, size) || stepCrossesEdge(walls, prev, { x, y }, size) || insideEdge(walls, x, y, size)) ok = false;
     }
     if (!ok) break;
     n = i;

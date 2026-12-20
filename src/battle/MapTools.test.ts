@@ -1,3 +1,4 @@
+import { firstWallHit } from "./effectLine";
 import {it,expect} from "vitest";
 import {readFileSync} from "node:fs";
 import {parseMonsterLibrary} from "../monsterParse";
@@ -100,4 +101,36 @@ it("格边墙：贴格四边键与逐占格跨墙",()=>{
   const w=new Set(["V4,3"]);
   expect(stepCrossesEdge(w,{x:2,y:3},{x:3,y:3},2)).toBe(true); // (3,3) 跨 V4,3
   expect(stepCrossesEdge(w,{x:2,y:3},{x:3,y:3},1)).toBe(false); // 1×1 不经过 V4,3
+});
+
+it("单段边框墙的四种端点均不能斜穿，绕到墙端外再平移合法", () => {
+  const a = { x: 2, y: 3 }, b = { x: 3, y: 2 };
+  for (const key of ["V3,2", "V3,3", "H2,3", "H3,3"]) {
+    const walls = new Set([key]);
+    expect(validatePath([a,b], walls, 6, 6).ok).toBe(false);
+    expect(validatePath([b,a], walls, 6, 6).ok).toBe(false);
+    expect(buildPath(a,b,1,6,6,walls).limited).toBe(true);
+    expect(buildPath(a,b,2,6,6,walls).dist).toBe(2);
+  }
+  const walls = new Set(["V3,2"]);
+  expect(validatePath([a,{x:3,y:3},b], walls, 6, 6).ok).toBe(true);
+  expect(validatePath([a,b], new Set(["2,2","3,3"]), 6, 6, 1, new Set()).ok).toBe(true);
+});
+it("效果线标记最先触碰的墙体，包含擦角、贴边和反向测量", () => {
+  const walls = new Set(["3,2", "V2,1"]);
+  const a = {x:1,y:1}, b = {x:4,y:4};
+  expect(firstWallHit(a,b,walls)).toEqual({x:2,y:2});
+  expect(firstWallHit(b,a,walls)).toEqual({x:3,y:3});
+  expect(firstWallHit({x:2,y:0},{x:2,y:4},walls)).toEqual({x:2,y:1});
+  expect(firstWallHit({x:0,y:3.1},{x:5,y:3.1},walls)).toBeNull();
+  expect(firstWallHit(a,b,new Set(["H1,2"]))).toEqual({x:2,y:2});
+});
+
+it("单格石墙不可斜穿，大型棋子按外角检查", () => {
+  const a = {x:1,y:1}, b = {x:2,y:2};
+  const wall = new Set(["2,1"]);
+  expect(buildPath(a,b,2,5,5,wall,wall).dist).toBe(2);
+  expect(validatePath([a,b],wall,5,5,1,wall).ok).toBe(false);
+  const outer = new Set(["3,1"]);
+  expect(validatePath([a,b],outer,5,5,2,outer).ok).toBe(false);
 });

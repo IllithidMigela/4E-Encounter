@@ -1164,7 +1164,7 @@ function OverviewTab({
           <span className="an-section-sub">点击下方「命中概率 / 伤害期望」查看怪物对每名玩家的具体概率</span>
         </div>
         {pcs.length === 0 ? (
-          <div className="an-empty">还没有玩家棋子。在遭遇的「布置桌面 → 角色」中把队伍成员放到地图上。</div>
+          <div className="an-empty">还没有玩家棋子。在遭遇的「桌面工具 → 角色」中把队伍成员放到地图上。</div>
         ) : (
           <div className="an-cards">
             {pcs.map((c) => (
@@ -1180,7 +1180,7 @@ function OverviewTab({
           <span className="an-section-sub">怪物攻击的命中率与期望伤害在「命中概率」「伤害期望」页逐项列出</span>
         </div>
         {monsters.length === 0 ? (
-          <div className="an-empty">还没有怪物棋子。在遭遇的「布置桌面 → 怪物」中从怪物库或怪物编队放到地图上。</div>
+          <div className="an-empty">还没有怪物棋子。在遭遇的「桌面工具 → 怪物」中从怪物库或怪物编队放到地图上。</div>
         ) : (
           <div className="an-cards">
             {monsters.map((c) => (

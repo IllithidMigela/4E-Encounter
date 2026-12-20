@@ -98,7 +98,7 @@ export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onAp
         </div>
       );
     }
-    return <div className="es-side-empty">{emptyText ?? "从布置桌面选择场景 / 怪物 / 角色，或点击地图上的棋子查看详情与操作"}</div>;
+    return <div className="es-side-empty">{emptyText ?? "从桌面工具选择场景 / 怪物 / 角色，或点击地图上的棋子查看详情与操作"}</div>;
   }
 
   const nameBar = (

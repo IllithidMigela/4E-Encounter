@@ -261,8 +261,8 @@ describe("forcedStep", () => {
     // size=2 占据 (2,2)(3,2)(2,3)(3,3)；向右推离第一步就跨 V4,2/V4,3
     const big = mk("b", { pos: { x: 2, y: 2 }, size: 2 });
     expect(forcedStep(big, { dx: 1, dy: 0 }, 3, 20, 20, new Set(["V4,2", "V4,3"]), []).reach).toBe(0);
-    // 仅 V4,2 有墙：对角（右下）因只封一侧仍可穿过拐角
-    expect(forcedStep(big, { dx: 1, dy: 1 }, 3, 20, 20, new Set(["V4,2"]), []).reach).toBeGreaterThan(0);
+    // 单段墙的端点也不能斜穿
+    expect(forcedStep(big, { dx: 1, dy: 1 }, 3, 20, 20, new Set(["V4,2"]), []).reach).toBe(0);
   });
 });
 

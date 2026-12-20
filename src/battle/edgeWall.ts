@@ -70,9 +70,19 @@ export function crossesEdge(walls: Walls, x: number, y: number, u: number, v: nu
 
 /** size×size 棋子的一步移动是否跨过格边墙（逐占格检查）。 */
 export function stepCrossesEdge(walls: Walls, from: { x: number; y: number }, to: { x: number; y: number }, size = 1) {
-  for (let dx = 0; dx < size; dx++)
-    for (let dy = 0; dy < size; dy++)
-      if (crossesEdge(walls, from.x + dx, from.y + dy, to.x + dx, to.y + dy)) return true;
+  for (let dx = 0; dx < size; dx++) {
+    for (let dy = 0; dy < size; dy++) {
+      const x = from.x + dx, y = from.y + dy, u = to.x + dx, v = to.y + dy;
+      if (x === u || y === v) {
+        if (crossesEdge(walls, x, y, u, v)) return true;
+        continue;
+      }
+      // 对角移动经过公共顶点，连到该点的任一段墙都挡住这一步。
+      const vx = "V" + Math.max(x, u) + ",", hy = "," + Math.max(y, v);
+      if (walls.has(vx + y) || walls.has(vx + v) ||
+          walls.has("H" + x + hy) || walls.has("H" + u + hy)) return true;
+    }
+  }
   return false;
 }
 

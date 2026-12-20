@@ -1,3 +1,4 @@
+import EffectLineLayer from "./battle/EffectLineLayer";
 // 方形网格地图：CSS Grid + 令牌绝对定位 + 移动预览（效果线 + 终点确认）+ 拖拽移动
 // 拖拽：按住棋子拖到落点 → 生成可编辑路径（每个格子中心有可拖动锚点）→ 点击确认落地
 // 右键棋子：弹出快捷菜单（状态操作等）
@@ -1458,7 +1459,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               />
             );
           })()}
-        {sceneHint && <div className="es-obstacle-hint">{sceneHint}</div>}
+        {sceneTool === "effectLine" ? <EffectLineLayer key={cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : sceneHint && <div className="es-obstacle-hint">{sceneHint}</div>}
         {pendingName && <div className="es-pending-hint">在地图上点击放置「{pendingName}」</div>}
 
         {combatants.map((c) =>

@@ -2160,7 +2160,7 @@ export default function App() {
 
   const paintTerrain = useCallback(
     (x: number, y: number, apply?: boolean) => {
-      if (sceneTool === "edgeWall") return; // 边框墙体由 MapTools.EdgeLayer 沿格边捕获，不走格绘制手势
+      if (sceneTool === "edgeWall" || sceneTool === "effectLine") return; // 边框墙体由 MapTools.EdgeLayer 沿格边捕获，不走格绘制手势
       const k = x + "," + y;
       sceneDirtyRef.current = true; // D-059：本手势有改动 → 抬起时提交撤回单元
       if (sceneTool === "wall") {
@@ -5949,7 +5949,7 @@ export default function App() {
       setTurnOpen(open=>!open);
       return;
     }
-    // 「布置桌面」：按面板设置打开承载布置面板的一侧（两侧都有则一起打开）
+    // 「桌面工具」：按面板设置打开承载布置面板的一侧（两侧都有则一起打开）
     const { left: leftKeys, right: rightKeys } = setupTabsBySide;
     const leftShown = leftKeys.length > 0 && leftOpen && leftTab === "setup";
     const rightShown =
@@ -6025,8 +6025,8 @@ export default function App() {
     [],
   );
 
-  // 顶部操作栏（battle 视图·进行阶段）：左侧三栏开关（布置桌面/回合栏/棋子栏）；地图尺寸已迁入场景面板；管理阶段不显示
-  // 「布置桌面」高亮：承载布置面板的任一侧栏处于演示状态
+  // 顶部操作栏（battle 视图·进行阶段）：左侧三栏开关（桌面工具/回合栏/棋子栏）；地图尺寸已迁入场景面板；管理阶段不显示
+  // 「桌面工具」高亮：承载布置面板的任一侧栏处于演示状态
   const isSetupTab = (k: PanelKey) => k === "scene" || k === "monster" || k === "character";
   const setupActive =
     (leftOpen && leftTab === "setup" && setupTabsBySide.left.length > 0 && isSetupTab(leftSetupTab)) ||
@@ -6051,7 +6051,7 @@ export default function App() {
           {manual && <button className={"es-top-tool"+(reminders.length?" on":"")} title={reminders.join("\n")||"记录威能、管理效果和豁免"}
             disabled={!!(pendingAttack||pendingEffect||pendingOA||startOrderPrompt||zoneBuild||aim||effectMove||pendingPlace||teleportMode)} onClick={()=>setDesk(true)}>手动速记{reminders.length?" · "+reminders.length:""}</button>}
           <div className="es-top-tools">
-            <button className={"es-top-tool" + (setupActive ? " on" : "")} onClick={() => goLeftTab("setup")}>布置桌面</button>
+            <button className={"es-top-tool" + (setupActive ? " on" : "")} onClick={() => goLeftTab("setup")}>桌面工具</button>
             <button className={"es-top-tool" + (turnOpen ? " on" : "")} onClick={() => goLeftTab("turn")}>回合栏</button>
             <button className={"es-top-tool" + (initiativeOpen ? " on" : "")} onClick={() => setInitiativeOpen((v) => !v)} title={initiativeOpen ? "隐藏先攻轮浮窗" : "显示先攻轮浮窗"}>先攻轮</button>
           </div>

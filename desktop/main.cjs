@@ -400,7 +400,7 @@ function createWindow() {
 // 在两个方向转发消息（主窗口 → 面板：状态快照；面板 → 主窗口：操作命令）。战斗逻辑不在这里。
 const PANEL_TITLES = {
   initiative: "先攻轮",
-  left: "布置桌面",
+  left: "桌面工具",
   turn: "回合栏",
   right: "棋子栏",
   roster: "战斗数据",
