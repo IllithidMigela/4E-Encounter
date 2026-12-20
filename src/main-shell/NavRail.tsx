@@ -5,10 +5,9 @@ const NAV: { view: AppView; icon: string; label: string }[] = [
   { view: "battle", icon: "map", label: "遭遇" },
   { view: "monsters", icon: "skull", label: "怪物" },
   { view: "characters", icon: "person", label: "角色卡" },
-  { view: "carbuild", icon: "edit_note", label: "车卡" },
   { view: "homebrew", icon: "inventory_2", label: "私设" },
   { view: "builder", icon: "extension", label: "怪物构建" },
-  { view: "rules", icon: "menu_book", label: "万律" },
+  { view: "rules", icon: "menu_book", label: "百科" },
   { view: "settings", icon: "settings", label: "设置" },
   { view: "export", icon: "ios_share", label: "导出" },
 ];

@@ -19,6 +19,7 @@ import "../4ebuild/sheet-extra.css";
 import "../4ebuild/sheet-glance.css";
 
 interface Props {
+  onActive: (id: string) => void;
   /** 唯一角色数据源；角色卡界面与这里的存档列表都读取它 */
   charPool: CombatantStats[];
   /** 新建或保存角色卡（按稳定 id 更新） */
@@ -61,7 +62,6 @@ export default function CarBuildView(props: Props) {
     return target?.char ?? defaultCharacter();
   });
   const [cardOpen, setCardOpen] = useState(false);
-  const importRef = useRef<HTMLInputElement>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
 
@@ -92,6 +92,7 @@ export default function CarBuildView(props: Props) {
   }, [cards, activeId]);
 
   useEffect(() => {
+    props.onActive(activeId);
     if (activeId) saveActiveId(activeId);
   }, [activeId]);
 
@@ -100,7 +101,11 @@ export default function CarBuildView(props: Props) {
     if (!props.seed) return;
     const migrated = migrateCharacter(props.seed as Partial<Character>);
     const name = migrated.name || "未命名";
-    const existing = cards.find((card) => card.name === name);
+    const source = props.charPool.find(entry => entry.rawChar === props.seed);
+    const existing = source
+      ? cards.find(card => card.id === (source.id ?? source.name))
+      : cards.find(card => card.name === name);
+    if (existing && activeId === existing.id) { setMode("edit"); props.onSeedConsumed(); return; }
     const id = existing?.id ?? uid();
     if (activeId && activeId !== id) props.onSaveCard(activeId, char);
     if (!existing) props.onSaveCard(id, migrated);
@@ -149,11 +154,14 @@ export default function CarBuildView(props: Props) {
   }
 
   function newCard() {
+    if (activeId && cards.some(card => card.id === activeId)) props.onSaveCard(activeId, char);
     const base = defaultCharacter();
+    let number = cards.length + 1;
+    while (cards.some(card => card.name === "角色 " + number)) number++;
     const card: SavedCard = {
       id: uid(),
-      name: "角色 " + (cardsRef.current.length + 1),
-      char: { ...base, name: "角色 " + (cardsRef.current.length + 1) },
+      name: "角色 " + number,
+      char: { ...base, name: "角色 " + number },
       updatedAt: Date.now(),
     };
     props.onSaveCard(card.id, card.char);
@@ -219,33 +227,12 @@ export default function CarBuildView(props: Props) {
     URL.revokeObjectURL(url);
   }
 
-  // 导入存档：解析并覆盖当前共享角色卡（校验格式）
-  function importSave(file: File) {
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const data = JSON.parse(String(reader.result));
-        const c = data && data.pages && data.pages.character ? migrateCharacter(data.pages.character) : null;
-        // 兼容旧版 dnd4e-kcc 与 4E-NEXT（0.3+，app="4enext"）两种导出标识
-        if (!c || (data.app !== "dnd4e-kcc" && data.app !== "4enext")) throw new Error("bad");
-        const id = activeId || uid();
-        props.onSaveCard(id, c);
-        setChar(c);
-        setActiveId(id);
-        saveActiveId(id);
-      } catch {
-        window.alert("导入失败：文件格式不正确（请使用车卡器导出的角色卡 JSON）。");
-      }
-    };
-    reader.readAsText(file);
-  }
-
   const activeCard = cards.find((card) => card.id === activeId);
 
   return (
     <div className="es-view carbuild">
       <header className="es-view-head">
-        <h2>车卡器</h2>
+        <button className="md-btn primary" onClick={newCard}>新建角色</button>
         <span className="es-carbuild-ver" title="内嵌车卡器版本（4E-NEXT 同步源）">v{__CARBUILD_VERSION__}</span>
         <span className="es-view-sub">
           建卡 / 改卡（当前：{activeCard ? activeCard.name : "无卡"} · Lv{char.level}）
@@ -262,29 +249,15 @@ export default function CarBuildView(props: Props) {
             <span className="material-symbols-outlined">{layout === "single" ? "view_module" : "view_agenda"}</span>
             {layout === "single" ? "双栏" : "单栏"}
           </button>
-          <button className="md-btn" onClick={() => importRef.current?.click()} title="导入车卡器导出的 .d4e.json（覆盖当前卡）">
-            <span className="material-symbols-outlined">upload</span> 导入
-          </button>
           <button className="md-btn" onClick={exportSave} title="导出当前卡为 .d4e.json（与独立车卡器互通）">
             <span className="material-symbols-outlined">download</span> 导出
           </button>
           <button className="md-btn primary" onClick={() => saveCardNow(activeId)} title="保存当前卡；角色池与车卡存档会自动保持同步">
-            <span className="material-symbols-outlined">group_add</span> 加入角色池
+            <span className="material-symbols-outlined">save</span> 保存
           </button>
         </div>
       </header>
 
-      <input
-        ref={importRef}
-        type="file"
-        accept=".json,application/json"
-        style={{ display: "none" }}
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) importSave(f);
-          e.target.value = "";
-        }}
-      />
 
       {/* 车卡器主体：作用域容器 .es-4e；内部复用其 .content/.view-anim 布局（居中 960px + 视图切换动画） */}
       <div className="es-4e es-carbuild-body">

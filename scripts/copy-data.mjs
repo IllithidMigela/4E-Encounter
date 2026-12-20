@@ -43,6 +43,12 @@ function copy(src, dest, label) {
   console.log("[copy-data] " + label + " -> " + dest.slice(destDir.length + 1));
 }
 
+for (const book of ["phb1.json", "dmg1.json"]) {
+  copy(join(outRoot, "..", "web", "src", "data", book), join(destDir, book), book);
+}
+copy(join(outRoot, "rules", "rules.json"), join(destDir, "rules.json"), "百科万律书");
+copy(join(outRoot, "monsters", "categories", "monster.json"), join(destDir, "monsters.json"), "百科怪物");
+
 for (const f of rootFiles) {
   copy(join(srcDir, f), join(destDir, f), f);
 }

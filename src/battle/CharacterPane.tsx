@@ -23,6 +23,7 @@ interface Props {
   onAddPartyMember: (partyId: string, member: PartyMember) => void;
   onRemovePartyMember: (partyId: string, memberId: string) => void;
   onMemberColor: (partyId: string, memberId: string, color: string | undefined) => void;
+  onViewCard?: (stats: CombatantStats) => void;
   onPlacePartyMember: (partyId: string, stats: CombatantStats, color?: string) => void;
   /** 场上已放置棋子计数（键＝`阵营|名称`，例如 `pc|维德瑞.科洛纳`），键不存在即未上场；省略=无追踪 */
   onFieldCount?: Map<string, number>;
@@ -103,23 +104,24 @@ export default function CharacterPane(props: Props) {
                 // 队伍成员可能是改名前的快照；优先按卡片 id 读取角色池里的最新版本。
                 const stats = (m.source === "pc" && m.stats.id ? charPool.find((c) => c.id === m.stats.id) : undefined) ?? m.stats;
                 const onFieldCountFor = onFieldCount.get(m.source + "|" + stats.name) ?? 0;
+                const viewCard = m.source === "pc" ? props.onViewCard : undefined;
                 const placed = onFieldCountFor > 0;
                 return (
                   <div
                     key={m.id}
                     className={"es-char-member" + (placed ? " placed" : "")}
-                    onClick={placed ? undefined : () => onPlacePartyMember(p.id, stats, m.color)}
-                    title={placed ? "已有一枚在场上：点击不会重复放入，需右下角「＋」显式再放一枚" : "点击把该棋子放上地图"}
+                    onClick={viewCard ? () => viewCard(stats) : placed ? undefined : () => onPlacePartyMember(p.id, stats, m.color)}
+                    title={viewCard ? "在右侧打开角色卡" : placed ? "已有一枚在场上：点击不会重复放入，需右下角「＋」显式再放一枚" : "点击把该棋子放上地图"}
                   >
                     <span className="es-char-member-name">
                       {stats.name}
                       {placed && <span className="es-char-member-badge">已有{onFieldCountFor > 1 ? `×${onFieldCountFor}` : ""}</span>}
                     </span>
                     <span className="es-char-member-sub">{subtitle(stats)}</span>
-                    {placed && (
+                    {(placed || viewCard) && (
                       <button
                         className="es-char-place"
-                        title="已有棋子：显式再放一枚（进入放置模式，点地图放置）"
+                        title={placed ? "再放一枚棋子" : "加入遭遇"}
                         onClick={(e) => { e.stopPropagation(); onPlacePartyMember(p.id, stats, m.color); }}
                       >
                         ＋

@@ -129,7 +129,8 @@ import HomebrewPage from "./homebrew/HomebrewPage";
 import { migrateCharacter, type Character } from "./4ebuild/sheet/character";
 import { loadCards, uid, safeSetItem } from "./4ebuild/lib/storage";
 import StorageAlert from "./4ebuild/components/StorageAlert";
-import RulesView from "./RulesView";
+import Encyclopedia from "./4ebuild/Encyclopedia";
+import ThemeScope from "./carbuild/ThemeScope";
 import SettingsView from "./SettingsView";
 import ExportView from "./ExportView";
 import MonsterBuilder from "./MonsterBuilder";
@@ -1573,6 +1574,7 @@ export default function App() {
   );
 
   // ---------- 车卡视图：加入角色池 / 改卡种子 ----------
+  const [activeCardId, setActiveCardId] = useState("");
   const [carSeed, setCarSeed] = useState<Record<string, unknown> | null>(null);
 
   // 车卡存档直接写入角色池。按稳定 id 更新，重命名时不会误建另一张卡。
@@ -1613,7 +1615,7 @@ export default function App() {
   // 角色池「改卡」：带入车卡视图编辑（车卡视图内同名卡更新为池内最新版并激活）
   const editCharInCarBuild = useCallback((rawChar: Record<string, unknown>) => {
     setCarSeed(rawChar);
-    setView("carbuild");
+    setView("characters");
   }, []);
 
   // 角色池「删除」：按角色名移除卡片（只动角色池，不涉及已放入遭遇的棋子）
@@ -1626,34 +1628,6 @@ export default function App() {
   const setCharPlayerName = useCallback((name: string, playerName: string) => {
     setCharPool((prev) => prev.map((p) => (p.name === name ? { ...p, playerName } : p)));
   }, []);
-
-  // 角色卡速览写回：速览面板（OverviewView）编辑后的完整角色数据落回角色池同名条目，
-  // 与车卡存档同一解析管道重算派生数值（hpNow 覆盖随之生效）；写回角色池本身静默去重，
-  // 但若遭遇中已有该角色的棋子，会同步刷新其派生属性并打一条日志（D-058）
-  const updateCharRaw = useCallback(
-    async (raw: Record<string, unknown>) => {
-      const name = typeof raw.name === "string" ? raw.name.trim() : "";
-      if (!name) return;
-      const old = charPoolRef.current.find((p) => p.name === name);
-      if (!old || (old.rawChar && JSON.stringify(old.rawChar) === JSON.stringify(raw))) return;
-      const stableId = old.id ?? name;
-      const seq = (charSaveSeqRef.current.get(stableId) ?? 0) + 1;
-      charSaveSeqRef.current.set(stableId, seq);
-      // 速览写回同样继承旧立绘引用键，避免把 IndexedDB 中的图片引用弄丢
-      const inherited: Record<string, unknown> = {};
-      if (old.rawChar) {
-        if (typeof old.rawChar.portraitOriginalKey === "string") inherited.portraitOriginalKey = old.rawChar.portraitOriginalKey;
-        if (typeof old.rawChar.portraitCroppedKey === "string") inherited.portraitCroppedKey = old.rawChar.portraitCroppedKey;
-      }
-      const stored = await stripRawPortraits({ ...inherited, ...raw }, stableId);
-      if (charSaveSeqRef.current.get(stableId) !== seq) return;
-      const stats = buildCharacterCombatant(stored as RawD4e, buildCtx());
-      const entry: CombatantStats = { ...stats, id: old.id, rawChar: stored, playerName: old.playerName, updatedAt: Date.now() };
-      setCharPool((prev) => prev.map((p) => (p === old || (!!old.id && p.id === old.id) ? entry : p)));
-      refreshCombatantsByName(name, entry, old.name);
-    },
-    [buildCtx, refreshCombatantsByName],
-  );
 
   // ---------- 角色队伍管理 ----------
   const mutateParties = useCallback((fn: (prev: Party[]) => Party[]) => {
@@ -6437,7 +6411,7 @@ export default function App() {
                 saveTeams(t);
               }}
             />
-          ) : view === "characters" ? (
+          ) : view === "characters" || view === "carbuild" ? (
             <CharactersView
               parties={parties}
               monsters={monsters}
@@ -6449,21 +6423,22 @@ export default function App() {
               onAddPartyMember={addPartyMember}
               onRemovePartyMember={removePartyMember}
               onMemberColor={memberColor}
-              onPlacePartyMember={placePartyMember}
+              onPlacePartyMember={(id, stats, color) => { placePartyMember(id, stats, color); setView("battle"); }}
               onEditChar={editCharInCarBuild}
               onDeleteChar={deleteCharFromPool}
               onSetPlayerName={setCharPlayerName}
-              onUpdateCharRaw={updateCharRaw}
+              activeId={activeCardId}
               notify={pushLog}
-            />
-          ) : view === "carbuild" ? (
-            <CarBuildView
-              charPool={charPool}
-              onSaveCard={saveCharCard}
-              onDeleteCard={deleteCharFromPool}
-              seed={carSeed}
-              onSeedConsumed={() => setCarSeed(null)}
-            />
+            >
+              <CarBuildView
+                onActive={setActiveCardId}
+                charPool={charPool}
+                onSaveCard={saveCharCard}
+                onDeleteCard={deleteCharFromPool}
+                seed={carSeed}
+                onSeedConsumed={() => setCarSeed(null)}
+              />
+            </CharactersView>
           ) : view === "homebrew" ? (
             <HomebrewPage />
           ) : view === "builder" ? (
@@ -6495,7 +6470,15 @@ export default function App() {
               notify={pushLog}
             />
           ) : (
-            <RulesView prefill={rulesPrefill} />
+            <div className="es-view es-4e"><ThemeScope>
+              <Encyclopedia layout="double" initialQuery={rulesPrefill} deploy={name => {
+                const stats = monsters.find(m => m.name === name);
+                if (!stats) { window.alert("当前遭遇怪物库没有匹配的怪物。"); return false; }
+                addCombatant(stats);
+                setView("battle");
+                return true;
+              }} />
+            </ThemeScope></div>
           )}
         </div>
       </AppShell>
