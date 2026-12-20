@@ -48,7 +48,7 @@ export const TERRAIN_TOOLS: { key: Exclude<TerrainTool, null>; label: string; ic
   { key: "dark", label: "黑暗区域", icon: "dark_mode", desc: "黑暗：缺乏光照，命中承减值，部分生物黑暗视觉。" },
   { key: "dim", label: "昏暗区域", icon: "nights_stay", desc: "昏暗/弱光：轻度光照不足，命中轻微承减，部分生物昏暗视觉。" },
   { key: "color", label: "涂色", icon: "format_paint", desc: "涂色工具：给地图格子涂上所选颜色（按住左键拖动连续涂色）。" },
-  { key: "erase", label: "擦除", icon: "ink_eraser", desc: "擦除工具：按住左键拖动清除格子上的全部地形与涂色（墙体/困难/水域/坠落/迷雾）。" },
+  { key: "erase", label: "擦除", icon: "ink_eraser", desc: "格内拖动擦除地形和涂色。对准已有边框墙中段，红色高亮时点击或沿边拖动擦除。" },
 ];
 
 /** 怪物/角色队伍（布置桌面·角色面板）成员 */

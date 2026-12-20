@@ -1398,7 +1398,16 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
         {cells}
         {colorCells}
         {obstacleCells}
-        <EdgeLayer walls={obstacles} cols={cols} rows={rows} cell={CELL} active={sceneTool==="edgeWall"}/>
+        <EdgeLayer key={sceneTool ?? "idle"} walls={obstacles} cols={cols} rows={rows} cell={CELL}
+          active={sceneTool==="edgeWall" || sceneTool==="erase"}
+          onEraseCell={sceneTool==="erase" ? (x,y) => {
+            // 格内起笔沿用地图的连续涂抹；边框起笔只交给 EdgeLayer。
+            paintingRef.current = strokeActiveRef.current = dragPaintedRef.current = true;
+            lastPaintCellRef.current = x + "," + y;
+            onSceneStrokeStart?.();
+            onCellClick(x,y,true);
+          } : undefined}
+        />
         {objectBadges}
         {difficultCells}
         {fogCells}

@@ -3,7 +3,7 @@ import {it,expect} from "vitest";
 import {readFileSync} from "node:fs";
 import {parseMonsterLibrary} from "../monsterParse";
 import {buildPath,losBlocked,validatePath} from "../engine";
-import {edgeAt,edgesAlong,edgesOfCell,rotateEdge,rotateEdgeCCW,stepCrossesEdge,validEdge} from "./edgeWall";
+import {eraseEdgeAt,edgeAt,edgesAlong,edgesOfCell,rotateEdge,rotateEdgeCCW,stepCrossesEdge,validEdge} from "./edgeWall";
 import {footprint,gridSize,sizeLabel} from "./MapTools";
 it("同一条格边双向阻挡，允许沿边移动，旋转四次恢复",()=>{
   const k=edgeAt(1.9,2.4,4,4);
@@ -133,4 +133,14 @@ it("单格石墙不可斜穿，大型棋子按外角检查", () => {
   expect(validatePath([a,b],wall,5,5,1,wall).ok).toBe(false);
   const outer = new Set(["3,1"]);
   expect(validatePath([a,b],outer,5,5,2,outer).ok).toBe(false);
+});
+
+it("擦除只选中已有墙的中段，格心、墙角和空边不命中",()=>{
+  const walls=new Set(["V2,1","H1,2"]);
+  for(const [x,y] of [[1.82,1.5],[2.18,1.5],[1.5,1.85],[1.5,2.15]]){
+    expect(eraseEdgeAt(walls,x,y,4,4)).toBe(edgeAt(x,y,4,4));
+  }
+  for(const [x,y] of [[1.5,1.5],[2,2],[2,1.2],[1,1.5],[1.5,1]]){
+    expect(eraseEdgeAt(walls,x,y,4,4)).toBe("");
+  }
 });

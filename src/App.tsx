@@ -69,7 +69,7 @@ import ManualDesk, {manualHints} from "./battle/ManualDesk";
 import {QuickContext,previewHealth} from "./battle/QuickHealth";
 import {MapTools,footprint,gridSize} from "./battle/MapTools";
 import {validatePath} from "./engine";
-import {rotateEdge,rotateEdgeCCW,validEdge,insideEdge,edgesOfCell} from "./battle/edgeWall";
+import {rotateEdge,rotateEdgeCCW,validEdge,insideEdge} from "./battle/edgeWall";
 import {areaCells,areaReminders,liveAreas} from "./battle/manualAreas";
 import {done,markDone,saveId,settleTask,tasks} from "./battle/ManualTurn";
 import { KIND_LABEL } from "./types";
@@ -2253,16 +2253,13 @@ export default function App() {
         });
       } else if (sceneTool === "erase") {
         // 擦除工具：一键清除该格全部地形与涂色（墙/困难/水域/坠落/迷雾）；墙体被擦除 → 物体目标数据一并清理
-        // 边框墙体：同时清除该格四条边上的格边墙（V/H 键）
-        const rim = edgesOfCell(x, y);
         setObstacles((prev) => {
-          const hasWall = prev.has(k), hasRim = rim.some((e) => prev.has(e));
-          if (!hasWall && !hasRim && !prev.has("L"+k) && !prev.has("T"+k)) return prev;
+          const hasWall = prev.has(k);
+          if (!hasWall && !prev.has("L"+k) && !prev.has("T"+k)) return prev;
           const n = new Set(prev);
           n.delete(k);
           n.delete("T"+k);
           n.delete("L"+k);
-          for (const e of rim) n.delete(e);
           if (hasWall) setObjects((prev2) => {
             const oid = objectIdOf("wall", x, y);
             if (!prev2[oid]) return prev2;

@@ -16,6 +16,12 @@ export function edgeAt(x: number, y: number, cols: number, rows: number) {
   return "";
 }
 
+/** 擦除只命中已有墙段，使用与绘制一致的格边命中区。 */
+export function eraseEdgeAt(walls: Walls, x: number, y: number, cols: number, rows: number) {
+  const key = edgeAt(x, y, cols, rows);
+  return walls.has(key) ? key : "";
+}
+
 /** 格边键是否落在当前地图范围内。 */
 export function validEdge(k: string, w: number, h: number) {
   if (!/^[HV]\d+,\d+$/.test(k)) return false;
@@ -54,7 +60,7 @@ export function edgesAlong(x0: number, y0: number, x1: number, y1: number, cols:
   return out;
 }
 
-/** 某格的四条边键（用于擦除工具同步清除贴边墙）。 */
+/** 某格的四条边键。 */
 export function edgesOfCell(x: number, y: number) {
   return ["V" + x + "," + y, "V" + (x + 1) + "," + y, "H" + x + "," + y, "H" + x + "," + (y + 1)];
 }

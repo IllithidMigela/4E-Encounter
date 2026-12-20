@@ -1,5 +1,5 @@
 import {createContext,useContext,useEffect,useRef,useState} from "react";
-import {edgeAt,edgesAlong} from "./edgeWall";
+import {edgeAt,edgesAlong,eraseEdgeAt} from "./edgeWall";
 import type {Combatant} from "../types";
 export const MapTools=createContext<{
   /** apply=true 强制添加（拖动绘制），apply=false 强制移除（拖动擦除），省略=单击切换 */
@@ -29,7 +29,7 @@ export function SizePicker({c,close}:{c:Combatant;close:()=>void}){
     {sizes.map(s=><option key={s} value={s}>{s} · {s==="超小型"?"½×½":footprint(s)+"×"+footprint(s)}</option>)}
   </select>{error&&<div>空间不足，请先移动棋子。</div>}</label>;
 }
-export function EdgeLayer({walls,cols,rows,cell,active}:{walls:Set<string>;cols:number;rows:number;cell:number;active:boolean}){
+export function EdgeLayer({walls,cols,rows,cell,active,onEraseCell}:{onEraseCell?:(x:number,y:number)=>void;walls:Set<string>;cols:number;rows:number;cell:number;active:boolean}){
   const tools=useContext(MapTools);
   const toolsRef=useRef(tools);
   toolsRef.current=tools;
@@ -65,13 +65,16 @@ export function EdgeLayer({walls,cols,rows,cell,active}:{walls:Set<string>;cols:
     const r=e.currentTarget.getBoundingClientRect();
     return {x:(e.clientX-r.left)*cols/r.width,y:(e.clientY-r.top)*rows/r.height};
   }
+  const hit = (p:{x:number;y:number}) => onEraseCell
+    ? eraseEdgeAt(walls,p.x,p.y,cols,rows)
+    : edgeAt(p.x,p.y,cols,rows);
   const dragging=dragRef.current;
   const previewRemove=dragging?dragging.mode==="remove":walls.has(hover);
   return <>{[...walls].filter(k=>/^[HV]/.test(k)).map(k=>bar(k))}
     {active&&<div className="edge-brush" style={{position:"absolute",inset:0,zIndex:12,cursor:"crosshair",touchAction:"none"}}
       onPointerMove={e=>{
         const p=point(e);
-        setHover(edgeAt(p.x,p.y,cols,rows));
+        setHover(onEraseCell && e.buttons && !dragRef.current ? "" : hit(p));
         const drag=dragRef.current,last=lastPtRef.current;
         if(!drag||!tools)return;
         lastPtRef.current=p;
@@ -87,8 +90,12 @@ export function EdgeLayer({walls,cols,rows,cell,active}:{walls:Set<string>;cols:
         e.preventDefault();
         try{e.currentTarget.setPointerCapture(e.pointerId);}catch{/* 忽略指针捕获失败 */}
         const p=point(e);
-        const k=edgeAt(p.x,p.y,cols,rows);
-        if(!k)return;
+        const k=hit(p);
+        if(!k){
+          if(onEraseCell && p.x>=0 && p.y>=0 && p.x<cols && p.y<rows)
+            onEraseCell(Math.floor(p.x),Math.floor(p.y));
+          return;
+        }
         const mode:"add"|"remove"=walls.has(k)?"remove":"add";
         dragRef.current={mode};
         lastPtRef.current=p;
@@ -96,6 +103,6 @@ export function EdgeLayer({walls,cols,rows,cell,active}:{walls:Set<string>;cols:
         tools.edge(k,mode==="add");
         setHover(k);
       }}
-      onClick={e=>e.stopPropagation()}>{hover&&bar(hover,true,previewRemove)}</div>}
+      onClick={e=>e.stopPropagation()}>{hover && (!onEraseCell || walls.has(hover)) && bar(hover,true,previewRemove)}</div>}
   </>;
 }

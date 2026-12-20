@@ -58,7 +58,7 @@ export default function ScenePane({ currentTerrain, sceneTool, onSetSceneTool, m
         onClick={() => onSetSceneTool(sceneTool === key ? null : key)}
         title={t.desc}
       >
-        {["freeLine","effectLine","coverLine","transparentWall","lowWall"].includes(key) ? <span className="material-symbols-outlined" style={{fontSize: 22}}>{t.icon}</span> :
+        {["freeLine","effectLine","coverLine"].includes(key) ? <span className="material-symbols-outlined" style={{fontSize: 22}}>{t.icon}</span> :
         <span className={"es-scene-swatch es-sw-" + key} style={swatchBg ? { background: swatchBg } : undefined} />}
         <span>{t.label}</span>
       </button>
@@ -76,9 +76,7 @@ export default function ScenePane({ currentTerrain, sceneTool, onSetSceneTool, m
         const tool = TERRAIN_TOOLS.find(t => t.key === key)!;
         return (
           <div className="es-terrain-row" key={key}>
-            {key === "transparentWall" || key === "lowWall"
-              ? <span className="material-symbols-outlined">{tool.icon}</span>
-              : <span className={"es-scene-swatch es-sw-" + key} />}
+            <span className={"es-scene-swatch es-sw-" + key} />
             <strong>{tool.label}</strong>
             <span>{descriptions[key]}</span>
           </div>
