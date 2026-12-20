@@ -1,3 +1,4 @@
+import { reachableCells } from "./battle/effectLine";
 import {planProtection,type ProtectionChoice} from "./battle/protection";
 import {BranchHistory} from "./battle/BranchHistory";
 import {recheckAttack,attackBasis} from "./battle/recheckAttack";
@@ -41,7 +42,7 @@ import {
   blastSquare,
   cellsInRect,
   affectedIn,
-  centerOf,
+  interveningEnemies,
   fmtMod,
   effectiveMoveLimit,
   parseTargetSpec,
@@ -967,6 +968,7 @@ export default function App() {
     if (oldCols <= 0 || oldRows <= 0) return;
 
     const rotKey = (key: string): string => {
+      if (/^[TL]/.test(key)) return key[0] + rotKey(key.slice(1));
       if(validEdge(key,oldCols,oldRows))return dir === 1 ? rotateEdge(key, oldRows) : rotateEdgeCCW(key, oldCols);
       const i = key.indexOf(",");
       if (i < 0) return key;
@@ -1749,20 +1751,21 @@ export default function App() {
   // 规则要点（万律书）：近战/远程多目标各目标独立掷攻击骰与伤害骰；
   // 近程/区域各目标独立掷攻击骰、共享一次伤害骰；近程爆发/冲击以使用者整个空间为起始格、不影响创造者；
   // 区域威能：使用者须对起始格（区域中心）与 起始格→目标 有效果线；目标↔使用者不要求。
-  /** 批 2-4：逐目标掩护等级（障碍版）。近战/远程=攻击者中心→目标四角；近程=起始格→目标四角；区域=区域中心→目标四角。 */
+  /** 区域攻击从区域中心计算，只有远程攻击计入挡线的敌人。 */
   const coverForTargets = useCallback(
     (attacker: Combatant, attack: AttackOption, targetIds: string[], anchorOverride?: Point): Record<string, CoverLevel> => {
       const pr = parseRange(attack.range);
       let anchor: Point | null = null;
       if (pr.type === "melee" || pr.type === "ranged") anchor = attacker.pos ?? null;
-      else if (pr.type === "close") anchor = anchorOverride ?? attacker.pos ?? null;
+      else if (pr.type === "close") anchor = attacker.pos ?? null;
       else if (pr.type === "area") anchor = anchorOverride ?? null;
       if (!anchor) return {};
       const blocked = new Set(obstacles);
       const out: Record<string, CoverLevel> = {};
       for (const tid of targetIds) {
         const t = combatants.find((c) => c.cid === tid);
-        if (t?.pos) out[tid] = coverOf(anchor, 1, t.pos, t.size, blocked).cover;
+        if (t?.pos) out[tid] = coverOf(anchor, pr.type === "area" ? 1 : attacker.size, t.pos, t.size, blocked,
+          pr.type === "ranged" ? interveningEnemies(attacker, t, combatants) : undefined).cover;
       }
       return out;
     },
@@ -2000,11 +2003,6 @@ export default function App() {
           pushLog(`对 ${target.name} 的效果线被障碍遮挡，无法攻击。`, "warn");
           return;
         }
-        // 批 2-4：全掩护（目标四角效果线全部被遮挡）同样无法攻击
-        if (coverOf(attacker.pos, attacker.size, target.pos!, target.size, blocked).cover === "total") {
-          pushLog(`对 ${target.name} 处于全掩护（无效果线），无法攻击。`, "warn");
-          return;
-        }
         const specHint = targetSpecHint(spec, attacker, target);
         if (specHint) {
           pushLog(specHint, "warn");
@@ -2045,7 +2043,7 @@ export default function App() {
           pushLog(`已将起始格设为自身 (${x + 1},${y + 1})，再点击目标格结算。`, "normal");
           return;
         }
-        const origin = aimOrigin ?? attacker.pos;
+        const origin = attacker.pos;
         let cells: Set<string>;
         if (aimArea?.anchor && aimSel.length) cells=aimArea.cells;
         else if (pr.areaKind === "blast") {
@@ -2058,8 +2056,9 @@ export default function App() {
         } else {
           cells = closeBurstCells(attacker.pos, attacker.size, pr.dist, mapCols, mapRows);
         }
+        cells = reachableCells(origin, attacker.size, cells, blocked);
         const affected = affectedIn(combatants, cells, attacker.cid).filter(
-          (c) => c.pos && !losBlocked(origin, centerOf(c.pos, c.size), blocked) && coverOf(origin, 1, c.pos, c.size, blocked).cover !== "total",
+          (c) => c.pos && !losBlocked(origin, c.pos, blocked, attacker.size, c.size),
         );
         if (affected.length === 0) {
           pushLog(`${pr.areaKind === "blast" ? "冲击" : "爆发"}范围内没有可攻击的目标（需有效果线）。`, "warn");
@@ -2101,19 +2100,18 @@ export default function App() {
 
       // 3) 区域（区域N爆发M）
       const center = aimSel.length && aimArea?.anchor ? aimArea.anchor : { x, y };
-      const aCenter = centerOf(attacker.pos, attacker.size);
       const centerDist = tokenDistance(attacker.pos, attacker.size, center, 1);
       if (centerDist > pr.dist) {
         pushLog(`区域中心距攻击者 ${centerDist} 格，超出施法距离 ${pr.dist} 格。`, "warn");
         return;
       }
-      if (losBlocked(aCenter, center, blocked)) {
+      if (losBlocked(attacker.pos, center, blocked, attacker.size)) {
         pushLog("攻击者到区域中心的效果线被障碍遮挡，无法施放。", "warn");
         return;
       }
-      const acells = burstCells(center, pr.areaSize ?? pr.dist, mapCols, mapRows);
+      const acells = reachableCells(center,1,burstCells(center, pr.areaSize ?? pr.dist, mapCols, mapRows),obstacles);
       const affected = affectedIn(combatants, acells).filter(
-        (c) => c.pos && !losBlocked(center, centerOf(c.pos, c.size), blocked) && coverOf(center, 1, c.pos, c.size, blocked).cover !== "total",
+        (c) => c.pos && !losBlocked(center, c.pos, blocked, 1, c.size),
       );
       if (affected.length === 0) {
         pushLog("该区域内没有可攻击的目标。", "warn");
@@ -2163,9 +2161,26 @@ export default function App() {
       if (sceneTool === "edgeWall" || sceneTool === "effectLine") return; // 边框墙体由 MapTools.EdgeLayer 沿格边捕获，不走格绘制手势
       const k = x + "," + y;
       sceneDirtyRef.current = true; // D-059：本手势有改动 → 抬起时提交撤回单元
-      if (sceneTool === "wall") {
+      if (sceneTool === "lowWall" || sceneTool === "transparentWall") {
+        // 透明墙保留实体格键以复用移动检测；前缀键随笔画一并保存和撤回。
+        setObstacles(prev => {
+          const next = new Set(prev);
+          const marker = (sceneTool === "lowWall" ? "L" : "T") + k;
+          if (prev.has(k) && !prev.has("T"+k)) return prev;
+          next.delete("L"+k);
+          next.delete("T"+k);
+          next.delete(k);
+          if (apply || !prev.has(marker)) {
+            next.add(marker);
+            if (sceneTool === "transparentWall") next.add(k);
+          }
+          return next;
+        });
+      } else if (sceneTool === "wall") {
         setObstacles((prev) => {
           const n = new Set(prev);
+          n.delete("L"+k);
+          if (n.delete("T"+k)) return n;
           if (apply) {
             n.add(k);
           } else if (n.has(k)) {
@@ -2242,9 +2257,11 @@ export default function App() {
         const rim = edgesOfCell(x, y);
         setObstacles((prev) => {
           const hasWall = prev.has(k), hasRim = rim.some((e) => prev.has(e));
-          if (!hasWall && !hasRim) return prev;
+          if (!hasWall && !hasRim && !prev.has("L"+k) && !prev.has("T"+k)) return prev;
           const n = new Set(prev);
           n.delete(k);
+          n.delete("T"+k);
+          n.delete("L"+k);
           for (const e of rim) n.delete(e);
           if (hasWall) setObjects((prev2) => {
             const oid = objectIdOf("wall", x, y);
@@ -2357,7 +2374,7 @@ export default function App() {
       if (!zoneBuild) return;
       const zb = zoneBuild;
       if(zb.manualArea){
-        setZoneBuild({...zb,seq:[...areaCells(zb.manualArea,{x,y},mapCols,mapRows)]});
+        setZoneBuild({...zb,seq:[...areaCells(zb.manualArea,{x,y},mapCols,mapRows,obstacles)]});
         return;
       }
       const attacker = combatants.find((c) => c.cid === zb.attackerId && c.pos);
@@ -2376,17 +2393,16 @@ export default function App() {
           setZoneBuild(null);
           return;
         }
-        const aCenter = centerOf(attacker.pos, attacker.size);
         const centerDist = tokenDistance(attacker.pos, attacker.size, { x, y }, 1);
         if (centerDist > pr.dist) {
           pushLog(`区域中心距攻击者 ${centerDist} 格，超出施法距离 ${pr.dist} 格。`, "warn");
           return;
         }
-        if (losBlocked(aCenter, { x, y }, new Set(obstacles))) {
+        if (losBlocked(attacker.pos, { x, y }, obstacles, attacker.size)) {
           pushLog("攻击者到区域中心的效果线被障碍遮挡，无法放置。", "warn");
           return;
         }
-        const cells = burstCells({ x, y }, pr.areaSize ?? pr.dist, mapCols, mapRows);
+        const cells = reachableCells({x,y},1,burstCells({ x, y }, pr.areaSize ?? pr.dist, mapCols, mapRows),obstacles);
         setZoneBuild({ ...zb, seq: [...cells] });
         setInvalidZoneCell(null);
         pushLog(`已选区域中心 (${x + 1},${y + 1})，覆盖 ${cells.size} 格，点「完成」放置。`, "normal");
@@ -2398,13 +2414,12 @@ export default function App() {
       const maxLen = wallM ? parseInt(wallM[2], 10) : Infinity;
       if (zb.seq.length === 0) {
         // 起始格：距离 + 效果线 + 不占生物格
-        const aCenter = centerOf(attacker.pos, attacker.size);
         const centerDist = tokenDistance(attacker.pos, attacker.size, { x, y }, 1);
         if (centerDist > dist) {
           pushLog(`墙起始格距攻击者 ${centerDist} 格，超出施法距离 ${dist} 格。`, "warn");
           return;
         }
-        if (losBlocked(aCenter, { x, y }, new Set(obstacles))) {
+        if (losBlocked(attacker.pos, { x, y }, obstacles, attacker.size)) {
           pushLog("攻击者到墙起始格的效果线被障碍遮挡，无法放置。", "warn");
           return;
         }
@@ -2439,18 +2454,12 @@ export default function App() {
         pushLog("墙不能建在生物占据的格子上。", "warn");
         return;
       }
-      // P0-11：墙的后续格同样校验射程与效果线（每一格都须在施法距离内且不被遮挡）
+      // 墙只有起始格要求效果线，后续每格仍须在射程内。
       {
-        const aCenter = centerOf(attacker.pos, attacker.size);
         const cellDist = tokenDistance(attacker.pos, attacker.size, { x, y }, 1);
         if (cellDist > dist) {
           setInvalidZoneCell(key);
           pushLog(`墙的第 ${zb.seq.length + 1} 格距攻击者 ${cellDist} 格，超出施法距离 ${dist} 格。`, "warn");
-          return;
-        }
-        if (losBlocked(aCenter, { x, y }, new Set(obstacles))) {
-          setInvalidZoneCell(key);
-          pushLog(`墙的第 ${zb.seq.length + 1} 格效果线被障碍遮挡，无法塑形。`, "warn");
           return;
         }
       }
@@ -2742,12 +2751,19 @@ export default function App() {
         }
         // 校验路径（含落点）无遮挡：不可越界、不可穿墙、不可穿过其它棋子。
         // 被阻挡时按规则停在障碍前（首个非法格的前一格），弹出 DM 裁决（批 3 收尾）。
+        const source = combatants.find(c => c.cid === effectMove.attackerId);
         let blockedAt = -1;
         let blockedBy = "";
         for (let i = 0; i < pts.length; i++) {
           const p = pts[i];
           if (p.x < 0 || p.y < 0 || p.x >= mapCols || p.y >= mapRows) { blockedAt = i; blockedBy = "地图边界"; break; }
           if (obstacles.has(p.x + "," + p.y)) { blockedAt = i; blockedBy = "障碍"; break; }
+          if (!validatePath([pts[i-1] ?? mover.pos,p],new Set(),mapCols,mapRows,1,obstacles).ok) {
+            blockedAt=i; blockedBy="墙体"; break;
+          }
+          if (source?.pos && losBlocked(source.pos,p,obstacles,source.size)) {
+            blockedAt=i; blockedBy="强制移动来源无效果线"; break;
+          }
           const occ2 = occupantAt(p.x, p.y);
           if (occ2 && occ2.cid !== moverCid) { blockedAt = i; blockedBy = `${occ2.name}（棋子）`; break; }
         }
@@ -3616,7 +3632,7 @@ export default function App() {
     }
     if(settings.manualMode){
       const prefix=start?"回合开始":"回合结束";
-      for(const msg of areaReminders(liveAreas(zones,combatants,mapCols,mapRows),actor)){
+      for(const msg of areaReminders(liveAreas(zones,combatants,mapCols,mapRows,obstacles),actor)){
         if(msg.startsWith(prefix))add("区域提醒",actor.name,()=>log(actor.name+" · "+msg,"warn"),{scope:cur,manual:true});
       }
     }
@@ -3841,9 +3857,9 @@ export default function App() {
       const spec = effectMove.attack.effectSpecs?.find((s) => s.kind === "push" || s.kind === "pull" || s.kind === "slide");
       const maxDist = spec?.value && spec.value > 0 ? spec.value : 1;
       // 阶段 0 重构：单步可达判定 + 目标格由纯函数算出（battle/turn.forcedStep）
-      const { reach, to } = forcedStep(mover, { dx, dy }, maxDist, mapCols, mapRows, obstacles, combatants);
+      const { reach, to } = forcedStep(mover, { dx, dy }, maxDist, mapCols, mapRows, obstacles, combatants, combatants.find(c => c.cid === effectMove.attackerId));
       if (reach < 1) {
-        pushLog("该方向无法移动（界外 / 障碍 / 被其它棋子占据）。", "warn");
+        pushLog("该方向无法移动（界外 / 障碍 / 棋子占据 / 来源无效果线）。", "warn");
         return;
       }
       beginUndo(round, cid, `${mover.name} 被【${effectMove.attack.name}】强制移动`);
@@ -5458,7 +5474,7 @@ export default function App() {
       const obs = new Set<string>();
       if (Array.isArray(data.obstacles)) {
         for (const k of data.obstacles) {
-          if (typeof k === "string" && (/^\d+,\d+$/.test(k)||validEdge(k,10000,10000))) obs.add(k);
+          if (typeof k === "string" && (/^[TL]?\d+,\d+$/.test(k)||validEdge(k,10000,10000))) obs.add(k);
         }
       }
       const diff = new Set<string>();
@@ -6042,7 +6058,7 @@ export default function App() {
   const [initiativeOpen, setInitiativeOpen] = useState(true);
   const branchViewer=useRef<HTMLDialogElement>(null);
 
-  const visibleZones=useMemo(()=>liveAreas(zones,combatants,mapCols,mapRows),[zones,combatants,mapCols,mapRows]);
+  const visibleZones=useMemo(()=>liveAreas(zones,combatants,mapCols,mapRows,obstacles),[zones,combatants,mapCols,mapRows,obstacles]);
   const reminders=manual?[...manualHints(combatants,turnOrder[turnIndex],round),...areaReminders(visibleZones,combatants.find(c=>c.cid===turnOrder[turnIndex]))]:[];
   const topActions =
     view === "battle" && stage === "run" ? (
@@ -6084,7 +6100,7 @@ export default function App() {
     if (!effectMove || !effectMove.mover) return null;
     const maxDist = forcedMoveMaxDist(effectMove.attack);
     if (maxDist === null) return null;
-    return { moverCid: effectMove.mover, maxDist, moved: effectMove.moved };
+    return { sourceId: effectMove.attackerId, moverCid: effectMove.mover, maxDist, moved: effectMove.moved };
   }, [effectMove]);
 
   // 遭遇流整页视图的数据投影：地图/待决点读当前状态；节点读持久化记录（不再每次从日志临时投影）
@@ -6497,7 +6513,7 @@ export default function App() {
           setDesk(false);
           setInvalidZoneCell(null);
           const build:ZoneBuild={kind:"zone",attackerId,attack,manualArea,movingId,alreadyDeclared:!!movingId,seq:[]};
-          if(manualArea.mode==="aura")placeZone(build,[...areaCells(manualArea,actor.pos,mapCols,mapRows)]);
+          if(manualArea.mode==="aura")placeZone(build,[...areaCells(manualArea,actor.pos,mapCols,mapRows,obstacles)]);
           else setZoneBuild(build);
         }}
         close={()=>{setDesk(false);setReviewEnd(false)}}

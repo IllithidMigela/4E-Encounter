@@ -1,3 +1,4 @@
+import { effectLine, coverLines } from "./battle/effectLine";
 // 战斗引擎工具：移动路径、距离、射程解析、生命/状态处理、日志
 import type { ActiveEffect, AttackOption, Combatant, CombatantStats, ConditionKey, DefenseKey, LogEntry, MovePreview, OngoingDamage, Zone } from "./types";
 import { DAMAGE_TYPE_ZH } from "./types";
@@ -328,35 +329,9 @@ export function auraRadius(range: string): number | null {
   return m ? parseInt(m[1], 10) : null;
 }
 
-/** 布雷森汉姆直线：a→b 之间（不含端点）是否有被遮挡的格子
- * 端点取整到最近格，避免 centerOf(偶数体型) 产生的小数坐标导致循环永远无法精确命中终点 */
-export function losBlocked(a: Point, b: Point, blockedSet: Set<string>): boolean {
-  let x0 = Math.round(a.x);
-  let y0 = Math.round(a.y);
-  const x1 = Math.round(b.x);
-  const y1 = Math.round(b.y);
-  const ox = x0;
-  const oy = y0;
-  const dx = Math.abs(x1 - x0);
-  const dy = -Math.abs(y1 - y0);
-  const sx = x0 < x1 ? 1 : -1;
-  const sy = y0 < y1 ? 1 : -1;
-  let err = dx + dy;
-  for (;;) {
-    if ((x0 !== ox || y0 !== oy) && blockedSet.has(x0 + "," + y0)) return true;
-    if (x0 === x1 && y0 === y1) break;
-    const e2 = 2 * err;
-    if(crossesEdge(blockedSet,x0,y0,x0+(e2>=dy?sx:0),y0+(e2<=dx?sy:0)))return true;
-    if (e2 >= dy) {
-      err += dy;
-      x0 += sx;
-    }
-    if (e2 <= dx) {
-      err += dx;
-      y0 += sy;
-    }
-  }
-  return false;
+/** 传入占地左上角和边长，存在任一条畅通线即可。 */
+export function losBlocked(a: Point, b: Point, walls: ReadonlySet<string>, sizeA=1, sizeB=1): boolean {
+  return !effectLine(a,b,walls,sizeA,sizeB);
 }
 
 /** 双方（已放置）距离是否在攻击射程内；返回 null 表示无法判定（有一方未放置或射程无法解析） */
@@ -373,10 +348,10 @@ export function rangeStatus(
   if (pr.type === "none") return null;
   const gap = tokenDistance(a, sizeA, b, sizeB);
   const blocked = blockedSet ?? new Set<string>();
-  // 效果线取双方占地中心（与地图预览一致；大型棋子左上角≠中心）。
+  // 效果线检查双方整个占地（与地图预览一致；大型棋子左上角≠中心）。
   // P0-11：近战同样要求效果线（墙后目标不能近战）。
-  const los = losBlocked(centerOf(a, sizeA), centerOf(b, sizeB), blocked);
-  const losNote = los ? "（视线被障碍遮挡）" : "";
+  const los = losBlocked(a, b, blocked, sizeA, sizeB);
+  const losNote = los ? "（效果线被障碍遮挡）" : "";
   if (pr.type === "melee" || pr.type === "ranged") {
     const ok = gap <= pr.dist;
     const kind = pr.type === "melee" ? "近战" : "远程";
@@ -1014,6 +989,7 @@ export function forcedMoveReach(
   rows: number,
   isBlocked: (x: number, y: number) => boolean,
   walls?: ReadonlySet<string>,
+  source?: Pick<Combatant, "pos" | "size">,
 ): number {
   if (dir.dx === 0 && dir.dy === 0 || maxDist <= 0) return 0;
   let n = 0;
@@ -1031,6 +1007,7 @@ export function forcedMoveReach(
       if (!ok) break;
     }
     if (ok && walls?.size) {
+      if (source?.pos && losBlocked(source.pos, {x,y}, walls, source.size, size)) break;
       // 边框墙体（格边键 V/H）：一步跨越格边墙 或 落点占地内部夹墙 → 该步不可达
       const prev = { x: from.x + dir.dx * (i - 1), y: from.y + dir.dy * (i - 1) };
       if (clipsWallCorner(walls, prev, { x, y }, size) || stepCrossesEdge(walls, prev, { x, y }, size) || insideEdge(walls, x, y, size)) ok = false;
@@ -1064,31 +1041,20 @@ export function threatCells(pos: Point, size: number, reach: number, cols: numbe
 /** 掩护等级（障碍版） */
 export type CoverLevel = "none" | "partial" | "superior" | "total";
 
-/**
- * 掩护自动计算：4 条效果线（目标四角顶点 → 攻击者占地中心）经 losBlocked 的阻挡数。
- * 0=none / 1-2=partial(-2) / 3=superior(-5) / 4=total（无效果线，无法攻击）。
- * 纯函数，不突变任何入参。
- */
-export function coverOf(
-  a: Point,
-  aSize: number,
-  b: Point,
-  bSize: number,
-  obstacles: Set<string>,
-): { cover: CoverLevel; blocked: number } {
-  const atk = centerOf(a, aSize);
-  const corners: Point[] = [
-    { x: b.x, y: b.y },
-    { x: b.x + bSize, y: b.y },
-    { x: b.x, y: b.y + bSize },
-    { x: b.x + bSize, y: b.y + bSize },
-  ];
-  let blocked = 0;
-  for (const c of corners) {
-    if (losBlocked(atk, c, obstacles)) blocked++;
+/** 掩护按起点角到目标格四角判定；完全阻断单独检查。 */
+export function coverOf(a: Point, aSize: number, b: Point, bSize: number, obstacles: Set<string>, enemies?: Set<string>) {
+  const {cover, blocked} = coverLines(a,aSize,b,bSize,obstacles,enemies);
+  return {cover, blocked};
+}
+
+export function interveningEnemies(actor: Combatant, target: Combatant, all: Combatant[]) {
+  const out = new Set<string>();
+  const byId = new Map(all.map(c => [c.cid,c]));
+  for (const c of all) {
+    if (!c.pos || c.cid === target.cid || c.cid === actor.cid || sameTeam(actor,c,byId)) continue;
+    for (let i=0;i<c.size;i++) for (let j=0;j<c.size;j++) out.add((c.pos.x+i)+","+(c.pos.y+j));
   }
-  const cover: CoverLevel = blocked === 0 ? "none" : blocked <= 2 ? "partial" : blocked === 3 ? "superior" : "total";
-  return { cover, blocked };
+  return out;
 }
 
 /** 墙辅助：两点是否正交相邻（曼哈顿距离 = 1） */
@@ -1159,4 +1125,4 @@ export function wallCellsOwnedBy(zones: Zone[]): Map<string, number> {
   }
   return count;
 }
-import {crossesEdge,insideEdge,stepCrossesEdge} from "./battle/edgeWall";
+import {insideEdge,stepCrossesEdge} from "./battle/edgeWall";

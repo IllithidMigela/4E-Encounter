@@ -1,15 +1,17 @@
+import {reachableCells} from "./effectLine";
 import type {Combatant,Zone} from "../types";
 import {affectedIn,burstCells,closeBurstCells} from "../engine";
 
 export type AreaSpec=NonNullable<Zone["manualArea"]>;
-export function areaCells(spec:AreaSpec,pos:{x:number;y:number},cols:number,rows:number){
-  return spec.mode==="burst"?burstCells(pos,spec.radius,cols,rows):closeBurstCells(pos,spec.size,spec.radius,cols,rows);
+export function areaCells(spec:AreaSpec,pos:{x:number;y:number},cols:number,rows:number,walls?:ReadonlySet<string>){
+  const cells=spec.mode==="burst"?burstCells(pos,spec.radius,cols,rows):closeBurstCells(pos,spec.size,spec.radius,cols,rows);
+  return walls ? reachableCells(pos,spec.mode==="burst"?1:spec.size,cells,walls) : cells;
 }
-export function liveAreas(zones:Zone[],all:Combatant[],cols:number,rows:number){
+export function liveAreas(zones:Zone[],all:Combatant[],cols:number,rows:number,walls?:ReadonlySet<string>){
   return zones.map(z=>{
     if(z.manualArea?.mode!=="aura")return z;
     const owner=all.find(c=>c.cid===z.ownerCid);
-    return {...z,cells:owner?.pos?[...areaCells({...z.manualArea,size:owner.size},owner.pos,cols,rows)]:[]};
+    return {...z,cells:owner?.pos?[...areaCells({...z.manualArea,size:owner.size},owner.pos,cols,rows,walls)]:[]};
   });
 }
 export function areaReminders(zones:Zone[],actor?:Combatant){

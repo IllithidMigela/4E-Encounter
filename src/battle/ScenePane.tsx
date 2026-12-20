@@ -26,7 +26,7 @@ function clampMap(n: number): number {
 }
 
 /** 地形工具（基础工具与涂色工具之外的 8 类地形） */
-const TERRAIN_KEYS: Exclude<TerrainTool, null>[] = ["wall", "edgeWall", "difficult", "water", "chasm", "lightFog", "heavyFog", "dark", "dim"];
+const TERRAIN_KEYS: Exclude<TerrainTool, null>[] = ["wall", "edgeWall", "transparentWall", "lowWall", "difficult", "water", "chasm", "lightFog", "heavyFog", "dark", "dim"];
 
 export default function ScenePane({ sceneTool, onSetSceneTool, mapCols, mapRows, onSetMapSize, mapColor, onSetMapColor, colorHistory, terrainOpacity, onSetTerrainOpacity }: Props) {
   // 取色器草稿色：拖动滑块时 onChange 高频触发，只更新本地状态（避免每次触发全局重渲染 + localStorage 写入导致卡顿）；
@@ -44,7 +44,7 @@ export default function ScenePane({ sceneTool, onSetSceneTool, mapCols, mapRows,
         onClick={() => onSetSceneTool(sceneTool === key ? null : key)}
         title={t.desc}
       >
-        {key === "effectLine" ? <span className="material-symbols-outlined" style={{fontSize: 22}}>timeline</span> :
+        {["effectLine","transparentWall","lowWall"].includes(key) ? <span className="material-symbols-outlined" style={{fontSize: 22}}>{t.icon}</span> :
         <span className={"es-scene-swatch es-sw-" + key} style={swatchBg ? { background: swatchBg } : undefined} />}
         <span>{t.label}</span>
       </button>

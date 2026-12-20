@@ -1,3 +1,4 @@
+import { effectLine, reachableCells } from "./battle/effectLine";
 import EffectLineLayer from "./battle/EffectLineLayer";
 // 方形网格地图：CSS Grid + 令牌绝对定位 + 移动预览（效果线 + 终点确认）+ 拖拽移动
 // 拖拽：按住棋子拖到落点 → 生成可编辑路径（每个格子中心有可拖动锚点）→ 点击确认落地
@@ -11,7 +12,7 @@ import {areaCells} from "./battle/manualAreas";
 import { markerOf } from "./battle/manualResponses";
 import type { AttackOption, BattleActionKind, Combatant, ConditionKey, DamageType, FogLevel, MovePreview, ObjectTarget, OngoingDamage, TerrainTool, Zone, ZoneBuild } from "./types";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, TERRAIN_TOOLS } from "./types";
-import { buildPath, validatePath, parseRange, centerOf, burstCells, blastSquare, reachCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
+import { cellsInRect, buildPath, validatePath, parseRange, centerOf, burstCells, blastSquare, reachCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
 import { toCanvas } from "html-to-image"; // 地图复制为 PNG：捕获 es-map 网格 div（临时去除 transform 后按真实尺寸渲染）
 import { RuleTip } from "./rules"; // 批 4b-2：状态名 hover 联动万律
 import TokenArtImage, { TokenArtDialog } from "./battle/TokenArt";
@@ -108,7 +109,7 @@ interface Props {
   /** 放置取消（「取消」按钮 / 右键地图） */
   onCancelZoneBuild: () => void;
   /** 强制移动方向模式：当前被选作移动对象的目标 + 最大可移距离 + 已移动目标（批 1-8：8 方向箭头实时校验） */
-  forcedMove: { moverCid: string; maxDist: number; moved: string[] } | null;
+  forcedMove: { sourceId: string; moverCid: string; maxDist: number; moved: string[] } | null;
   /** 当前行动者 cid（批 1-10：白色呼吸高亮；null=无） */
   currentCid: string | null;
   /** 棋子底部 2px 血条开关（批 1-10） */
@@ -419,6 +420,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       cells: Set<string>; // 强高亮：近战范围 / 近程爆发 / 区域爆发
       ringCells: Set<string>; // 弱提示：射程环
       lineTo: Point | null; // 效果线终点
+      trace: ReturnType<typeof effectLine>;
       lineOk: boolean;
       from: Point; // 效果线起点（攻击者中心 / 爆发起始格）
       origin: Point | null; // 近程爆发起始格（单独高亮）
@@ -429,6 +431,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       cells: new Set(),
       ringCells: new Set(),
       lineTo: null,
+      trace: null,
       lineOk: false,
       from: aCenter,
       origin: null,
@@ -443,26 +446,34 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
     } else if (pr.type === "ranged") {
       out.ringCells = burstCells(aCenter, pr.dist, cols, rows);
       out.lineTo = hoverCell;
-      out.lineOk = !!hoverCell && tokenDistance(attacker.pos, attacker.size, hoverCell, 1) <= pr.dist && !losBlocked(aCenter, hoverCell, blocked);
+      if (hoverCell) {
+        const target = combatants.find(c => c.pos && hoverCell.x >= c.pos.x && hoverCell.x < c.pos.x+c.size &&
+          hoverCell.y >= c.pos.y && hoverCell.y < c.pos.y+c.size);
+        const pos=target?.pos ?? hoverCell, size=target?.size ?? 1;
+        out.trace=effectLine(attacker.pos,pos,blocked,attacker.size,size);
+        out.lineOk=!!out.trace && tokenDistance(attacker.pos,attacker.size,pos,size)<=pr.dist;
+      }
       out.label = `远程射程 ${pr.dist} 格（悬停查看效果线）`;
     } else if (pr.type === "close") {
       out.previewPoint = hoverCell; // 判定点：悬停格整格高亮
       if (pr.areaKind === "blast") {
         out.blastRect = hoverCell ? blastSquare(attacker.pos, attacker.size, pr.dist, hoverCell, cols, rows) : null;
+        if (out.blastRect) out.cells=reachableCells(attacker.pos,attacker.size,cellsInRect(out.blastRect),blocked);
         out.label = `近程冲击 ${pr.dist}（悬停预览，点击放置）`;
       } else {
         // 近程爆发：以使用者整个空间为起始格（大型生物爆发更大，与结算一致）
         const origin = aimOrigin ?? attacker.pos;
         out.origin = origin;
         out.from = origin;
-        out.cells = closeBurstCells(attacker.pos, attacker.size, pr.dist, cols, rows);
+        out.cells = reachableCells(attacker.pos, attacker.size,closeBurstCells(attacker.pos, attacker.size, pr.dist, cols, rows),blocked);
         out.label = `近程爆发 ${pr.dist}（以使用者空间为起始格）`;
       }
     } else if (pr.type === "area") {
       out.ringCells = burstCells(aCenter, pr.dist, cols, rows);
       out.lineTo = hoverCell;
-      out.lineOk = !!hoverCell && tokenDistance(attacker.pos, attacker.size, hoverCell, 1) <= pr.dist && !losBlocked(aCenter, hoverCell, blocked);
-      if (hoverCell && out.lineOk) out.cells = burstCells(hoverCell, pr.areaSize ?? pr.dist, cols, rows);
+      out.lineOk = !!hoverCell && tokenDistance(attacker.pos, attacker.size, hoverCell, 1) <= pr.dist && !losBlocked(attacker.pos, hoverCell, blocked, attacker.size);
+      if (hoverCell && out.lineOk) out.trace=effectLine(attacker.pos,hoverCell,blocked,attacker.size);
+      if (hoverCell && out.lineOk) out.cells = reachableCells(hoverCell,1,burstCells(hoverCell, pr.areaSize ?? pr.dist, cols, rows),blocked);
       out.previewPoint = hoverCell; // 判定点：悬停格整格高亮
       out.label = `区域爆发 ${pr.areaSize ?? pr.dist}（射程 ${pr.dist}，悬停预览）`;
     } else {
@@ -498,19 +509,19 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
     if (!auraView) return null;
     const holder = combatants.find((c) => c.cid === auraView.attackerId && c.pos);
     if (!holder || !holder.pos) return null;
-    return closeBurstCells(holder.pos, holder.size, auraView.radius, cols, rows);
-  }, [auraView, combatants, cols, rows]);
+    return reachableCells(holder.pos,holder.size,closeBurstCells(holder.pos, holder.size, auraView.radius, cols, rows),obstacles);
+  }, [auraView, combatants, cols, rows, obstacles]);
   const auraShape = useMemo(() => (auraCellSet ? cellsOutlinePath(auraCellSet, CELL) : null), [auraCellSet]);
 
   // ---------- 区域效果放置期（批 2b-4）----------
   // zone：悬停中心 → 爆发格集预览（与瞄准预览同风格，校验在 App 侧点击时做）
   const zoneHoverCells = useMemo(() => {
     if (!zoneBuild || zoneBuild.kind !== "zone" || !hoverCell) return null;
-    if(zoneBuild.manualArea)return areaCells(zoneBuild.manualArea,hoverCell,cols,rows);
+    if(zoneBuild.manualArea)return areaCells(zoneBuild.manualArea,hoverCell,cols,rows,obstacles);
     const pr = parseRange(zoneBuild.attack.range);
     if (pr.type !== "area") return null;
-    return burstCells(hoverCell, pr.areaSize ?? pr.dist, cols, rows);
-  }, [zoneBuild, hoverCell, cols, rows]);
+    return reachableCells(hoverCell,1,burstCells(hoverCell, pr.areaSize ?? pr.dist, cols, rows),obstacles);
+  }, [zoneBuild, hoverCell, cols, rows, obstacles]);
 
   // wall：悬停格实时反馈（与上一格正交相邻且不占生物格 → 青绿可落；否则红标）
   const wallHoverState = useMemo(() => {
@@ -581,7 +592,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
     const no = new Set<string>();
     for (const c of combatants) {
       if (!c.pos || c.cid === attacker.cid) continue;
-      const cCenter = centerOf(c.pos, c.size);
+
       const cDist = tokenDistance(attacker.pos, attacker.size, c.pos, c.size);
       // 空间范围：近战/远程按射程距离；近程/区域按受击格
       let inScope = false;
@@ -595,7 +606,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       if (spec.sizeCond && !sizeCondOk(spec.sizeCond, c.size)) { no.add(c.cid); continue; }
       // 效果线
       const from = pr.type === "area" ? (aimView.lineTo ?? aCenter) : origin;
-      const reach = !losBlocked(from, cCenter, blocked);
+      const reach = !losBlocked(pr.type === "area" ? from : attacker.pos, c.pos, blocked, pr.type === "area" ? 1 : attacker.size, c.size);
       if (reach) ok.add(c.cid);
       else no.add(c.cid);
     }
@@ -630,7 +641,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
       center: { x: mover.pos.x * CELL + (mover.size * CELL) / 2, y: mover.pos.y * CELL + (mover.size * CELL) / 2 },
       arrows: dirs.map((d) => ({
         ...d,
-        reach: forcedMoveReach(mover.pos!, mover.size, d, forcedMove.maxDist, cols, rows, isBlocked, obstacles),
+        reach: forcedMoveReach(mover.pos!, mover.size, d, forcedMove.maxDist, cols, rows, isBlocked, obstacles, combatants.find(c=>c.cid===forcedMove.sourceId)),
       })),
     };
   }, [forcedMove, combatants, obstacles, cols, rows]);
@@ -1002,12 +1013,13 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
 
   // 障碍格
   const obstacleCells = [...obstacles].map((k) => {
-    const [ox, oy] = k.split(",").map((n) => parseInt(n, 10));
+    const low = k.startsWith("L");
+    const [ox, oy] = (low ? k.slice(1) : k).split(",").map((n) => parseInt(n, 10));
     if (Number.isNaN(ox) || Number.isNaN(oy)) return null;
     return (
       <div
         key={"o" + k}
-        className="es-obstacle"
+        className={"es-obstacle" + (low ? " es-low-wall" : obstacles.has("T"+k) ? " es-glass-wall" : "")}
         style={{ left: ox * CELL, top: oy * CELL, width: CELL, height: CELL }}
       />
     );
@@ -1459,7 +1471,7 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
               />
             );
           })()}
-        {sceneTool === "effectLine" ? <EffectLineLayer key={cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : sceneHint && <div className="es-obstacle-hint">{sceneHint}</div>}
+        {sceneTool === "effectLine" ? <EffectLineLayer combatants={combatants} key={cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : sceneHint && <div className="es-obstacle-hint">{sceneHint}</div>}
         {pendingName && <div className="es-pending-hint">在地图上点击放置「{pendingName}」</div>}
 
         {combatants.map((c) =>
@@ -1639,17 +1651,6 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
                 style={{ left: aimView.previewPoint.x * CELL, top: aimView.previewPoint.y * CELL, width: CELL, height: CELL }}
               />
             )}
-            {aimView.blastRect && (
-              <div
-                className="es-aim-cell es-aim-blast"
-                style={{
-                  left: aimView.blastRect.x * CELL,
-                  top: aimView.blastRect.y * CELL,
-                  width: aimView.blastRect.w * CELL,
-                  height: aimView.blastRect.h * CELL,
-                }}
-              />
-            )}
             {aimView.origin && (
               <div
                 className="es-aim-origin"
@@ -1659,10 +1660,10 @@ export default function MapGrid({ cols, rows, mapBg, mapBgAlign, onOpenMapBg, ca
             {aimView.lineTo && (
               <svg className="es-aim-line" width={cols * CELL} height={rows * CELL}>
                 <line
-                  x1={aimView.from.x * CELL + CELL / 2}
-                  y1={aimView.from.y * CELL + CELL / 2}
-                  x2={aimView.lineTo.x * CELL + CELL / 2}
-                  y2={aimView.lineTo.y * CELL + CELL / 2}
+                  x1={(aimView.trace?.start.x ?? aimView.from.x + .5) * CELL}
+                  y1={(aimView.trace?.start.y ?? aimView.from.y + .5) * CELL}
+                  x2={(aimView.trace?.end.x ?? aimView.lineTo.x + .5) * CELL}
+                  y2={(aimView.trace?.end.y ?? aimView.lineTo.y + .5) * CELL}
                   stroke={aimView.lineOk ? "#4cc9f0" : "#e5484d"}
                   strokeWidth={3}
                   strokeDasharray="4 6"

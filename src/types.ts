@@ -12,6 +12,8 @@ export type FogLevel = "light" | "heavy" | "dark" | "dim";
 export type TerrainTool =
   | "wall"
   | "edgeWall"
+  | "transparentWall"
+  | "lowWall"
   | "effectLine"
   | "difficult"
   | "lightFog"
@@ -27,7 +29,9 @@ export type TerrainTool =
 /** 场景画笔工具（布置桌面·场景面板）的定义：key → 标签 / 图标 / 说明 */
 export const TERRAIN_TOOLS: { key: Exclude<TerrainTool, null>; label: string; icon: string; desc: string }[] = [
   { key: "wall", label: "墙体", icon: "brick_wall", desc: "不可通行的墙/障碍，阻断移动与效果线。" },
-  { key: "effectLine", label: "效果线", icon: "timeline", desc: "点击两点测量，按住 Shift 吸附格心。实线畅通，虚线和黄点标出受阻位置。仅检查所画线段，雾和黑暗不阻挡。右键退出。" },
+  { key: "effectLine", label: "效果线", icon: "timeline", desc: "点击两枚棋子或格子检查效果线与掩护，或自由测线。Shift 吸附格心，Alt 吸附格角，右键退出。" },
+  { key:"transparentWall",label:"透明墙",icon:"window",desc:"阻挡移动和效果线，但不遮挡视线。" },
+  { key:"lowWall",label:"矮墙",icon:"fence",desc:"横穿时提供部分掩护，不截断效果线。移动成本按普通格处理，可另加困难地形。" },
   { key:"edgeWall",label:"边框墙体",icon:"border_outer",desc:"靠近格边中段 1/3 预览，单击绘制、按住左键拖动连续绘制，再点一次移除。" },
   { key: "difficult", label: "困难地形", icon: "grass", desc: "进入每格额外消耗 1 点移动力。" },
   { key: "water", label: "水域", icon: "water", desc: "水域/浅水：通常按困难地形算，进入需额外移动力；深水可能不可通行。" },

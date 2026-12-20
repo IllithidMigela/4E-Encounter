@@ -89,8 +89,8 @@ export function rangeStatus(
   const pr = parseRange(rangeStr);
   if (pr.type === "none") return null;
   const gap = tokenDistance(a, sizeA, b, sizeB);
-  // 效果线取双方占地中心（与地图预览一致）。
-  const losBlocked = !hasLineOfEffect(map, centerOf(a, sizeA), centerOf(b, sizeB));
+  // 效果线检查双方整个占地（与地图预览一致）。
+  const losBlocked = !hasLineOfEffect(map, a, b, sizeA, sizeB);
   const losNote = losBlocked ? "（效果线被障碍遮挡）" : "";
   const ok = gap <= pr.dist;
   if (pr.type === "melee" || pr.type === "ranged") {

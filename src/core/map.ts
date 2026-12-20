@@ -1,3 +1,4 @@
+import { effectLine } from "../battle/effectLine";
 /**
  * P1 新内核：地图与格线算法（纯函数）。
  *
@@ -78,15 +79,14 @@ function lineHitsBlocked(a: Point, b: Point, blocked: Set<string>): boolean {
 }
 
 /** 有效果线：起点到目标之间没有障碍格，也没有透明墙。 */
-export function hasLineOfEffect(map: GridMap, a: Point, b: Point): boolean {
-  if (lineHitsBlocked(a, b, map.obstacles)) return false;
-  if (lineHitsBlocked(a, b, map.transparent)) return false;
-  return true;
+export function hasLineOfEffect(map: GridMap, a: Point, b: Point, sizeA=1, sizeB=1): boolean {
+  return !!effectLine(a,b,new Set([...map.obstacles,...map.transparent]),sizeA,sizeB);
 }
 
 /** 有视线：起点到目标之间没有障碍格，也没有障目格。透明墙不挡视线。 */
 export function hasLineOfSight(map: GridMap, a: Point, b: Point): boolean {
-  if (lineHitsBlocked(a, b, map.obstacles)) return false;
+  const opaque = new Set([...map.obstacles].filter(key => !map.obstacles.has("T"+key)));
+  if (lineHitsBlocked(a, b, opaque)) return false;
   if (lineHitsBlocked(a, b, map.sightBlocking)) return false;
   return true;
 }

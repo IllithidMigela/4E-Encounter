@@ -1,4 +1,4 @@
-import {centerOf,coverOf,losBlocked,parseRange,rangeStatus,tokenDistance} from "../engine";
+import {losBlocked,parseRange,rangeStatus,tokenDistance} from "../engine";
 import type {Combatant} from "../types";
 
 type Token=Pick<Combatant,"pos"|"size">;
@@ -13,14 +13,14 @@ export function recheckAttack(range:string,actor:Token,target:Token,blocked:Set<
   if(pr.type==="melee" || pr.type==="ranged"){
     const check=rangeStatus(range,a,t,blocked,actor.size,target.size);
     if(!check?.ok)return "超出射程或触及范围";
-    if(check.losBlocked || coverOf(a,actor.size,t,target.size,blocked).cover==="total")
+    if(check.losBlocked)
       return "攻击者与目标间效果线被阻断";
     return;
   }
   if(pr.type==="area"){
     if(!anchor)return "缺少区域中心";
     if(tokenDistance(a,actor.size,anchor,1)>pr.dist)return "区域中心超出施法距离";
-    if(losBlocked(centerOf(a,actor.size),anchor,blocked))return "到区域中心的效果线被阻断";
+    if(losBlocked(a,anchor,blocked,actor.size))return "到区域中心的效果线被阻断";
     if(tokenDistance(anchor,1,t,target.size)>(pr.areaSize??pr.dist))return "已离开区域";
   }else if(pr.type==="close" && tokenDistance(a,actor.size,t,target.size)>pr.dist)
     return "已离开近程范围";
@@ -31,8 +31,8 @@ export function recheckAttack(range:string,actor:Token,target:Token,blocked:Set<
     }
     if(!inside)return "已离开冲击区域";
   }
-  const origin=anchor??a;
-  if(losBlocked(origin,centerOf(t,target.size),blocked)||coverOf(origin,1,t,target.size,blocked).cover==="total")
+  const origin=pr.type==="area" ? anchor! : a;
+  if(losBlocked(origin,t,blocked,pr.type==="area"?1:actor.size,target.size))
     return "起点与目标间效果线被阻断";
 }
 

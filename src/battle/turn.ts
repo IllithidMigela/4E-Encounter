@@ -90,6 +90,7 @@ export function forcedStep(
   rows: number,
   obstacles: ReadonlySet<string>,
   combatants: Pick<Combatant, "cid" | "pos" | "size">[],
+  source?: Pick<Combatant, "pos" | "size">,
 ): { reach: number; to: Point } {
   const mpos = mover.pos!;
   const isBlocked = (x: number, y: number): boolean => {
@@ -98,6 +99,6 @@ export function forcedStep(
       (o) => o.pos && o.cid !== mover.cid && x >= o.pos.x && x < o.pos.x + o.size && y >= o.pos.y && y < o.pos.y + o.size,
     );
   };
-  const reach = forcedMoveReach(mpos, mover.size, dir, maxDist, cols, rows, isBlocked, obstacles);
+  const reach = forcedMoveReach(mpos, mover.size, dir, maxDist, cols, rows, isBlocked, obstacles, source);
   return { reach, to: { x: mpos.x + dir.dx, y: mpos.y + dir.dy } };
 }

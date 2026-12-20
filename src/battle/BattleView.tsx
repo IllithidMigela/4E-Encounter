@@ -98,7 +98,7 @@ export interface BattleViewProps {
   /** 放置取消（「取消」按钮 / 右键地图） */
   onCancelZoneBuild: () => void;
   /** 强制移动方向模式（批 1-8）：当前移动对象 + 最大可移距离 + 已移动目标 */
-  forcedMove: { moverCid: string; maxDist: number; moved: string[] } | null;
+  forcedMove: { sourceId: string; moverCid: string; maxDist: number; moved: string[] } | null;
 
   onCellClick: (x: number, y: number) => void;
   /** 场景绘制手势：按下开始 / 抬起结束（一次手势=一个撤回单元；D-059） */

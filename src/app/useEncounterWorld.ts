@@ -39,6 +39,7 @@ export interface EncounterWorld {
 }
 
 function inRange(key: string, cols: number, rows: number): boolean {
+  if (/^[TL]/.test(key)) key = key.slice(1);
   if(validEdge(key,cols,rows))return true;
   const [xs, ys] = key.split(",");
   const x = Number(xs);
@@ -91,6 +92,9 @@ export function useEncounterWorld(cols: number, rows: number): EncounterWorld {
       if (resolved === current) return prev;
       const map: GridMap = { ...prev.map };
       map[field] = new Set(resolved);
+      if (field === "obstacles") for (const key of map.obstacles) {
+        if (key.startsWith("T") && !map.obstacles.has(key.slice(1))) map.obstacles.delete(key);
+      }
       return { ...prev, map, version: prev.version + 1 };
     });
   }, []);

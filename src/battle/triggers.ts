@@ -7,7 +7,6 @@ import type { AttackOption, BattlePhase, Combatant, ConditionKey, EffectApplyTar
 import {
   affectedIn,
   auraRadius,
-  centerOf,
   closeBurstCells,
   computeDamage,
   condUntilOf,
@@ -410,7 +409,7 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
 // ---------- 批 2b 预留：灵气 / zone 辅助（纯函数，未接线则零副作用） ----------
 
 /** 灵气覆盖格：以持有者整个空间为中心、半径 radius 的填满区域（含自身占地）。
- * P0-11：可选 blocked（障碍）→ 按「持有者中心 → 格中心」效果线过滤，墙后格不计入灵气。 */
+ * P0-11：可选 blocked（障碍）→ 按「持有者占地 → 覆盖格」效果线过滤，墙后格不计入灵气。 */
 export function auraCellsOf(
   holder: Combatant,
   power: AttackOption,
@@ -422,11 +421,11 @@ export function auraCellsOf(
   if (r === null || !holder.pos) return new Set();
   const cells = closeBurstCells(holder.pos, holder.size, r, cols, rows);
   if (!blocked || blocked.size === 0) return cells;
-  const from = centerOf(holder.pos, holder.size);
+
   const out = new Set<string>();
   for (const k of cells) {
     const [x, y] = k.split(",").map(Number);
-    if (!losBlocked(from, { x, y }, blocked)) out.add(k);
+    if (!losBlocked(holder.pos, { x, y }, blocked, holder.size)) out.add(k);
   }
   return out;
 }
