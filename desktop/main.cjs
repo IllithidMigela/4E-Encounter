@@ -583,6 +583,52 @@ function registerPanelIpc() {
   });
 }
 
+// 根目录启动脚本指定联调；直接运行绿色版不依赖工程或 Node。
+function startWorkspaceUpdates() {
+  const watcher = path.resolve(ROOT, "../../../../..", "scripts/live-desktop.cjs");
+  const report = error => {
+    if (!mainWin || mainWin.isDestroyed()) return;
+    void dialog.showMessageBox(mainWin, {
+      type: "warning", title: "自动更新失败", message: "已保留当前窗口，请检查工程和 Node 环境。",
+      detail: String(error.message).slice(0, 600),
+    });
+  };
+  async function apply(restart, install, retry) {
+    const win = mainWin;
+    if (!win || win.isDestroyed()) return;
+    const saved = await win.webContents.executeJavaScript(HOT_SAVE_SCRIPT, true);
+    if (win.isDestroyed()) return;
+    if (!saved) {
+      const { response } = await dialog.showMessageBox(win, {
+        type: "warning", title: "更新已暂停", message: "动作尚未结算或热存档失败，当前遭遇已保留。",
+        detail: "选择稍后重试可在 15 秒后再次尝试。也可以等到下次修改或启动时更新。",
+        buttons: ["稍后重试", "暂不更新"], cancelId: 1,
+      });
+      if (response === 0) setTimeout(retry, 15000);
+      return;
+    }
+    install();
+    if (restart) {
+      const panels = [...panelWins.keys()].join(",");
+      app.relaunch({ args: ["--fightflow-watch", "--restore-panels=" + panels] });
+      app.quit();
+    } else {
+      win.webContents.reloadIgnoringCache();
+      for (const panel of panelWins.values()) {
+        if (!panel.isDestroyed()) panel.webContents.reloadIgnoringCache();
+      }
+    }
+  }
+  try {
+    const restore = process.argv.find(arg => arg.startsWith("--restore-panels="));
+    if (restore) for (const id of restore.split("=")[1].split(",")) openPanel(id);
+    const stop = require(watcher)({ target: ROOT, apply, report });
+    app.once("before-quit", stop);
+  } catch (error) {
+    report(error);
+  }
+}
+
 function configureDownloads() {
   session.defaultSession.on("will-download", (_event, item) => {
     item.setSaveDialogOptions({
@@ -610,6 +656,7 @@ if (!gotLock) {
     configureDownloads();
     registerPanelIpc();
     createWindow();
+    if (process.argv.includes("--fightflow-watch")) startWorkspaceUpdates();
     app.on("activate", () => {
       if (!mainWin || mainWin.isDestroyed()) createWindow();
     });

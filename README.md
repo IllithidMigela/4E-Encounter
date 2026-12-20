@@ -22,6 +22,10 @@
 
 完整构建运行 npm run build。请将 4E-NEXT/out、怪物数据、DDI 和万律书 HTML 放在本仓库的上一级。DDI 目录下需要 zh/monster 与 en/monster，可用 FOUR_E_DDI_DIR 指定位置。资料、个人存档和本地密钥单独保管。构建后核对导入报告。
 
+## 工作区桌面热更新
+
+根目录的启动桌面版.cmd 使用 --fightflow-watch，依赖 Node 和已安装的工程依赖。启动时及 src、desktop、index.html、vite.config.ts 变化后自动构建，直接更新当前发布包。界面刷新前会热存档，主进程或预加载脚本有改动时自动重启。未提交的表单不保证恢复。资料库更新仍需单独构建同步。直接打开 exe 不开启源码监听。
+
 ## 发布
 
 关闭所有模拟器，备份当前桌面数据，再执行 npm run desktop:green -- 修改摘要。脚本会递增版本号、生成双端包、校验并继承当前桌面数据、归档旧版。仅联调可用 npm run desktop:green:sync，它只更新前端，桌面主进程变动需重新打包。Git 提交不会自动更新发布包。
