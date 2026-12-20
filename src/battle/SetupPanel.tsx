@@ -21,6 +21,9 @@ interface Props {
   mapCols: number;
   mapRows: number;
   onSetMapSize: (cols: number, rows: number) => void;
+  colors: string[];
+  colorNotes: Record<string, string>;
+  onColorNote: (color: string, text: string) => void;
   mapColor: string;
   onSetMapColor: (c: string) => void;
   /** 历史涂色（最近 16 个，最新在前） */
@@ -96,6 +99,7 @@ export default function SetupPanel(props: Props) {
             mapColor={props.mapColor}
             onSetMapColor={props.onSetMapColor}
             colorHistory={props.colorHistory}
+            colors={props.colors} colorNotes={props.colorNotes} onColorNote={props.onColorNote}
             currentTerrain={props.currentTerrain}
             terrainOpacity={props.terrainOpacity}
             onSetTerrainOpacity={props.onSetTerrainOpacity}

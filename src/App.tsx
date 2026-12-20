@@ -1,3 +1,4 @@
+import { readColorNotes } from "./battle/colorLegend";
 import { visionBetween } from "./battle/vision";
 import { placeLowWall } from "./battle/lowWall";
 import { reachableCells } from "./battle/effectLine";
@@ -682,6 +683,10 @@ export default function App() {
   const [fog, setFog] = useState<Record<string, FogLevel>>({});
   // 涂色图层：格 "x,y" → 用户涂抹的地图底色；mapColor 为涂色工具的当前画笔颜色
   const [cellColors, setCellColors] = useState<Record<string, string>>({});
+  const [colorNotes, setColorNotes] = useState<Record<string, string>>({});
+  const updateColorNote = useCallback((color: string, text: string) => {
+    setColorNotes(prev => readColorNotes({ ...prev, [color]: text }));
+  }, []);
   const [mapColor, setMapColor] = useState("#9e9e9e");
   // 历史涂色：最近 16 个使用过的颜色（最新在前），本地持久化
   const [colorHistory, setColorHistory] = useState<string[]>(loadColorHistory);
@@ -5234,6 +5239,7 @@ export default function App() {
     setWater(new Set());
     setChasm(new Set());
     setTraps(new Set());
+    setColorNotes({});
     setCellColors({}); // 涂色图层随遭遇清空
     setObjects({}); // 批 4-4a-3：物体目标随遭遇清空
     setZones([]); // 批 2-2b：区域效果/墙随遭遇清空
@@ -5389,6 +5395,7 @@ export default function App() {
     chasm: [...chasm],
     trap: [...traps],
     cellColors,
+    colorNotes,
     objects,
     parties,
     combatants: combatants.map((c) => ({ ...c, conditions: [...c.conditions] })),
@@ -5400,7 +5407,7 @@ export default function App() {
     nodes: flowNodes,
     // 区域/墙效果是战斗状态的一部分（进入触发、持续到回合结束），必须随遭遇保存
     zones: zones.map((z) => ({ ...z, cells: [...z.cells] })),
-  }), [combatants, mapCols, mapRows, obstacles, difficult, fog, water, chasm, traps, cellColors, objects, parties, turnIndex, turnOrder, round, phase, mapBgKey, mapBgAlign, branches, flowNodes, zones]);
+  }), [combatants, mapCols, mapRows, obstacles, difficult, fog, water, chasm, traps, cellColors, colorNotes, objects, parties, turnIndex, turnOrder, round, phase, mapBgKey, mapBgAlign, branches, flowNodes, zones]);
 
   const saveEncounter = useCallback(async () => {
     // 立绘字节在 IndexedDB：导出前回填，保证 .enc.json 在别的设备上仍带立绘
@@ -5433,6 +5440,7 @@ export default function App() {
     chasm?: unknown;
     trap?: unknown;
     cellColors?: unknown;
+    colorNotes?: unknown;
     objects?: unknown;
     parties?: unknown;
     /** 遭遇流节点（Stage 1 起保存）；旧档缺失 → 空流程 */
@@ -5584,6 +5592,7 @@ export default function App() {
       setWater(waterNext);
       setChasm(chasmNext);
       setTraps(trapNext);
+      setColorNotes(readColorNotes(data.colorNotes));
       setCellColors(colorNext);
       if (data.objects && typeof data.objects === "object") setObjects(data.objects as Record<string, ObjectTarget>);
       else setObjects({});
@@ -6232,6 +6241,8 @@ export default function App() {
                 water={water}
                 chasm={chasm}
                 traps={traps}
+                colorNotes={colorNotes}
+                onColorNote={updateColorNote}
                 cellColors={cellColors}
                 mapColor={mapColor}
                 onSetMapColor={applyMapColor}

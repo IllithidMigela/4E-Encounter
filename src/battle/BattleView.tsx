@@ -1,3 +1,4 @@
+import { paintedColors } from "./colorLegend";
 import { terrainLegend } from "./terrainLegend";
 // 遭遇视图：地图铺满内容区，先攻栏 / 左栏(桌面工具·回合栏) / 右栏棋子栏 / 底部战斗数据四块改为可拖拽悬浮窗（位置与尺寸会记忆）；
 // 工具条(地图尺寸+开关)位于顶部操作栏，顶部四个开关继续控制各浮窗显隐。
@@ -64,6 +65,8 @@ export interface BattleViewProps {
   traps: Set<string>;
   /** 涂色图层：格 "x,y" → 底色；mapColor = 涂色工具当前画笔颜色 */
   cellColors: Record<string, string>;
+  colorNotes: Record<string, string>;
+  onColorNote: (color: string, text: string) => void;
   mapColor: string;
   onSetMapColor: (c: string) => void;
   /** 历史涂色（最近 16 个，最新在前） */
@@ -210,7 +213,7 @@ export interface BattleViewProps {
 
 export default function BattleView(props: BattleViewProps) {
   const {
-    combatants, selectedId, movePreview, pendingPlaceName, pendingCombatant, obstacles, difficult, fog, water, chasm, traps, cellColors, mapColor, onSetMapColor, colorHistory, objects, sceneTool,
+    combatants, selectedId, movePreview, pendingPlaceName, pendingCombatant, obstacles, difficult, fog, water, chasm, traps, cellColors, colorNotes, onColorNote, mapColor, onSetMapColor, colorHistory, objects, sceneTool,
     mapCols, mapRows, onSetMapSize, turnOrder, turnIndex, round, log, monsters, teams, parties, charPool,
     aim, aimOrigin, aimSel, aimArea, auraView, forcedMove,
     zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild,
@@ -532,6 +535,9 @@ export default function BattleView(props: BattleViewProps) {
       case "setMapSize":
         onSetMapSize(cmd.cols, cmd.rows);
         break;
+      case "setColorNote":
+        onColorNote(cmd.color, cmd.text);
+        break;
       case "setMapColor":
         onSetMapColor(cmd.color);
         break;
@@ -666,6 +672,7 @@ export default function BattleView(props: BattleViewProps) {
   }, [bridge]);
 
   /** 推给面板窗口的状态快照：能在这里算好的都算好，面板窗口只负责画 */
+  const colors = useMemo(() => paintedColors(cellColors, mapCols, mapRows), [cellColors, mapCols, mapRows]);
   const currentTerrain = useMemo(
     () => terrainLegend(mapCols, mapRows, obstacles, difficult, water, chasm, fog),
     [mapCols, mapRows, obstacles, difficult, water, chasm, fog],
@@ -693,7 +700,7 @@ export default function BattleView(props: BattleViewProps) {
       mapRows,
       mapColor,
       colorHistory,
-      currentTerrain, terrainOpacity,
+      colors, colorNotes, currentTerrain, terrainOpacity,
       monsters,
       teams,
       parties,
@@ -701,7 +708,7 @@ export default function BattleView(props: BattleViewProps) {
       monsterToken,
       characterToken,
     }),
-    [stage, combatants, selectedId, turnOrder, turnIndex, round, autoActionBudget, hint, log, leftTab, leftSetupTab, sideTab, leftSetupTabs, rightSetupTabs, detailKeysBySide, onFieldCount, sceneTool, mapCols, mapRows, mapColor, colorHistory, currentTerrain, terrainOpacity, monsters, teams, parties, charPool, monsterToken, characterToken],
+    [stage, combatants, selectedId, turnOrder, turnIndex, round, autoActionBudget, hint, log, leftTab, leftSetupTab, sideTab, leftSetupTabs, rightSetupTabs, detailKeysBySide, onFieldCount, sceneTool, mapCols, mapRows, mapColor, colorHistory, colors, colorNotes, currentTerrain, terrainOpacity, monsters, teams, parties, charPool, monsterToken, characterToken],
   );
 
   // 有面板在外面才推快照（publishPanelSnapshot 内部限流，约 8 次/秒）
@@ -896,6 +903,7 @@ export default function BattleView(props: BattleViewProps) {
                     mapColor={mapColor}
                     onSetMapColor={onSetMapColor}
                     colorHistory={colorHistory}
+                    colors={colors} colorNotes={colorNotes} onColorNote={onColorNote}
                     currentTerrain={currentTerrain}
                     terrainOpacity={terrainOpacity}
                     onSetTerrainOpacity={onSetTerrainOpacity}
@@ -969,6 +977,7 @@ export default function BattleView(props: BattleViewProps) {
                 mapColor={mapColor}
                 onSetMapColor={onSetMapColor}
                 colorHistory={colorHistory}
+                colors={colors} colorNotes={colorNotes} onColorNote={onColorNote}
                 currentTerrain={currentTerrain}
                 terrainOpacity={terrainOpacity}
                 onSetTerrainOpacity={onSetTerrainOpacity}

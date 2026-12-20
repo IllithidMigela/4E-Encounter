@@ -11,6 +11,9 @@ interface Props {
   mapCols: number;
   mapRows: number;
   onSetMapSize: (cols: number, rows: number) => void;
+  colors: string[];
+  colorNotes: Record<string, string>;
+  onColorNote: (color: string, text: string) => void;
   mapColor: string;
   onSetMapColor: (c: string) => void;
   /** 历史涂色（最近 16 个，最新在前） */
@@ -41,7 +44,7 @@ const descriptions: Record<TerrainKey, string> = {
   dim: "昏暗光照使该格轻度障目。格内的目标具有部分隐蔽。具有昏暗视觉或黑暗视觉的生物无视此隐蔽。",
 };
 
-export default function ScenePane({ currentTerrain, sceneTool, onSetSceneTool, mapCols, mapRows, onSetMapSize, mapColor, onSetMapColor, colorHistory, terrainOpacity, onSetTerrainOpacity }: Props) {
+export default function ScenePane({ colors, colorNotes, onColorNote, currentTerrain, sceneTool, onSetSceneTool, mapCols, mapRows, onSetMapSize, mapColor, onSetMapColor, colorHistory, terrainOpacity, onSetTerrainOpacity }: Props) {
   // 取色器草稿色：拖动滑块时 onChange 高频触发，只更新本地状态（避免每次触发全局重渲染 + localStorage 写入导致卡顿）；
   // 松开/关闭取色器（blur）时才一次性提交到全局并记入历史
   const [showTerrain, setShowTerrain] = useState(false);
@@ -65,13 +68,14 @@ export default function ScenePane({ currentTerrain, sceneTool, onSetSceneTool, m
     );
   };
 
+  const [editing, setEditing] = useState<string | null>(null);
   if (showTerrain) return (
     <div className="es-scene">
       <div className="es-scene-size">
         <strong>当前地形</strong>
         <button className="es-terrain-toggle" onClick={() => setShowTerrain(false)}>返回工具</button>
       </div>
-      {!currentTerrain.length && <p>当前地图没有地形标记</p>}
+      {!currentTerrain.length && !colors.length && <p>当前地图没有地形标记</p>}
       {currentTerrain.map(key => {
         const tool = TERRAIN_TOOLS.find(t => t.key === key)!;
         return (
@@ -82,6 +86,28 @@ export default function ScenePane({ currentTerrain, sceneTool, onSetSceneTool, m
           </div>
         );
       })}
+      {colors.map(color => (
+        <div className="es-terrain-row es-painted-row" key={color}>
+          <span className="es-scene-swatch" style={{ backgroundColor: color }} title={color} />
+          {editing === color ? (
+            <textarea autoFocus aria-label={color + " 地形描述"} defaultValue={colorNotes[color] ?? ""}
+              placeholder="输入地形描述" rows={2}
+              onChange={e => onColorNote(color, e.currentTarget.value)}
+              onBlur={() => setEditing(null)}
+              onKeyDown={e => {
+                e.stopPropagation();
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  e.currentTarget.blur();
+                }
+              }} />
+          ) : (
+            <button type="button" title="点击编辑地形描述" onClick={() => setEditing(color)}>
+              {colorNotes[color] || "点击添加地形描述"}
+            </button>
+          )}
+        </div>
+      ))}
     </div>
   );
 

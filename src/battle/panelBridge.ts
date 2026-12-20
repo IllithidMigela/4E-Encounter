@@ -53,6 +53,8 @@ export interface PanelSnapshot {
   mapColor: string;
   colorHistory: string[];
   /** 地形工具在地图上的显示不透明度（0~1），布置面板滑块使用 */
+  colors: string[];
+  colorNotes: Record<string, string>;
   currentTerrain: TerrainKey[];
   terrainOpacity: number;
   monsters: CombatantStats[];
@@ -75,6 +77,7 @@ export type PanelCommand =
   | { type: "spendActionPoint" }
   | { type: "setSceneTool"; tool: TerrainTool }
   | { type: "setMapSize"; cols: number; rows: number }
+  | { type: "setColorNote"; color: string; text: string }
   | { type: "setMapColor"; color: string }
   | { type: "setTerrainOpacity"; v: number }
   | { type: "addCombatant"; stats: CombatantStats; team?: string }
