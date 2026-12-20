@@ -3266,6 +3266,52 @@ body.es-no-grid .es-cell-color {
 .estk-wiki .wst-title {
   font-size: 15px;
   font-weight: 700;
+  align-items: flex-start;
+  padding-top: 2px;
+  padding-bottom: 3px;
+}
+
+/* 属性块标题两行排版：首行中文名+等级居右，次行英文名缩小+职位居右 */
+.estk-wiki .wst-title-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.estk-wiki .wst-title-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.estk-wiki .wst-title-name {
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.25;
+  word-break: break-word;
+}
+.estk-wiki .wst-title-level {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  opacity: 0.95;
+}
+.estk-wiki .wst-title-en {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.25;
+  word-break: break-word;
+  opacity: 0.88;
+}
+.estk-wiki .wst-title-role {
+  font-size: 11px;
+  font-weight: 400;
+  line-height: 1.25;
+  text-align: right;
+  opacity: 0.88;
 }
 
 .estk-wiki .wst-subtitle {

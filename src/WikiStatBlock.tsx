@@ -226,13 +226,32 @@ export default function WikiStatBlock({ c, onPatch, onSelectAttack, onRemove, re
     <div className="estk-wiki">
       {blocks.map((b, i) => {
         switch (b.type) {
-          case "title":
+          case "title": {
+            // 标题拆两行：首行「中文名 + 等级（居右）」，次行「英文原名（缩小）+ 职位（居右）」
+            // 原始标题第二格形如「26级 控制」「30级 强者 护卫」「魔宠」，数字等级与其余文本分开排版
+            const roleCell = stripText(b.cells.slice(1).join(" "));
+            const lvMatch = roleCell.match(/^(\d+\s*级)\s*(.*)$/);
+            const levelText = lvMatch ? lvMatch[1].replace(/\s+/g, "") : "";
+            const roleText = lvMatch ? lvMatch[2].trim() : roleCell;
+            const enName = c.nameEn && c.nameEn !== c.name ? c.nameEn : "";
             return (
-              <div className="wst-title" key={i}>
-                <span>{b.cells.map((h, j) => <span key={j} dangerouslySetInnerHTML={{ __html: h }} />)}</span>
+              <div className="wst-title wst-title--stacked" key={i}>
+                <div className="wst-title-main">
+                  <div className="wst-title-row">
+                    <span className="wst-title-name">{c.name}</span>
+                    {levelText && <span className="wst-title-level">{levelText}</span>}
+                  </div>
+                  {(enName || roleText) && (
+                    <div className="wst-title-row wst-title-row--sub">
+                      <span className="wst-title-en">{enName}</span>
+                      {roleText && <span className="wst-title-role">{roleText}</span>}
+                    </div>
+                  )}
+                </div>
                 {!readOnly && <button className="wst-remove" onClick={onRemove} title="移除参战者">×</button>}
               </div>
             );
+          }
           case "subtitle":
             return (
               <div className="wst-subtitle" key={i}>
