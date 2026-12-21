@@ -132,7 +132,7 @@ export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log
           key,
           round: e.round,
           cid: e.turnCid,
-          name: c?.name ?? e.turnCid,
+          name: e.turnName ?? c?.name ?? e.turnCid,
           init: c ? (c.initResult ?? c.init) : null,
           kind: c?.kind ?? "monster",
           hp: "",

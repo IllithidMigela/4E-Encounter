@@ -593,6 +593,18 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
   }, [manualMode, dragMover, dragCell, obstacles, difficult, water, chasm, combatants, cols, rows]);
 
   // 当前展示的路径：优先已确认待落的编辑路径，其次拖拽实时预览，再次两步式点击路径
+  useEffect(() => {
+    if (!editor) return;
+    if (!combatants.some(c=>c.cid===editor.cid && c.pos)) { setEditor(null); return; }
+    const escape = (e:KeyboardEvent) => {
+      if (e.key==="Escape" && !(e.target as HTMLElement)?.closest?.("input,textarea,[contenteditable=true]")) {
+        setEditor(null);
+        setShiftMove(false);
+      }
+    };
+    window.addEventListener("keydown",escape);
+    return ()=>window.removeEventListener("keydown",escape);
+  },[editor,combatants]);
   const dragConflict = !!dragCell || !!editor;
   const shownPreview: MovePreview | null = editor ?? dragPreview;
   const activePreview: MovePreview | null = dragConflict ? shownPreview : movePreview;
@@ -696,6 +708,12 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
     if (cell) setDragCell({ cid, cell });
   };
 
+  const [pathFailure,setPathFailure] = useState(0);
+  useEffect(()=>{
+    if (!pathFailure) return;
+    const timer = window.setTimeout(()=>setPathFailure(0),2200);
+    return ()=>window.clearTimeout(timer);
+  },[pathFailure]);
   const onTokenDragEnd = (cid: string, e: React.PointerEvent<HTMLDivElement>) => {
     clearLongPress();
     setMoveMode(null);
@@ -713,7 +731,8 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
         const limit = mover ? (manualMode?Math.max(1,mover.speed,effectiveMoveLimit(mover)):effectiveMoveLimit(mover)) : 6;
         const size = mover?.size ?? 1;
         const bp = limit > 0 ? buildPath(start, cell, limit, cols, rows, blockedFor(cid), wallSet, costFor(cid), size) : { path: [], cost: 0, dist: 0, limited: true };
-        setEditor({ cid, path: bp.path, dist: bp.dist, limited: bp.limited });
+        setPathFailure(bp.path.length ? 0 : Date.now());
+        setEditor(bp.path.length ? { cid, path: bp.path, dist: bp.dist, limited: bp.limited } : null);
         setShiftMove(false); // 新路径重置快步 toggle
       }
       setDragCell(null);
@@ -753,7 +772,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
       const mover = moverOf(cur.cid);
       if (!start || !mover) return cur;
       const limit = (manualMode?Math.max(1,mover.speed,effectiveMoveLimit(mover)):effectiveMoveLimit(mover));
-      if (limit <= 0) return { cid: cur.cid, path: [], dist: 0, limited: true };
+      if (limit <= 0) return null;
       const isEndAnchor = index >= cur.path.length - 1;
       const end = cur.path[cur.path.length - 1];
       const blocked = blockedFor(cur.cid);
@@ -769,6 +788,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
       };
       pushSegment(start, cell);
       if (!isEndAnchor && end) pushSegment(cell, end);
+      if (lim || !segs.length) return cur;
       return { cid: cur.cid, path: segs, dist: segs.length, limited: lim };
     });
   };
@@ -1725,6 +1745,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
       </div>
     </div>
       {moveActions}
+      {!!pathFailure && <div role="status" style={{position:"absolute",bottom:16,left:"50%",transform:"translateX(-50%)",background:"#552e24",color:"white",padding:"8px 14px",borderRadius:8,pointerEvents:"none",zIndex:80}}>无法到达，请检查占位、墙体和移动力</div>}
       {/* 复制地图生成中遮罩：盖住捕获瞬间 transform:none 的布局变化，避免画面闪烁 */}
       {mapCopying && (
         <div className="es-map-copying">

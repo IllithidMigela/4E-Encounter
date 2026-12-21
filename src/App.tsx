@@ -1424,6 +1424,7 @@ export default function App() {
       const entry = makeLog(text, tone, {
         round,
         turnCid: cid,
+        turnName: who && tokenName(who,combatants),
         phase,
         ...(who ? { hp: `${who.hp}/${who.maxHp}` } : {}),
         ...(opts?.act ? { act: opts.act } : {}),
@@ -3400,7 +3401,7 @@ export default function App() {
     setPhase("start");
     const c = combatants.find((x) => x.cid === cid);
     if (c) {
-      const entry = makeLog(`→ 轮到 ${c.name} 行动`, "normal", { round: newRound, turnCid: cid, phase: "system", hp: `${c.hp}/${c.maxHp}` });
+      const entry = makeLog(`→ 轮到 ${c.name} 行动`, "normal", { round: newRound, turnCid: cid, turnName: tokenName(c,combatants), phase: "system", hp: `${c.hp}/${c.maxHp}` });
       setLog((prev) => [...prev, entry]);
       recordFlowNode(entry);
     }
@@ -4840,16 +4841,10 @@ export default function App() {
       if (!cid) return;
       const c = combatants.find((x) => x.cid === cid);
       if (c) pushLog(`${c.name} 被移出遭遇`, "warn");
-      setCombatants((prev) => prev.filter((x) => x.cid !== cid));
-      removeCombatantPos(cid);
-      updateWorld((w) => setEconomy(w, cid, null));
-      if (cid === selectedId) {
-        setSelectedId(null);
-        setMovePreview(null);
-      }
-      setTurnOrder((prev) => prev.filter((x) => x !== cid));
+      removeCombatantNow(cid);
+      if (cid === selectedId) setMovePreview(null);
     },
-    [combatants, pushLog, selectedId, removeCombatantPos, updateWorld],
+    [combatants, pushLog, selectedId, removeCombatantNow],
   );
   const onSetAttacks = useCallback(
     (attacks: AttackOption[]) => {
@@ -5752,7 +5747,10 @@ export default function App() {
       setBranches(readBranches(data.branches));
       setFlowNodes(restoredNodes);
       setLog(Array.isArray(data.turnHistory)?data.turnHistory.filter(e=>e && typeof e.text==="string" && typeof e.turnCid==="string")
-        .map(e=>({...e,id:makeLog("").id,undo:undefined})):[]);
+        .map(e=>{
+          const owner=restored.find(c=>c.cid===e.turnCid);
+          return {...e,turnName:typeof e.turnName==="string" && e.turnName || (owner && tokenName(owner,restored)),id:makeLog("").id,undo:undefined};
+        }):[]);
       flowNodeSeqRef.current = restoredNodes.reduce((max, n) => {
         const m = /^n(\d+)$/.exec(n.id);
         return Math.max(max, m ? Number(m[1]) : 0);

@@ -768,6 +768,7 @@ export interface LogEntry {
   round?: number;
   /** 当前行动者 cid */
   turnCid?: string;
+  turnName?: string;
   /** 实际执行者可能在他人的回合行动。 */
   actorId?: string;
   targetIds?: string[];

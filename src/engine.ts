@@ -12,7 +12,7 @@ let logSeq = 0;
 export function makeLog(
   text: string,
   tone: LogEntry["tone"] = "normal",
-  meta?: Partial<Pick<LogEntry, "round" | "turnCid" | "actorId" | "targetIds" | "phase" | "hp" | "act" | "power" | "undo">>,
+  meta?: Partial<Pick<LogEntry, "round" | "turnCid" | "turnName" | "actorId" | "targetIds" | "phase" | "hp" | "act" | "power" | "undo">>,
 ): LogEntry {
   const d = new Date();
   const pad = (n: number) => String(n).padStart(2, "0");
@@ -153,13 +153,11 @@ function clipsWallCorner(walls: ReadonlySet<string>, a: Point, b: Point, size: n
 }
 
 /**
- * 生成移动路径：**最短步数** BFS（8 向），不自动绕行。
- * - 仅寻找步数最少的、可通行的路径到达终点目标格（含困难地形也照走，是否超出移动力交由调用方校验）；
- * - 每步 ≤ 1 格，总步数不超过 moveLimit（作为格数上限）；
+ * 按地形消耗寻找移动力预算内的最低消耗路径（8 向）。
  * - 斜向移动不得斜穿障碍（墙）拐角，但可穿过生物（它们不填满格子）；
  * - blocked 为不允许进入的格（障碍 + 他棋占地），walls 为斜穿拐角判定的障碍格。
- * - 返回 cost 为按 costOf 计算的该路径总移动消耗（供调用方判断是否超预算）。
- * 无法在 moveLimit 步内到达终点时返回空路径并 limited=true。
+ * - 返回 cost 为按 costOf 计算的该路径总移动消耗。
+ * 无法在移动力预算内到达终点时返回空路径并 limited=true。
  */
 export function buildPath(
   start: Point,
@@ -201,32 +199,30 @@ export function buildPath(
   ];
   const parent = new Map<string, Point | null>();
   parent.set(key(start), null);
-  let frontier: Point[] = [start];
+  // 地形消耗为正整数，按累计消耗分桶，同消耗保持方向顺序。
+  const buckets = new Map<number, Point[]>([[0,[start]]]);
+  const costs = new Map([[key(start),0]]);
   let found: Point | null = null;
-
-  for (let step = 0; step < moveLimit && frontier.length > 0; step++) {
-    const next: Point[] = [];
-    for (const cur of frontier) {
-      for (const [dx, dy] of dirs) {
-        const np = { x: cur.x + dx, y: cur.y + dy };
-        if (!inBounds(np.x, np.y, size)) continue;
-        if (clipsWallCorner(wall, cur, np, size)) continue;
+  for (let spent = 0; spent <= Math.min(moveLimit, cols * rows * 2); spent++) {
+    for (const cur of buckets.get(spent) ?? []) {
+      if (costs.get(key(cur)) !== spent) continue;
+      if (cur.x === end.x && cur.y === end.y) { found = cur; break; }
+      for (const [dx,dy] of dirs) {
+        const np = {x:cur.x + dx,y:cur.y + dy};
+        if (!inBounds(np.x,np.y,size) || occupiesBlocked(np.x,np.y)) continue;
         const k = key(np);
-        if (parent.has(k) || occupiesBlocked(np.x, np.y)) continue;
-        if(hasEdges && !validatePath([cur,np],empty,cols,rows,size,edges).ok)continue;
-        parent.set(k, cur);
-        if (np.x === end.x && np.y === end.y) {
-          found = np;
-          break;
-        }
-        next.push(np);
+        const cost = spent + pathMoveCost([np],costFn,size);
+        if (cost > moveLimit || cost >= (costs.get(k) ?? Infinity)) continue;
+        if (clipsWallCorner(wall,cur,np,size)) continue;
+        if (hasEdges && !validatePath([cur,np],empty,cols,rows,size,edges).ok) continue;
+        costs.set(k,cost);
+        parent.set(k,cur);
+        if (!buckets.has(cost)) buckets.set(cost,[]);
+        buckets.get(cost)!.push(np);
       }
-      if (found) break;
     }
     if (found) break;
-    frontier = next;
   }
-
   if (!found) return { path: [], cost: 0, dist: 0, limited: true };
 
   const path: Point[] = [];
