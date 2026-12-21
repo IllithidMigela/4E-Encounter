@@ -479,15 +479,15 @@ function initialPanelBounds(id, rect) {
   const base = mainWin && !mainWin.isDestroyed() ? mainWin.getBounds() : screen.getPrimaryDisplay().workArea;
   let x = Number.isFinite(saved.x) ? Math.round(saved.x) : base.x + Math.round(base.width * 0.6);
   let y = Number.isFinite(saved.y) ? Math.round(saved.y) : base.y + 96;
-  // 上次那块显示器可能已经拔掉：夹回最近屏幕，至少留 120px 宽 / 顶部可见，抓得回来
+  // 上次那块显示器可能已经拔掉，按实际可用大小把整个窗口放回最近的屏幕。
   const area = screen.getDisplayMatching({ x, y, width, height }).workArea;
-  x = Math.max(area.x - width + 120, Math.min(x, area.x + area.width - 120));
-  y = Math.max(area.y, Math.min(y, area.y + area.height - 80));
+  const w = Math.min(area.width, Math.max(220, width));
+  const h = Math.min(area.height, Math.max(120, height));
   return {
-    x,
-    y,
-    width: Math.max(220, Math.min(width, area.width)),
-    height: Math.max(120, Math.min(height, area.height)),
+    x: Math.max(area.x, Math.min(x, area.x + area.width - w)),
+    y: Math.max(area.y, Math.min(y, area.y + area.height - h)),
+    width: w,
+    height: h,
   };
 }
 
