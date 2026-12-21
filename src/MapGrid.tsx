@@ -1250,7 +1250,12 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
         ref={wrapRef}
         className={"es-map-wrap" + (panning ? " panning" : "")}
         onPointerDownCapture={handlePanStart}
-        onContextMenuCapture={aim ? (e) => {
+        onContextMenuCapture={sceneTool === "freeWall" ? (e) => {
+          // 优先于棋子菜单处理，平移后的地图空白区也可以结束绘制。
+          e.preventDefault();
+          e.stopPropagation();
+          onCancelSceneTool();
+        } : aim ? (e) => {
           // 在棋子的右键菜单前处理，也覆盖平移后露出的地图空白。
           e.preventDefault();
           e.stopPropagation();
@@ -1448,9 +1453,9 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
         {cells}
         {colorCells}
         {obstacleCells}
-        <FreeWallLayer key={(sceneTool ?? "")+":"+cols+":"+rows} walls={obstacles} cols={cols} rows={rows}
+        <FreeWallLayer key={"free-wall:"+(sceneTool ?? "")+":"+cols+":"+rows} walls={obstacles} cols={cols} rows={rows}
           cell={CELL} draw={sceneTool==="freeWall"} erase={sceneTool==="erase"}/>
-        <EdgeLayer key={sceneTool ?? "idle"} walls={obstacles} cols={cols} rows={rows} cell={CELL}
+        <EdgeLayer key={"edge-wall:" + sceneTool} walls={obstacles} cols={cols} rows={rows} cell={CELL}
           active={sceneTool==="edgeWall" || sceneTool==="erase"}
           onEraseCell={sceneTool==="erase" ? (x,y) => {
             // 格内起笔沿用地图的连续涂抹；边框起笔只交给 EdgeLayer。
@@ -1532,7 +1537,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
               />
             );
           })()}
-        <MapTextLayer key={String(sceneTool)} notes={mapTexts} change={onMapTexts} active={sceneTool==="text" && !mapCopying && !calib} erase={sceneTool==="erase"} cols={cols} rows={rows} cell={CELL} />
+        <MapTextLayer key={"map-text:" + sceneTool} notes={mapTexts} change={onMapTexts} active={sceneTool==="text" && !mapCopying && !calib} erase={sceneTool==="erase"} cols={cols} rows={rows} cell={CELL} />
         {isLineTool(sceneTool) ? <EffectLineLayer fog={fog} mode={sceneTool} combatants={combatants} key={(sceneTool === "freeLine" ? "free" : "grid") + cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : null}
 
 

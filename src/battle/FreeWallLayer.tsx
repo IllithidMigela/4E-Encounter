@@ -27,7 +27,7 @@ export default function FreeWallLayer({walls,cols,rows,cell,draw,erase}:{
   return <>
     <svg ref={setHost} width={cols*cell} height={rows*cell}
       style={{position:"absolute",inset:0,zIndex:draw||erase?14:3,pointerEvents:draw?"all":"none",
-        touchAction:"none",cursor:"crosshair"}}
+        touchAction:draw||erase?"none":undefined,cursor:draw?"crosshair":undefined}}
       onPointerMove={e=>{if(draw)setCursor(point(e));}}
       onPointerLeave={()=>setCursor(null)}
       onPointerDown={e=>{
@@ -42,7 +42,7 @@ export default function FreeWallLayer({walls,cols,rows,cell,draw,erase}:{
         setStart(end);
         setCursor(end);
       }}
-      onClick={e=>e.stopPropagation()}>
+      onClick={draw||erase ? e=>e.stopPropagation() : undefined}>
       {[...walls].map(key=>{
         const f=segment(key);
         if(!f)return null;
