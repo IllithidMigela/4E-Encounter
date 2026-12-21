@@ -161,10 +161,10 @@ export default function ScenePane({ colors, colorNotes, onColorNote, currentTerr
           key="select"
           className={"es-scene-tool" + (sceneTool === null ? " on active-none" : "")}
           onClick={() => onSetSceneTool(null)}
-          title="退出绘制模式"
+          title="选择棋子或文本框，拖动文本框边缘调整大小"
         >
           <span className="es-scene-swatch es-sw-plain" />
-          <span>选择棋子</span>
+          <span>选择工具</span>
         </button>
         {toolBtn("erase")}
         {toolBtn("text")}

@@ -1140,7 +1140,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
       // 仅在导出副本去掉视口居中和拖动产生的外间距，避免整张图偏移后被画布裁切。
       const mapCanvas = await toCanvas(scaleEl, {
         backgroundColor: "#ffffff", pixelRatio: pr, cacheBust: false, skipFonts: true,
-        style: { margin: "0" },
+        style: { margin: "0", left: "0", top: "0" },
       });
       const blob = await new Promise<Blob>((res, rej) => mapCanvas.toBlob((b) => (b ? res(b) : rej(new Error("PNG 编码失败"))), "image/png"));
       try {
@@ -1470,7 +1470,11 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
               />
             );
           })()}
-        <MapTextLayer key={"map-text:" + sceneTool} notes={mapTexts} change={onMapTexts} active={sceneTool==="text" && !mapCopying && !calib} erase={sceneTool==="erase"} cols={cols} rows={rows} cell={CELL} />
+        <MapTextLayer key={"map-text:" + sceneTool} notes={mapTexts} change={onMapTexts}
+          active={sceneTool==="text" && !calib} erase={sceneTool==="erase"} copying={mapCopying}
+          selectable={!sceneTool && !aim && !zoneBuild && !calib && !pendingName && !forcedMove && !bindTarget && !bindMaster}
+          targets={{combatants,obstacles,ground:[difficult,water,chasm,traps],fog,cellColors}}
+          cols={cols} rows={rows} cell={CELL} />
         {isLineTool(sceneTool) ? <EffectLineLayer fog={fog} mode={sceneTool} combatants={combatants} key={(sceneTool === "freeLine" ? "free" : "grid") + cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : null}
 
 

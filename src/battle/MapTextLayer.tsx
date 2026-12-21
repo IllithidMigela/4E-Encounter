@@ -1,21 +1,53 @@
-import { useRef, useState } from "react";
-import type { MapText } from "../types";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { arrowPath, endpoint, pickPointer, type Targets } from "./textPointers";
+import "./mapText.css";
+import type { MapText, TextPointer, TextCorner } from "../types";
 
 interface Props {
   notes: MapText[];
   change: (notes: MapText[]) => void;
   active: boolean;
   erase: boolean;
+  selectable:boolean;
+  copying:boolean;
+  targets:Targets;
   cols: number;
   rows: number;
   cell: number;
 }
 
-export function MapTextLayer({ notes, change, active, erase, cols, rows, cell }: Props) {
+export function MapTextLayer({ notes, change, active, erase, selectable, copying, targets, cols, rows, cell }: Props) {
   const layer = useRef<HTMLDivElement>(null);
   const [draft, edit] = useState<MapText>();
   const [preview, move] = useState<MapText>();
-  const drag = useRef<{note: MapText; x: number; y: number} | undefined>(undefined);
+  const [selected,select]=useState<string>();
+  const [corner,point]=useState<TextCorner>();
+  const [hover,setHover]=useState<TextPointer>();
+  const [sizes,setSizes]=useState<Record<string,number[]>>({});
+  const drag=useRef<{note:MapText;x:number;y:number;w:number;h:number;edge?:string;wasSelected:boolean}|undefined>(undefined);
+  const interactive=(active||selectable) && !copying;
+  const linking=interactive && !!corner && !!selected;
+  const clear=()=>{select(undefined);point(undefined);setHover(undefined);};
+  useLayoutEffect(()=>{
+    const next:Record<string,number[]>=Object.create(null);
+    layer.current?.querySelectorAll<HTMLElement>("[data-note]").forEach(el=>{
+      next[el.dataset.note!]=[el.offsetWidth,el.offsetHeight];
+    });
+    setSizes(next);
+  },[notes,cols,rows,preview]);
+  useEffect(()=>{
+    if (!selected) return;
+    if (!notes.some(n=>n.id===selected) || !(active||selectable)) {clear();return;}
+    const outside=(e:PointerEvent)=>{
+      if(e.button===0 && !layer.current?.contains(e.target as Node)) clear();
+    };
+    const escape=(e:KeyboardEvent)=>{
+      if(e.key==="Escape" && !draft) {e.stopPropagation();clear();}
+    };
+    document.addEventListener("pointerdown",outside,true);
+    document.addEventListener("keydown",escape,true);
+    return ()=>{document.removeEventListener("pointerdown",outside,true);document.removeEventListener("keydown",escape,true);};
+  },[selected,notes,active,selectable,draft]);
   const width = cols * cell, height = rows * cell;
   const replace = (note: MapText) => change(notes.map(n => n.id === note.id ? note : n));
   const remove = (note: MapText) => change(notes.filter(n => n.id !== note.id));
@@ -24,7 +56,7 @@ export function MapTextLayer({ notes, change, active, erase, cols, rows, cell }:
     const old = notes.find(n => n.id === draft.id);
     if (!old) change([...notes, draft]);
     else if (old.text !== draft.text) replace(draft);
-    edit(undefined);
+    select(draft.id);edit(undefined);
   };
   // Keep the entire box inside the board even at the outermost corners.
   const anchor = ({x,y}: MapText) => ({
@@ -32,48 +64,123 @@ export function MapTextLayer({ notes, change, active, erase, cols, rows, cell }:
     transform: "translate(clamp(" + (-x*cell) + "px,-50%,calc(" + (width-x*cell) +
       "px - 100%)),clamp(" + (-y*cell) + "px,-50%,calc(" + (height-y*cell) + "px - 100%)))"
   });
+  const pick=(e:React.PointerEvent)=>{
+    const r=layer.current!.getBoundingClientRect();
+    return pickPointer(targets,{x:(e.clientX-r.left)*cols/r.width,y:(e.clientY-r.top)*rows/r.height},corner!);
+  };
+  const shown=notes.map(n=>preview?.id===n.id && !copying?preview:n);
   return <div ref={layer} style={{position:"absolute",inset:0,width,height,zIndex:45,
-      pointerEvents:active?"auto":"none",cursor:active?"text":undefined}}
-    onClick={e => e.stopPropagation()}
-    onPointerDown={e => {
+      pointerEvents:linking||active?"auto":"none",cursor:linking?(hover?"crosshair":"not-allowed"):active?"text":undefined}}
+    onClick={e=>e.stopPropagation()}
+    onContextMenu={e=>{
+      if(!linking && !draft && !selected)return;
+      e.stopPropagation();e.preventDefault();clear();edit(undefined);
+    }}
+    onPointerMove={e=>{if(linking && e.target===e.currentTarget)setHover(pick(e));}}
+    onPointerLeave={()=>setHover(undefined)}
+    onPointerDown={e=>{
       e.stopPropagation();
-      if (!active || draft || e.button !== 0 || e.target !== e.currentTarget) return;
-      const r = e.currentTarget.getBoundingClientRect();
-      edit({id:crypto.randomUUID?.() ?? Date.now().toString(36), x:(e.clientX-r.left)*cols/r.width,
-        y:(e.clientY-r.top)*rows/r.height, text:""});
+      if(e.button!==0 || draft || e.target!==e.currentTarget)return;
+      if(linking) {
+        const hit=pick(e), note=notes.find(n=>n.id===selected);
+        if(!hit || !note)return;
+        const prev=note.pointers??[];
+        const pointers=prev.filter(p=>p.target!==hit.target);
+        if(!prev.some(p=>p.target===hit.target && p.corner===hit.corner))pointers.push(hit);
+        replace({...note,pointers});
+        setHover(undefined);
+        return;
+      }
+      if(!active)return;
+      clear();
+      const r=e.currentTarget.getBoundingClientRect();
+      edit({id:crypto.randomUUID?.() ?? Date.now().toString(36),x:(e.clientX-r.left)*cols/r.width,
+        y:(e.clientY-r.top)*rows/r.height,text:""});
     }}>
-    {notes.map(note => <div key={note.id} style={{position:"absolute",
-        ...anchor(preview?.id === note.id ? preview : note),
-        pointerEvents:active || erase ? "auto":"none", cursor:erase?"pointer":"move",
-        background:"#fffef8", color:"#202939", padding:"3px 8px", borderRadius:5,
-        border:"1px solid #7284a6", boxShadow:"0 1px 4px #0003", font:"600 15px/1.45 sans-serif",
-        whiteSpace:"pre-wrap",overflowWrap:"anywhere",width:"max-content",maxWidth:Math.min(width,300),
-        boxSizing:"border-box",userSelect:"none",touchAction:"none"}}
-      onPointerDown={e => {
-        e.stopPropagation();
-        if (e.button !== 0 || draft) return;
-        if (erase) return remove(note);
-        e.currentTarget.setPointerCapture(e.pointerId);
-        drag.current = {note,x:e.clientX,y:e.clientY};
-      }}
-      onPointerMove={e => {
-        const d = drag.current;
-        if (!d || d.note.id !== note.id || !layer.current) return;
-        const dx=e.clientX-d.x, dy=e.clientY-d.y;
-        if (!preview && Math.hypot(dx,dy)<4) return;
-        const r=layer.current.getBoundingClientRect();
-        move({...note,x:Math.max(0,Math.min(cols,d.note.x+dx*cols/r.width)),
-          y:Math.max(0,Math.min(rows,d.note.y+dy*rows/r.height))});
-      }}
-      onPointerCancel={() => { drag.current=undefined; move(undefined); }}
-      onPointerUp={e => {
-        if (e.button !== 0 || drag.current?.note.id !== note.id) return;
-        drag.current=undefined;
-        if (preview) replace(preview);
-        else edit(note);
-        move(undefined);
-      }}>{note.text}</div>)}
-    {active && draft && <div style={{position:"absolute",...anchor(draft),zIndex:1,
+    <svg width={width} height={height} style={{position:"absolute",pointerEvents:"none"}} aria-hidden="true">
+      {shown.map(n=>{
+        const size=sizes[n.id];
+        if(!size)return null;
+        const [w,h]=size;
+        const left=Math.max(0,Math.min(width-w,n.x*cell-w/2)),top=Math.max(0,Math.min(height-h,n.y*cell-h/2));
+        const links=n.pointers??[];
+        const ghost=linking && selected===n.id && hover && !links.some(p=>p.target===hover.target) ? hover : undefined;
+        return (ghost?[...links,ghost]:links).map(p=>{
+          const a={x:left+(p.corner.endsWith("e")?w:0),y:top+(p.corner.startsWith("s")?h:0)};
+          const end=endpoint(targets,p,{x:a.x/cell,y:a.y/cell});
+          if(!end)return null;
+          const d=arrowPath(a,{x:end.x*cell,y:end.y*cell});
+          return <g key={n.id+p.target} fill="none" strokeLinecap="round" strokeLinejoin="round">
+            <path d={d} stroke="#fffef8" strokeWidth={4.5}/>
+            <path d={d} stroke={ghost===p?"#168569":"#263b60"} strokeWidth={2.2} strokeDasharray={ghost===p?"5 3":undefined}/>
+          </g>;
+        });
+      })}
+    </svg>
+    {shown.map(note=>{
+      const chosen=interactive && !draft && selected===note.id;
+      return <div key={note.id} data-note={note.id} className={"map-note"+(chosen?" chosen":"")}
+        style={{...anchor(note),pointerEvents:interactive||erase?"auto":"none",cursor:erase?"pointer":"move",
+          width:note.width??"max-content",maxWidth:note.width?width:Math.min(width,300),
+          minHeight:note.height?Math.min(height,note.height):undefined,maxHeight:height}}
+        title={interactive?"拖动移动，双击编辑。点击角点指向目标，拖动边缘调整大小。":undefined}
+        onDoubleClick={e=>{if(interactive && !corner && !(e.target as Element).closest("button"))edit(note);}}
+        onPointerDown={e=>{
+          e.stopPropagation();
+          if(e.button!==0||draft)return;
+          if(erase)return remove(note);
+          if(!interactive)return;
+          const box=e.currentTarget;
+          const edge=(e.target as HTMLElement).dataset.edge;
+          const r=layer.current!.getBoundingClientRect(),b=box.getBoundingClientRect();
+          select(note.id);point(undefined);setHover(undefined);
+          box.setPointerCapture(e.pointerId);
+          drag.current={note:{...note,x:(b.left+b.width/2-r.left)*cols/r.width,y:(b.top+b.height/2-r.top)*rows/r.height},
+            x:e.clientX,y:e.clientY,w:box.offsetWidth,h:box.offsetHeight,edge,wasSelected:selected===note.id && !corner};
+        }}
+        onPointerMove={e=>{
+          const d=drag.current;
+          if(!d||d.note.id!==note.id||!layer.current)return;
+          const r=layer.current.getBoundingClientRect();
+          const dx=(e.clientX-d.x)*width/r.width,dy=(e.clientY-d.y)*height/r.height;
+          if(!preview && Math.hypot(dx,dy)<2)return;
+          const x=d.note.x*cell,y=d.note.y*cell;
+          if(!d.edge) return move({...d.note,
+            x:Math.max(d.w/2,Math.min(width-d.w/2,x+dx))/cell,
+            y:Math.max(d.h/2,Math.min(height-d.h/2,y+dy))/cell});
+          const left=d.edge==="w",up=d.edge==="n";
+          if(left || d.edge==="e") {
+            const fixed=x+(left?1:-1)*d.w/2;
+            const w=Math.min(left?fixed:width-fixed,Math.max(42,d.w+(left?-dx:dx)));
+            move({...d.note,width:w,x:(fixed+(left?-1:1)*w/2)/cell});
+          } else {
+            const fixed=y+(up?1:-1)*d.h/2;
+            const h=Math.min(up?fixed:height-fixed,Math.max(30,d.h+(up?-dy:dy)));
+            move({...d.note,height:h,y:(fixed+(up?-1:1)*h/2)/cell});
+          }
+        }}
+        onPointerCancel={()=>{drag.current=undefined;move(undefined);}}
+        onPointerUp={e=>{
+          if(e.button!==0||drag.current?.note.id!==note.id)return;
+          const d=drag.current;drag.current=undefined;
+          if(preview)replace(preview);
+          else if(active && !d.edge && d.wasSelected) edit(note);
+          move(undefined);
+        }}>
+        <div style={{maxHeight:height-8,overflow:"auto"}}>{note.text}</div>
+        {chosen && <>
+          {(["nw","ne","sw","se"] as const).map(k=><button key={k} type="button"
+            className={"note-point "+k+(corner===k?" on":"")} aria-label={({nw:"左上",ne:"右上",sw:"左下",se:"右下"}[k])+"角指向目标"}
+            title="点击后连续点选棋子或地形，再点目标移除指向，右键结束"
+            onPointerDown={e=>e.stopPropagation()} onClick={e=>{
+              e.stopPropagation();point(corner===k?undefined:k);setHover(undefined);
+            }}/>)}
+          {["n","s","w","e"].map(k=><span key={k} className={"note-resize "+k} data-edge={k} title="拖动调整大小"/>)}
+        </>}
+      </div>;
+    })}
+    {linking && <div className="note-guide">点选棋子或地形 · 再点移除 · 右键结束</div>}
+    {interactive && draft && <div style={{position:"absolute",...anchor(draft),zIndex:1,
         background:"white",padding:8,borderRadius:8,boxShadow:"0 3px 15px #14254055",
         width:Math.min(width,235),boxSizing:"border-box",cursor:"default"}}
       onKeyDown={e => {

@@ -1,0 +1,26 @@
+.map-note {
+  position:absolute; box-sizing:border-box; padding:3px 8px; border-radius:5px;
+  border:1px solid #7284a6; box-shadow:0 1px 4px #0003;
+  background:#fffef8; color:#202939; font:600 15px/1.45 sans-serif;
+  white-space:pre-wrap; overflow-wrap:anywhere; user-select:none; touch-action:none;
+  min-width:42px; min-height:30px; display:grid; align-items:center;
+}
+.map-note.chosen {outline:2px solid #345caa; z-index:1}
+.map-note .note-point,.map-note .note-resize {
+  position:absolute; display:block; padding:0; box-sizing:border-box;
+  background:#fff; border:2px solid #345caa; border-radius:3px;
+}
+.map-note .note-point {width:13px; height:13px; border-radius:50%;cursor:crosshair}
+.map-note .note-point:hover,.map-note .note-point.on,.map-note .note-resize:hover {background:#fbbc43}
+.note-point.nw,.note-point.ne {top:-7px}
+.note-point.sw,.note-point.se {bottom:-7px}
+.note-point.nw,.note-point.sw {left:-7px}
+.note-point.ne,.note-point.se {right:-7px}
+.note-resize.n,.note-resize.s {width:16px;height:9px;left:calc(50% - 8px);cursor:ns-resize}
+.note-resize.e,.note-resize.w {height:14px;width:9px;top:calc(50% - 7px);cursor:ew-resize}
+.note-resize.n {top:-5px}
+.note-resize.s {bottom:-5px}
+.note-resize.e {right:-5px}
+.note-resize.w {left:-5px}
+.note-guide {position:absolute;top:8px;left:50%;transform:translateX(-50%);pointer-events:none;
+  background:#233b60;color:white;padding:5px 12px;border-radius:14px;font-size:13px;white-space:nowrap}

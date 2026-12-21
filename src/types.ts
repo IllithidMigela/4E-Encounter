@@ -14,7 +14,12 @@ export function isLineTool(tool: TerrainTool): tool is LineTool {
   return tool === "freeLine" || tool === "sightLine" || tool === "coverLine";
 }
 
-export interface MapText { id: string; x: number; y: number; text: string }
+export type TextCorner = "nw" | "ne" | "sw" | "se";
+export interface TextPointer { corner: TextCorner; target: string; x: number; y: number }
+export interface MapText {
+  id: string; x: number; y: number; text: string;
+  width?: number; height?: number; pointers?: TextPointer[];
+}
 
 export type TerrainTool =
   | "text"
@@ -39,7 +44,7 @@ export type TerrainTool =
 export const TERRAIN_TOOLS: { key: Exclude<TerrainTool, null>; label: string; icon: string; desc: string }[] = [
   { key: "wall", label: "墙体", icon: "brick_wall", desc: "不可通行的墙/障碍，阻断移动与效果线。" },
   { key: "freeLine", label: "自由测线", icon: "straighten", desc: "点击两点测量。Shift 吸附格心，Alt 吸附格角，右键退出。" },
-  { key: "text", label: "文本框", icon: "text_fields", desc: "点击地图添加文字，点击文字修改，拖动可移动。右键退出。" },
+  { key: "text", label: "文本框", icon: "text_fields", desc: "点击地图添加文字。选中文本框后拖动边缘调整大小，点击角点连续指向棋子或地形，再点目标取消，右键结束。" },
   { key: "sightLine", label: "视线", icon: "visibility", desc: "点击观察者和目标，检查视线、效果线与隐蔽。" },
   { key: "coverLine", label: "掩护", icon: "shield", desc: "依次点击攻击者和目标，查看四角连线与掩护减值。右键退出。" },
   { key:"transparentWall",label:"透明墙",icon:"window",desc:"阻挡移动和效果线，但不遮挡视线。" },
