@@ -4650,7 +4650,19 @@ export default function App() {
   /** 按 cid 打补丁（棋子栏速览面板写回：切换棋子时也要能把旧棋子的改动落盘，不能走 selectedId） */
   const onPatchCid = useCallback(
     (cid: string, patch: Partial<Combatant>) => {
-      if(patch.powerUses && Object.keys(patch).length===1){
+      if (patch.rawText !== undefined && patch.attacks) {
+        const actor = combatants.find(c => c.cid === cid);
+        if (!actor || actor.kind !== "monster" || undoRef.current) {
+          pushLog("当前操作尚未结束，怪物效果未保存。", "warn");
+          return;
+        }
+        beginUndo(round, turnOrder[turnIndex], actor.name + " · 编辑效果");
+        snapBefore(cid);
+        patchCombatant(cid, c => ({...c, ...patch}));
+        commitUndo();
+        return;
+      }
+      if(patch.powerUses && Object.keys(patch).length===1 && Object.keys(patch.powerUses).some(k=>k.startsWith("pcp-"))){
         const actor=combatants.find(c=>c.cid===cid);
         const key=Object.keys(patch.powerUses).find(k=>k.startsWith("pcp-") && patch.powerUses?.[k]===0 && actor?.powerUses?.[k]);
         if(!actor || !key || undoRef.current)return;
@@ -4669,7 +4681,7 @@ export default function App() {
         return next;
       });
     },
-    [patchCombatant,combatants,beginUndo,round,turnOrder,turnIndex,snapBefore,pushTurnLog,commitUndo],
+    [patchCombatant,combatants,beginUndo,round,turnOrder,turnIndex,snapBefore,pushTurnLog,pushLog,commitUndo],
   );
   /** 按 cid 扣血（批 1-9：数据栏 HP 微调共用；日志归属当前行动者） */
   const applyDamageTo = useCallback(

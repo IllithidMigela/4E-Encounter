@@ -441,6 +441,7 @@ export default function BattleView(props: BattleViewProps) {
       sceneTool={monsterToken ? null : sceneTool}
       emptyText="点击地图上的怪物查看详情与操作"
       {...detailPaneProps}
+      onPatch={patch => monsterToken && onPatchCid(monsterToken.cid,patch)}
     />
   );
   const characterDetailPane = (

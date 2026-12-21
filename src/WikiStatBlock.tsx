@@ -6,6 +6,7 @@
 //  - AC/强韧/反射/意志/速度/先攻 显示实时值，点击即可就地编辑
 //  - 威能行（bold bg-power）匹配对应 attack，hover 出 ⚔ 可发起瞄准攻击
 //  - 标题行右侧提供移除参战者按钮
+import { MonsterEffectEditor } from "./MonsterEffectEditor";
 import { useMemo, useState } from "react";
 import type { AttackOption, Combatant } from "./types";
 import { freqKindOf, freqLimitOf, freqShortLabel } from "./engine";
@@ -15,7 +16,7 @@ interface SubtitleBlock { type: "subtitle"; cells: string[] }
 interface StatBlock { type: "stat"; cells: string[] }
 interface CatBlock { type: "category"; text: string }
 interface PowerBlock { type: "power"; html: string; canAttack: boolean }
-interface DescBlock { type: "desc"; html: string }
+interface DescBlock { type: "desc"; html: string; start: number; source: string }
 type Block = TitleBlock | SubtitleBlock | StatBlock | CatBlock | PowerBlock | DescBlock;
 
 /** {{$:/dnd/images/xxx}} 图标 → Material 图标 */
@@ -105,11 +106,12 @@ function parseBlocks(raw: string): Block[] {
       out.push({ type: cls.includes("font-size-h4") ? "title" : "subtitle", cells });
     } else if (cls === "description") {
       const tail = convertInline(inner);
+      const start = raw.indexOf(s) + m.index + m[0].indexOf(">") + 1;
       if (pendingCont) {
-        out.push({ type: "desc", html: pendingCont + tail });
+        out.push({ type: "desc", start, source: inner, html: pendingCont + tail });
         pendingCont = null;
       } else {
-        out.push({ type: "desc", html: tail });
+        out.push({ type: "desc", start, source: inner, html: tail });
       }
     } else if (spans.length) {
       // stat 行：保留原始 wiki 文本，渲染时再绑定实时字段
@@ -302,6 +304,8 @@ export default function WikiStatBlock({ c, onPatch, onSelectAttack, onRemove, re
             );
           }
           case "desc":
+            if (!readOnly) return <MonsterEffectEditor key={c.cid + ":" + i + ":" + b.source}
+              c={c} start={b.start} source={b.source} html={b.html} onPatch={onPatch} />;
             return <div className="wst-desc" key={i} dangerouslySetInnerHTML={{ __html: b.html }} />;
         }
       })}

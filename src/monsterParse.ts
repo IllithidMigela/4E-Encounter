@@ -33,6 +33,7 @@ const ENTITIES: Record<string, string> = {
 export function stripTags(html: string): string {
   let s = html.replace(/<br\s*\/?>/gi, " ").replace(/<[^>]+>/g, " ");
   for (const [k, v] of Object.entries(ENTITIES)) s = s.split(k).join(v);
+  s = s.replace(/&#(38|60|62);/g, (_, n) => String.fromCharCode(Number(n)));
   s = s.replace(/''/g, "");
   return s.replace(/\s+/g, " ").trim();
 }
