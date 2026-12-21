@@ -404,6 +404,9 @@ const PANEL_TITLES = {
   turn: "回合栏",
   right: "棋子栏",
   roster: "战斗数据",
+  // 怪物 / 角色详情已各自独立成窗，可分别拖到其它显示器
+  monsterDetail: "怪物详情",
+  characterDetail: "角色详情",
 };
 const PANEL_IDS = Object.keys(PANEL_TITLES);
 /** 面板 id → 面板窗口 */

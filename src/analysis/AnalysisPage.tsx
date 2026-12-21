@@ -53,6 +53,8 @@ export interface AnalysisPageProps {
   combatants: Combatant[];
   /** 怪物库（用于按等级/职能取模板样本；缺省时评估页只算玩家侧输出） */
   library?: CombatantStats[];
+  /** 把演算页里编辑好的怪物卡写回当前遭遇（cid 为遭遇内棋子 id，groupValues 存在时批量应用到同名怪物） */
+  onApplyToEncounter?: (cid: string, patch: Partial<Combatant>, groupValues?: string[]) => void;
   onBack: () => void;
 }
 
@@ -108,7 +110,7 @@ import Duel from "./Duel";
 
 export default function AnalysisPage(props: AnalysisPageProps) {
   const [legacy,setLegacy] = useState(false);
-  return legacy ? <Legacy {...props} onBack={()=>setLegacy(false)} /> : <Duel {...props} legacy={()=>setLegacy(true)} />;
+  return legacy ? <Legacy {...props} onBack={()=>setLegacy(false)} /> : <Duel {...props} apply={props.onApplyToEncounter} legacy={()=>setLegacy(true)} />;
 }
 
 function Legacy({ encounterName, combatants, library = [], onBack }: AnalysisPageProps) {

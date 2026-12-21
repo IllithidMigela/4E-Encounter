@@ -105,10 +105,18 @@ export function formatProgramLog(): string {
 }
 
 /** 导出战斗日志：从统一日志中筛出与战斗相关的一层（操作+战斗记录+画面快照，并夹带 program 层的 error/warn），供复盘与排查战斗问题 */
-export function formatCombatLog(): string {
-  const pick = (e: Entry) =>
+const pickCombat = (e: Entry) =>
     e.kind === "op" || e.kind === "battle" || e.kind === "snapshot" || (e.kind === "console" && (e.level === "error" || e.level === "warn"));
-  const picked = buffer.filter(pick);
+
+export function formatCombatLog(): string {
+  const picked = buffer.filter(pickCombat);
   const head = `4E 遭遇模拟器 · 战斗日志（建立在统一诊断日志之上，共 ${picked.length} 条）\n导出时间：${new Date().toLocaleString()}\n包含：操作轨迹 + 回合记录 + 文字画面快照 + 关键报错/警告\n每一行: 时间  [类别] 内容 ; 类别=操作/战斗/画面快照/技术-错误\n${"─".repeat(64)}\n`;
   return head + picked.map(fmtLine).join("\n") + "\n" + "─".repeat(64) + "\n（战斗日志基于完整程序日志筛选，缺细节请同时查看程序日志。）";
+}
+export function formatEncounterLog(kind: "combat" | "program", log: readonly Pick<import("./types").LogEntry, "round" | "turnCid" | "text">[]) {
+  const history = log.filter(e => e.turnCid);
+  const body = kind === "combat" ? formatCombatLog() : formatProgramLog();
+  if (!history.length) return !(kind === "combat" ? buffer.some(pickCombat) : buffer.length) ? null : body;
+  const lines = history.map(e => "第 " + (e.round ?? "?") + " 轮 [" + e.turnCid + "] " + e.text);
+  return "当前遭遇回合记录（共 " + lines.length + " 条）\n" + lines.join("\n") + "\n\n以下为本次运行的诊断记录（读档前的诊断信息可能缺失）\n" + body;
 }

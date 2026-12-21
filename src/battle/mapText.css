@@ -6,21 +6,20 @@
   min-width:42px; min-height:30px; display:grid; align-items:center;
 }
 .map-note.chosen {outline:2px solid #345caa; z-index:1}
-.map-note .note-point,.map-note .note-resize {
+/* 四角既是点击指向手柄，也是按住拖动的缩放手柄；不再提供边中点单独拉边的手柄。 */
+.map-note .note-point {
   position:absolute; display:block; padding:0; box-sizing:border-box;
-  background:#fff; border:2px solid #345caa; border-radius:3px;
+  background:#fff; border:2px solid #345caa; border-radius:50%;
+  width:13px; height:13px;
 }
-.map-note .note-point {width:13px; height:13px; border-radius:50%;cursor:crosshair}
-.map-note .note-point:hover,.map-note .note-point.on,.map-note .note-resize:hover {background:#fbbc43}
+.map-note .note-point:hover,.map-note .note-point.on {background:#fbbc43}
+.note-point.nw,.note-point.se {cursor:nwse-resize}
+.note-point.ne,.note-point.sw {cursor:nesw-resize}
 .note-point.nw,.note-point.ne {top:-7px}
 .note-point.sw,.note-point.se {bottom:-7px}
 .note-point.nw,.note-point.sw {left:-7px}
 .note-point.ne,.note-point.se {right:-7px}
-.note-resize.n,.note-resize.s {width:16px;height:9px;left:calc(50% - 8px);cursor:ns-resize}
-.note-resize.e,.note-resize.w {height:14px;width:9px;top:calc(50% - 7px);cursor:ew-resize}
-.note-resize.n {top:-5px}
-.note-resize.s {bottom:-5px}
-.note-resize.e {right:-5px}
-.note-resize.w {left:-5px}
-.note-guide {position:absolute;top:8px;left:50%;transform:translateX(-50%);pointer-events:none;
-  background:#233b60;color:white;padding:5px 12px;border-radius:14px;font-size:13px;white-space:nowrap}
+/* 角点指向提示：由 .es-map-notices 统一提示层承载（在浮窗之上），
+   定位与圆角由该层的 grid 布局提供，这里只定义外观。 */
+.note-guide {pointer-events:none;
+  background:#233b60;color:white;padding:5px 12px;font-size:13px;white-space:nowrap}

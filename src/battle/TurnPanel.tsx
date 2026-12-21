@@ -3,7 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AttackKind, Combatant, LogEntry, Team } from "../types";
 import { KIND_LABEL } from "../types";
-import { formatCombatLog, formatProgramLog } from "../diagLog";
+import { formatEncounterLog } from "../diagLog";
 
 /** 触发浏览器下载一个文本文件 */
 function downloadText(filename: string, text: string) {
@@ -16,6 +16,18 @@ function downloadText(filename: string, text: string) {
   a.click();
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
+}
+
+export type LogKind = "combat" | "program";
+
+export function exportEncounterLog(kind: LogKind, log: LogEntry[]) {
+  const text = formatEncounterLog(kind, log);
+  if (!text) {
+    window.alert("当前没有可导出的记录，请确认已打开正确的遭遇。");
+    return;
+  }
+  const combat = kind === "combat";
+  downloadText(combat ? "战斗日志.txt" : "程序日志.txt", text);
 }
 
 const PHASE_LABEL: Record<string, string> = {
@@ -34,6 +46,9 @@ interface Props {
   log: LogEntry[];
   onUndoUnit: (unitId: number) => void;
   onUndoTurn: (cid: string, round: number) => void;
+  /** DM 双击修改某条记录的文字（主窗口为唯一状态源，独立面板窗口经命令桥回传） */
+  onExportLog?: (kind: LogKind) => void;
+  onEditLog?: (id: number, text: string) => void;
 }
 
 /** 一个棋子在某一回合的记录 */
@@ -99,7 +114,7 @@ function buildNodes(entries: LogEntry[]): TurnNode[] {
   return nodes;
 }
 
-export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log, onUndoUnit, onUndoTurn }: Props) {
+export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log, onUndoUnit, onUndoTurn, onEditLog, onExportLog = kind => exportEncounterLog(kind, log) }: Props) {
   const currentCid = turnOrder[turnIndex];
   const currentRound = round;
 
@@ -170,10 +185,10 @@ export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log
       <div className="es-turn-head">
         <span className="es-turn-round">第 {round} 轮</span>
         <span className="es-turn-headsp" />
-        <button className="es-turn-export" onClick={() => downloadText("战斗日志.txt", formatCombatLog())} title="导出建立在完整诊断日志之上的战斗记录（操作轨迹+回合记录+画面快照+关键报错）">
+        <button className="es-turn-export" onClick={() => onExportLog("combat")} title="导出建立在完整诊断日志之上的战斗记录（操作轨迹+回合记录+画面快照+关键报错）">
           导出战斗日志
         </button>
-        <button className="es-turn-export" onClick={() => downloadText("程序日志.txt", formatProgramLog())} title="导出完整的程序运行日志（含控制台与报错，供 AI 排查）">
+        <button className="es-turn-export" onClick={() => onExportLog("program")} title="导出完整的程序运行日志（含控制台与报错，供 AI 排查）">
           导出程序日志
         </button>
       </div>
@@ -247,7 +262,7 @@ export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log
                               )}
                             </div>
                             {n.lines.map((l, j) => (
-                              <TurnLine key={j} e={l} indent />
+                              <TurnLine key={j} e={l} indent onEditLog={onEditLog} />
                             ))}
                           </div>
                         );
@@ -257,6 +272,7 @@ export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log
                           key={i}
                           e={n.e}
                           indent={false}
+                          onEditLog={onEditLog}
                           onUndo={n.e.undo !== undefined ? () => onUndoUnit(n.e.undo as number) : undefined}
                         />
                       );
@@ -272,11 +288,57 @@ export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log
   );
 }
 
-function TurnLine({ e, indent, onUndo }: { e: LogEntry; indent: boolean; onUndo?: () => void }) {
+function TurnLine({ e, indent, onUndo, onEditLog }: { e: LogEntry; indent: boolean; onUndo?: () => void; onEditLog?: (id: number, text: string) => void }) {
   const btn = onUndo && (
     <button className="es-turn-undo-mini" title="撤回该操作（连同其后的所有操作）" onClick={onUndo}>
       撤回
     </button>
+  );
+  // 双击文字行进入行内编辑：回车 / 失焦保存，Esc 取消；空文本与未变更都不写回
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(e.text);
+  const editingRef = useRef(false);
+  const inputRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (!editing) return;
+    const el = inputRef.current;
+    if (el) { el.focus(); el.select(); }
+  }, [editing]);
+  const beginEdit = () => {
+    if (!onEditLog || editingRef.current) return;
+    editingRef.current = true;
+    setDraft(e.text);
+    setEditing(true);
+  };
+  const endEdit = (save: boolean) => {
+    if (!editingRef.current) return;
+    editingRef.current = false;
+    setEditing(false);
+    if (!save) return;
+    const next = draft.trim();
+    if (next && next !== e.text) onEditLog?.(e.id, next);
+  };
+  const text = editing ? (
+    <input
+      ref={inputRef}
+      className="es-turn-ledit"
+      value={draft}
+      onChange={(ev) => setDraft(ev.target.value)}
+      onKeyDown={(ev) => {
+        if (ev.nativeEvent.isComposing) return;
+        if (ev.key === "Enter") { ev.preventDefault(); endEdit(true); }
+        else if (ev.key === "Escape") { ev.preventDefault(); endEdit(false); }
+      }}
+      onBlur={() => endEdit(true)}
+      onDoubleClick={(ev) => ev.stopPropagation()}
+      title="回车保存，Esc 取消"
+    />
+  ) : (
+    <span
+      className={"es-turn-ltext" + (onEditLog ? " es-turn-edit" : "")}
+      title={onEditLog ? "双击可修改这条文字" : undefined}
+      onDoubleClick={beginEdit}
+    >{e.text}</span>
   );
   // 带动作类型（移动/次要/…）的单行：拆成「头行=动作类型+撤回」与「下一行=具体动作」两部分，与标准动作块同构
   if (e.act) {
@@ -287,13 +349,13 @@ function TurnLine({ e, indent, onUndo }: { e: LogEntry; indent: boolean; onUndo?
           <span className="es-turn-absp" />
           {btn}
         </div>
-        <div className="es-turn-ltext">{e.text}</div>
+        {text}
       </div>
     );
   }
   return (
     <div className={"es-turn-line tone-" + e.tone + (indent ? " ind" : "")}>
-      <span className="es-turn-ltext">{e.text}</span>
+      {text}
       {btn}
     </div>
   );

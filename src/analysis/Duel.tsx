@@ -1,5 +1,17 @@
-import TokenArtImage from "../battle/TokenArt";
+import {Fragment, useState} from "react";
 import {createPortal} from "react-dom";
+import TokenArtImage from "../battle/TokenArt";
+import {MonsterCardEditor} from "../battle/MonsterCardEditor";
+import {TokenGlance} from "../battle/TokenSidePanel";
+import WikiStatBlock from "../WikiStatBlock";
+import {parseDiceExpr} from "../dice";
+import {computeDamage,defModOf,teamOf} from "../engine";
+import {attackPenaltyFromConditions,cannotActCode} from "../core/rules/conditions";
+import {CONDITION_LABEL} from "../types";
+import type {Combatant as C,AttackOption as A,ConditionKey,DamageType} from "../types";
+import {buildAttackModel,hitChance,expectedDamage,neededLabel,defenseOf} from "./calc";
+import {adjustMonsterLevel} from "./assess";
+import "./duel.css";
 
 const trollCard = `<div class="creature">
 <div class="bg-title font-size-h4"><span>巨魔</span><span>6级 蛮战</span></div>
@@ -55,9 +67,6 @@ function PowerPreview({power:p,owner}:{power:A,owner:C}){
  </div>,document.body)}
  </div>
 }
-import {parseDiceExpr} from "../dice";
-import {computeDamage} from "../engine";
-import type {DamageType} from "../types";
 
 export function distribution(q:ReturnType<typeof evaluate>,t:C){
  if(q.ev==null || q.hits.length>8)return null;
@@ -97,20 +106,18 @@ function Chart({q,t}:{q:ReturnType<typeof evaluate>,t:C}){
  {n} 点<div style={{background:"#e4ebf4"}}><div style={{background:n>=hp?"#be4a34":"#3475bd",width:v*100+"%",height:9}}/></div>{pct(v)}
  </div>)}</div></div>
 }
-import {useState, Fragment} from "react";
-import type {Combatant as C, AttackOption as A, ConditionKey} from "../types";
-import {CONDITION_LABEL} from "../types";
-import {teamOf,defModOf} from "../engine";
-import {attackPenaltyFromConditions,cannotActCode} from "../core/rules/conditions";
-import {TokenGlance} from "../battle/TokenSidePanel";
-import WikiStatBlock from "../WikiStatBlock";
-import {buildAttackModel,hitChance,expectedDamage,neededLabel,defenseOf} from "./calc";
-import {adjustMonsterLevel} from "./assess";
-import "./duel.css";
 
 type Mod={atk?:number,def?:number,lv?:number,conditions?:ConditionKey[],marker?:string};
+type Row={x:C;p:A;key:string;n?:number};
 const noop=()=>{};
+/** 当前威能：优先用户所选。角色卡速览生成的威能 key 为 pcp-*，不在遭遇结构化表内，也要保留；
+ *  若所选威能确实在表内（怪物卡选的），则取表中最新版本以跟随卡片编辑。 */
+export function selectPower(chosen:A|undefined,attacks:A[]):A|undefined{
+ if(!chosen)return attacks.find(p=>p.attack!=null)??attacks[0];
+ return attacks.find(a=>a.key===chosen.key)??chosen;
+}
 const pct=(p:number)=>+(100*p).toFixed(2)+"%";
+const signed=(n:number)=>n>=0?"+"+n:String(n);
 const keys:ConditionKey[]=["prone","restrained","marked","stunned","unconscious"];
 export const demo:C[]=["巨魔","战士","游荡者","法师"].map((name,i)=>{
  const power:A={key:"a",kind:"standard",name:["爪击","盾击","突刺","冰矢"][i],attack:11,defense:"ac",damageExpr:"2d6+5",range:"近战 1",target:"一个生物",effectText:"",effectSpecs:i===1?[{kind:"condition",condition:"prone",raw:"倒地"}]:[]};
@@ -135,9 +142,9 @@ export function evaluate(a:C,t:C,p:A,m:Mod={}){
  const all=ok?hits.reduce((v,h)=>v*h!.pHit,1):null;
  return {blocked,model,hits,mod,any,all,damage,ev:ok&&damage.computable?damage.expected:null};
 }
-export default function Duel({combatants,encounterName,legacy,onBack}:{combatants:C[],encounterName:string,legacy:()=>void,onBack:()=>void}){
+export default function Duel({combatants,encounterName,legacy,onBack,apply}:{combatants:C[],encounterName:string,legacy:()=>void,onBack:()=>void,apply?:(cid:string,patch:Partial<C>,groupValues?:string[])=>void}){
  const units=combatants.length?combatants:demo;
- const [id,pick]=useState("");
+ const [gid,pick]=useState("");
  const [def,setDef]=useState(false);
  const [sync,setSync]=useState(false);
  const [mods,setMods]=useState<Record<string,Mod>>({});
@@ -145,37 +152,101 @@ export default function Duel({combatants,encounterName,legacy,onBack}:{combatant
  const [lists,setLists]=useState<Record<string,string[]>>({});
  const [edit,setEdit]=useState("");
  const [open,setOpen]=useState(combatants.length?"":"战士");
+ // 怪物卡编辑：先作用于演算页，点「应用到遭遇」才写回遭遇
+ const [cardPatches,setCardPatches]=useState<Record<string,Partial<C>>>({});
+ const [cardGroups,setCardGroups]=useState<Record<string,string[]>>({});
+ const [editingCard,setEditingCard]=useState(false);
  const byId=new Map(units.map(c=>[c.cid,c]));
+ // 同名怪物合并成一个窗口：按名字分组，玩家按 cid 独立
+ type Group={key:string;name:string;ids:string[];rep:C};
+ const groups:Group[]=[];
+ const gmap=new Map<string,Group>();
+ for(const x of units){
+  const k=x.kind==="monster"?"m:"+x.name:"u:"+x.cid;
+  const g=gmap.get(k);
+  if(g)g.ids.push(x.cid);
+  else{const ng:Group={key:k,name:x.name,ids:[x.cid],rep:x};gmap.set(k,ng);groups.push(ng);}
+ }
+ const group=groups.find(g=>g.key===gid)??groups[0];
  const enemies=(c:C)=>units.filter(x=>teamOf(c,byId)!==teamOf(x,byId));
- const c=byId.get(id)??units[0], foes=enemies(c), cid=c.cid;
- const current=(x:C)=>simulate(x,mods[x.cid],sync);
+ const c=byId.get(group.ids[0])??units[0], foes=enemies(c), cid=c.cid, same=group.ids.length;
+ const current=(x:C)=>{
+  const s=simulate(x,mods[x.cid],sync);
+  const p=cardPatches[x.cid];
+  return p?{...s,...p}:s;
+ };
  const live=current(c);
- const power=powers[cid]??c.attacks.find(p=>p.attack!=null)??c.attacks[0];
+ // 整卡编辑基于「遭遇卡片 + 未应用的本地草稿」，不掺入模拟修正，避免把推演数值写回遭遇
+ const cardBase:C={...c,...cardPatches[cid]};
+ const liveAttacks=live.attacks??[];
+ const chosen=powers[cid];
+ const power=selectPower(chosen,liveAttacks);
  function choose(p:A){setPowers({...powers,[cid]:p});setDef(false);setOpen("")}
- const options=foes.flatMap(x=>x.attacks.map((p,i)=>({x,p,key:JSON.stringify([x.cid,i])})));
+ const options=foes.flatMap(x=>(current(x).attacks??[]).map((p,i)=>({x,p,key:JSON.stringify([x.cid,i])})));
+ // 同名怪物的同款威能只列一次
+ const optionMap=new Map<string,typeof options[number]>();
+ for(const o of options){const k=o.x.name+"·"+o.p.name;if(!optionMap.has(k))optionMap.set(k,o);}
+ const optionRows=[...optionMap.values()];
+ // 进攻模式：同名目标合并成一行，key 仍用代表 cid 以兼容详情展开
+ const enemyMap=new Map<string,Row>();
+ for(const x of foes){
+  const k=x.kind==="monster"?"m:"+x.name:"u:"+x.cid;
+  const g=enemyMap.get(k);
+  if(g)g.n=(g.n??1)+1;
+  else enemyMap.set(k,{x,p:power as A,key:x.cid,n:1});
+ }
+ const enemyRows=[...enemyMap.values()];
  const list=lists[cid]??[];
  const change=(v:string[])=>setLists({...lists,[cid]:v});
- const rows=def?options.filter(o=>list.includes(o.key)):power?foes.map(x=>({x,p:power,key:x.cid})):[];
+ const rows:Row[]=def?optionRows.filter(o=>list.includes(o.key)).map(o=>({...o,n:1})):power?enemyRows:[];
  const subject=byId.get(edit)??c, sid=subject.cid, m=mods[sid]??{};
  const patch=(v:Mod)=>setMods({...mods,[sid]:{...m,...v}});
  const conditions=current(subject).conditions;
  const sources=enemies(subject).flatMap(x=>x.attacks.flatMap(p=>(p.effectSpecs??[]).flatMap(s=>s.condition&&keys.includes(s.condition)&&(s.kind==="condition"||s.kind==="auraCondition")?[{x,p,k:s.condition}]:[])));
  function toggle(k:ConditionKey,source?:string){
- const remove=conditions.includes(k)&&(k!=="marked"||m.marker===source);
- patch({conditions:remove?conditions.filter(v=>v!==k):[...new Set([...conditions,k])],...(k==="marked"?{marker:remove?undefined:source}:{})});
+  const remove=conditions.includes(k)&&(k!=="marked"||m.marker===source);
+  patch({conditions:remove?conditions.filter(v=>v!==k):[...new Set([...conditions,k])],...(k==="marked"?{marker:remove?undefined:source}:{})});
  }
  function reset(v:boolean){setSync(v);setMods({});setEdit("")}
+ const cardPatch=cardPatches[cid];
+ function saveCard(p:Partial<C>,values?:string[]){
+  setCardPatches({...cardPatches,[cid]:{...cardPatches[cid],...p}});
+  const ng={...cardGroups};
+  if(values)ng[cid]=values;else delete ng[cid];
+  setCardGroups(ng);
+  setEditingCard(false);
+ }
+ function applyToEncounter(){
+  if(!cardPatch||!apply)return;
+  apply(cid,cardPatch,cardGroups[cid]);
+  const np={...cardPatches},ng={...cardGroups};
+  delete np[cid];delete ng[cid];
+  setCardPatches(np);setCardGroups(ng);
+ }
  return <div className="an-page duel">
  <header><strong>演算</strong><span>{combatants.length?encounterName:"示例遭遇 · 布置棋子后自动替换"}</span>
  <button onClick={legacy}>旧版评估</button><button onClick={onBack}>返回遭遇</button></header>
- <nav>{units.map(x=><button key={x.cid} aria-pressed={cid===x.cid} onClick={()=>{pick(x.cid);setEdit("");setOpen("")}}>{x.kind==="pc"?"玩家":"怪物"} · {x.name}</button>)}</nav>
+ <nav>{groups.map(g=><button key={g.key} aria-pressed={group.key===g.key} onClick={()=>{pick(g.key);setEdit("");setOpen("")}}>{g.rep.kind==="pc"?"玩家":"怪物"} · {g.name}{g.ids.length>1?" ×"+g.ids.length:""}</button>)}</nav>
  <div className="du-body">
- <aside>{c.kind!=="pc"&&c.rawText?<WikiStatBlock c={live} readOnly onRemove={noop} onPatch={noop} onSelectAttack={noop} previewAttack={choose}/>:<>
+ <aside>{c.kind!=="pc"&&c.rawText?<>
+  <div className="du-cardbar">
+   <button aria-pressed={editingCard} onClick={()=>setEditingCard(true)}>编辑怪物卡</button>
+   <button disabled={!cardPatch||!apply} onClick={applyToEncounter}
+    title={same>1&&cardGroups[cid]?"把本次修改应用到遭遇里全部 "+same+" 只同名怪物":"把本次修改写回遭遇中的这只怪物"}>应用到遭遇{same>1?" ×"+same:""}</button>
+  </div>
+  <WikiStatBlock c={live} onPatch={(p)=>{
+   setCardPatches({...cardPatches,[cid]:{...cardPatches[cid],...p}});
+   // 就地编辑只针对当前棋子，不再沿用「应用于同名棋子」的批量值
+   const ng={...cardGroups};delete ng[cid];setCardGroups(ng);
+  }}
+   onRemove={noop} onSelectAttack={noop} previewAttack={choose}/>
+  {editingCard&&<MonsterCardEditor combatants={units} c={cardBase} close={()=>setEditingCard(false)} save={saveCard}/>}
+ </>:<>
  <h2>{c.name}　<small>等级 {live.level??"—"}</small></h2>
  <div className="du-stats">{["AC","强韧","反射","意志"].map((s,i)=><div key={s}>{s}<b>{[live.ac,live.fort,live.ref,live.will][i]}</b></div>)}</div>
  <h4>选择威能</h4>
- {c.attacks.map((p,i)=><button key={i} aria-pressed={!def&&p.key===power?.key} onClick={()=>choose(p)}>{p.name}</button>)}
- {!c.attacks.length&&<p>暂无结构化威能</p>}
+ {liveAttacks.map((p,i)=><button key={i} aria-pressed={!def&&p.key===power?.key} onClick={()=>choose(p)}>{p.name}</button>)}
+ {!liveAttacks.length&&<p>暂无结构化威能</p>}
  {c.kind==="pc"&&c.rawChar?<TokenGlance key={cid} c={c} onPatchCid={noop} onSelectAttack={(_,p)=>choose(p)}/>:c.rawText?null:<p>生命 {c.hp}/{c.maxHp}　速度 {c.speed}　先攻 {c.init}</p>}
  </>}
  </aside>
@@ -196,34 +267,37 @@ export default function Duel({combatants,encounterName,legacy,onBack}:{combatant
  </section>
  <section>
  <h2>{def?"敌方威能对比":power?.name??"请选择威能"}</h2>
- {def?<select value="" onChange={e=>change([...list,e.target.value])}><option value="" disabled>＋ 添加敌方威能</option>{options.map(o=><option key={o.key} disabled={list.includes(o.key)} value={o.key}>{o.x.name} · {o.p.name}</option>)}</select>:<p>{power?.range}　{power?.target}　{power?.effectText}</p>}
+ {def?<select value="" onChange={e=>change([...list,e.target.value])}><option value="" disabled>＋ 添加敌方威能</option>{optionRows.map(o=><option key={o.key} disabled={list.includes(o.key)} value={o.key}>{o.x.name} · {o.p.name}</option>)}</select>:<p>{power?.range}　{power?.target}　{power?.effectText}</p>}
  {!rows.length?<p>{!foes.length?"请在遭遇中布置敌方棋子。":def?"从上方选择威能，可添加多项。":"请从左侧选择威能。"}</p>:
- <div style={{overflowX:"auto"}}><table><thead><tr>{[def?"攻击者 / 威能":"目标","命中率","需掷","普通命中伤害","期望伤害","重击",""].map(s=><th key={s}>{s}</th>)}</tr></thead>
- <tbody>{rows.map(({x,p,key})=>{
+ <div style={{overflowX:"auto"}}><table><thead><tr>{[def?"攻击者 / 威能":"目标","加值","命中率","需掷","普通命中伤害","期望伤害","重击",""].map(s=><th key={s}>{s}</th>)}</tr></thead>
+ <tbody>{rows.map(({x,p,key,n})=>{
  const [a,t]=def?[x,c]:[c,x];
  const q=evaluate(current(a),current(t),p,mods[a.cid]),base=evaluate(simulate(a),simulate(t),p);
  const multi=q.hits.length>1, d=q.model.segments[0]?.damage;
+ const seg=q.model.segments.find(s=>s.attackBonus!==null)??q.model.segments[0];
+ const bonus=seg&&seg.attackBonus!==null?seg.attackBonus+q.mod:null;
  function delta(n:number|null,b:number|null,scale=1){
- if(n==null||b==null)return null;
- const diff=+((n-b)*scale).toFixed(2);
- return diff?<small style={{color:(def?diff<0:diff>0)?"#087452":"#b03833"}}>{diff>0?"＋":""}{diff}{scale===100?" 点":""}</small>:null;
+  if(n==null||b==null)return null;
+  const diff=+((n-b)*scale).toFixed(2);
+  return diff?<small style={{color:(def?diff<0:diff>0)?"#087452":"#b03833"}}>{diff>0?"＋":""}{diff}{scale===100?" 点":""}</small>:null;
  }
  return <Fragment key={key}><tr>
- <td><Face key={x.cid} unit={x}/><button onClick={()=>setEdit(x.cid)}>{x.name} ⚙</button>{def&&<PowerPreview power={p} owner={x}/>}</td>
- {q.any===null?<td colSpan={5}>{q.blocked?"无法行动":q.model.issue||"需手动判定"}</td>:<>
+ <td><Face key={x.cid} unit={x}/><button onClick={()=>setEdit(x.cid)}>{x.name} ⚙</button>{n&&n>1&&<small className="du-count">×{n}</small>}{def&&<PowerPreview power={p} owner={x}/>}</td>
+ {q.any===null?<td colSpan={6}>{q.blocked?"无法行动":q.model.issue||"需手动判定"}</td>:<>
+ <td>{bonus===null?"—":<b title={`原加值 ${signed(seg!.attackBonus!)} · 模拟修正 ${signed(q.mod)}`}>{signed(bonus)}</b>}{multi&&<small>首段 · {q.hits.length} 段</small>}</td>
  <td><b>{pct(q.any)}</b>{delta(q.any,base.any,100)}{multi&&<small>至少一次</small>}</td>
  <td>{multi?q.hits.length+" 段":neededLabel(q.hits[0]!.need)}</td>
  <td>{multi?"见分段":d?.parsed?d.avg+"（"+d.min+"～"+d.max+"）":"—"}</td>
  <td><b>{q.ev?.toFixed(2)??"—"}</b>{delta(q.ev,base.ev)}</td>
  <td>{multi?"见分段":q.damage.computable?q.damage.critOnHit:"—"}</td></>}
  <td><button onClick={()=>setOpen(open===key?"":key)}>{open===key?"收起":"详情"}</button>{def&&<button onClick={()=>change(list.filter(k=>k!==key))}>移除</button>}</td></tr>
- {open===key&&<tr><td colSpan={7} className="du-detail">
+ {open===key&&<tr><td colSpan={8} className="du-detail">
  {multi&&q.all!=null&&<b>全部命中 {pct(q.all)}　全部未中 {pct(1-q.any!)}</b>}
  {q.model.segments.map((s,i)=><p key={i}>{i+1} · {s.label||p.name}　攻击 {s.attackBonus??"?"}（修正 {q.mod}）对 {s.defense.toUpperCase()} {current(t)[s.defense]}　{q.hits[i]&&!q.blocked&&neededLabel(q.hits[i]!.need)+" / "+pct(q.hits[i]!.pHit)}　{s.damage.parsed&&s.damage.expr+" · 均伤 "+s.damage.avg+" · 重击 "+s.damage.crit}</p>)}
  {p.effectText}<Chart q={q} t={current(t)}/></td></tr>}
  </Fragment>})}</tbody></table></div>}
- <small>点击棋子名调整效果。变化量对比原始状态，绿色对当前棋子有利。普通命中列为减伤前数值，期望含重击与目标减伤。</small>
+ <small>点击棋子名调整效果。变化量对比原始状态，绿色对当前棋子有利。「加值」为含模拟修正后的攻击加值，普通命中列为减伤前数值，期望含重击与目标减伤。</small>
  </section>
- <small>原型 · 仅模拟倒地、束缚、标记、震慑、失去意识和数值修正。同步读取这些状态与防御修正，标记来源需手选。暂不计地图、触发条件及其他效果。</small>
+ <small>原型 · 仅模拟倒地、束缚、标记、震慑、失去意识和数值修正。同步读取这些状态与防御修正，标记来源需手选。暂不计地图、触发条件及其他效果。怪物卡可编辑，点「应用到遭遇」后写回遭遇。</small>
  </main></div></div>
 }

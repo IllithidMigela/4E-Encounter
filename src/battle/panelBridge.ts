@@ -10,8 +10,8 @@ import type { TerrainKey } from "./terrainLegend";
 import type { AttackOption, Combatant, CombatantStats, ConditionKey, LogEntry, Party, PartyMember, TerrainTool } from "../types";
 import type { MonsterTeam, PanelKey, SetupTabKey } from "../uiPrefs";
 
-/** 可拖出的四块面板（与 desktop/main.cjs 的 PANEL_TITLES 一一对应） */
-export type PanelKind = "initiative" | "left" | "turn" | "right" | "roster";
+/** 可拖出的面板（与 desktop/main.cjs 的 PANEL_TITLES 一一对应）；怪物 / 角色详情各自独立成窗 */
+export type PanelKind = "initiative" | "left" | "turn" | "right" | "roster" | "monsterDetail" | "characterDetail";
 
 /** 面板窗口初始位置尺寸：取内嵌浮窗当前的位置尺寸 */
 export interface PanelRect {
@@ -46,7 +46,6 @@ export interface PanelSnapshot {
   sideTab: PanelKey;
   leftSetupTabs: SetupTabKey[];
   rightSetupTabs: SetupTabKey[];
-  detailKeysBySide: { left: DetailKey[]; right: DetailKey[] };
   /** 「阵营|名称」→ 场上已放置数量（布置栏「已有」标记） */
   onFieldCount: Record<string, number>;
   sceneTool: TerrainTool;
@@ -99,6 +98,9 @@ export type PanelCommand =
   | { type: "notify"; text: string; tone?: LogEntry["tone"] }
   | { type: "undoUnit"; unitId: number }
   | { type: "undoTurn"; cid: string; round: number }
+  /** 独立回合栏窗口里双击修改某条记录的文字，回主窗口改唯一账本 */
+  | { type: "exportLog"; kind: import("./TurnPanel").LogKind }
+  | { type: "editLog"; id: number; text: string }
   | { type: "damageTo"; cid: string; n: number }
   | { type: "healTo"; cid: string; n: number }
   | { type: "toggleCondition"; cid: string; k: ConditionKey }
@@ -153,7 +155,8 @@ export function getPanelBridge(): DesktopBridge | null {
 export function panelKindFromLocation(): PanelKind | null {
   if (typeof window === "undefined") return null;
   const kind = new URLSearchParams(window.location.search).get("panel");
-  return kind === "initiative" || kind === "left" || kind === "turn" || kind === "right" || kind === "roster" ? kind : null;
+  return kind === "initiative" || kind === "left" || kind === "turn" || kind === "right" || kind === "roster" ||
+    kind === "monsterDetail" || kind === "characterDetail" ? kind : null;
 }
 
 /** 快照推送节流：最多约 8 次/秒，尾部补发最后一次，避免高频渲染把 IPC 塞满 */

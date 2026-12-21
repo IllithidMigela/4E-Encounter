@@ -44,7 +44,7 @@ export type TerrainTool =
 export const TERRAIN_TOOLS: { key: Exclude<TerrainTool, null>; label: string; icon: string; desc: string }[] = [
   { key: "wall", label: "墙体", icon: "brick_wall", desc: "不可通行的墙/障碍，阻断移动与效果线。" },
   { key: "freeLine", label: "自由测线", icon: "straighten", desc: "点击两点测量。Shift 吸附格心，Alt 吸附格角，右键退出。" },
-  { key: "text", label: "文本框", icon: "text_fields", desc: "点击地图添加文字。选中文本框后拖动边缘调整大小，点击角点连续指向棋子或地形，再点目标取消，右键结束。" },
+  { key: "text", label: "文本框", icon: "text_fields", desc: "点击地图添加文字。选中文本框后按住四角拖动调整大小（对角固定），点击角点连续指向棋子或地形，再点目标取消，右键结束。" },
   { key: "sightLine", label: "视线", icon: "visibility", desc: "点击观察者和目标，检查视线、效果线与隐蔽。" },
   { key: "coverLine", label: "掩护", icon: "shield", desc: "依次点击攻击者和目标，查看四角连线与掩护减值。右键退出。" },
   { key:"transparentWall",label:"透明墙",icon:"window",desc:"阻挡移动和效果线，但不遮挡视线。" },
@@ -59,7 +59,7 @@ export const TERRAIN_TOOLS: { key: Exclude<TerrainTool, null>; label: string; ic
   { key: "dark", label: "黑暗区域", icon: "dark_mode", desc: "黑暗：缺乏光照，命中承减值，部分生物黑暗视觉。" },
   { key: "dim", label: "昏暗区域", icon: "nights_stay", desc: "昏暗/弱光：轻度光照不足，命中轻微承减，部分生物昏暗视觉。" },
   { key: "color", label: "涂色", icon: "format_paint", desc: "涂色工具：给地图格子涂上所选颜色（按住左键拖动连续涂色）。" },
-  { key: "erase", label: "擦除", icon: "ink_eraser", desc: "格内拖动擦除地形和涂色。对准已有边框墙中段，红色高亮时点击或沿边拖动擦除。" },
+  { key: "erase", label: "擦除", icon: "ink_eraser", desc: "格内拖动擦除地形和涂色。对准已有边框墙中段，红色高亮时点击或沿边拖动擦除；点击文本框发出的箭头可单独移除指向，点击文本框则删除整框。" },
 ];
 
 /** 怪物/角色队伍（布置桌面·角色面板）成员 */

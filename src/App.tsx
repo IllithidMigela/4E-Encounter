@@ -108,6 +108,7 @@ import { arrange, needsChoice, type PhaseChoice, type PhaseItem, type PhasePromp
 import EncounterTitle from "./battle/EncounterTitle";
 import AppShell from "./main-shell/AppShell";
 import BattleView from "./battle/BattleView";
+import { applyLogEdit } from "./battle/logEdit";
 import { buildBattleFlow } from "./flow-view/fromBattle";
 import { refreshOpportunity } from "./battle/resolve";
 import FlowPage from "./flow-view/FlowPage";
@@ -744,10 +745,13 @@ export default function App() {
   const [turnOpen,setTurnOpen]=useState(false);
   const [leftOpen, setLeftOpen] = useState(true);
   const [sideOpen, setSideOpen] = useState(true);
-  // 左栏布置区 tab（场景 / 怪物 / 角色 / 棋子详情）
+  // 怪物 / 角色详情各自独立成窗，显隐分别由顶部开关控制（互不抢占同一个窗口）
+  const [monsterDetailOpen, setMonsterDetailOpen] = useState(true);
+  const [characterDetailOpen, setCharacterDetailOpen] = useState(true);
+  // 左栏布置区 tab（场景 / 怪物 / 角色）
   const [leftSetupTab, setLeftSetupTab] = useState<PanelKey>("scene");
-  // 右栏 tab（场景 / 怪物 / 角色 / 怪物详情 / 角色详情，按面板设置停靠）
-  const [sideTab, setSideTab] = useState<PanelKey>("monsterDetail");
+  // 右栏布置区 tab（场景 / 怪物 / 角色，按面板设置停靠）
+  const [sideTab, setSideTab] = useState<PanelKey>("scene");
   // 底部「全员数据」数据栏开关（默认常驻显示）
   const [rosterOpen, setRosterOpen] = useState(true);
   // B5 调试指令窗口展开态：入口已移至左侧导航栏（遭遇流上方），仅战斗进行阶段可用
@@ -997,6 +1001,15 @@ export default function App() {
     logEvt("battle", text);
     setLog((prev) => [...prev, makeLog(text, tone, undo ? { undo } : undefined)]);
   }, []);
+
+  /** DM 双击回合栏文字后的行内修改：只改该条记录的展示文本，撤回/骰值/世界状态不受影响。 */
+  const editLogText = useCallback((id: number, text: string) => {
+    const next = applyLogEdit(log, id, text);
+    if (next === log) return;
+    setLog(next);
+    const before = log.find((e) => e.id === id)?.text ?? "";
+    logEvt("op", `DM 修改回合记录 #${id}：${before} → ${text.trim()}`);
+  }, [log]);
 
   /** 旋转整张地图 90°（dir=1 顺时针，dir=-1 逆时针）：网格宽高互换，地形/迷雾/涂色/区域/物体/棋子/背景图一起旋转。
    *  旧撤回快照同步换算到新坐标系，保证旋转前操作仍能正确撤回；旋转本身可用「再转 3 次」还原。 */
@@ -6161,27 +6174,9 @@ export default function App() {
     }
   }, [leftTab, leftOpen, sideTab, sideOpen, setupTabsBySide]);
 
-  // 棋子栏 toggle：按面板设置定位到当前棋子对应的详情（怪物 / 角色）
-  const goSideTab = useCallback(() => {
-    const sel = combatants.find((c) => c.cid === selectedId);
-    const key: PanelKey = sel?.kind === "pc" ? "characterDetail" : "monsterDetail";
-    if (settings.panelLayout[key] === "left") {
-      if (leftTab === "setup" && leftOpen && leftSetupTab === key) {
-        setLeftOpen(false);
-      } else {
-        setLeftTab("setup");
-        setLeftSetupTab(key);
-        setLeftOpen(true);
-      }
-      return;
-    }
-    if (sideTab === key && sideOpen) {
-      setSideOpen(false);
-    } else {
-      setSideTab(key);
-      setSideOpen(true);
-    }
-  }, [combatants, selectedId, settings.panelLayout, leftTab, leftOpen, leftSetupTab, sideTab, sideOpen]);
+  // 两个详情窗各自的开关：怪物和角色互不干扰，可同时显示
+  const toggleMonsterDetail = useCallback(() => setMonsterDetailOpen((v) => !v), []);
+  const toggleCharacterDetail = useCallback(() => setCharacterDetailOpen((v) => !v), []);
 
   // 底部「全员数据」数据栏开关
   const toggleRoster = useCallback(() => setRosterOpen((v) => !v), []);
@@ -6221,12 +6216,6 @@ export default function App() {
   const setupActive =
     (leftOpen && leftTab === "setup" && setupTabsBySide.left.length > 0 && isSetupTab(leftSetupTab)) ||
     (sideOpen && setupTabsBySide.right.length > 0 && isSetupTab(sideTab));
-  // 「棋子栏」高亮：当前棋子对应的详情正在对应侧栏展示
-  const detailKey: PanelKey = combatants.find((c) => c.cid === selectedId)?.kind === "pc" ? "characterDetail" : "monsterDetail";
-  const tokenActive =
-    settings.panelLayout[detailKey] === "left"
-      ? leftOpen && leftTab === "setup" && leftSetupTab === detailKey
-      : sideOpen && sideTab === detailKey;
   const [viewBranches,setViewBranches]=useState(false);
   // 先攻轮浮窗开关（顶部「先攻轮」按钮与浮窗关闭按钮同步）
   const [initiativeOpen, setInitiativeOpen] = useState(true);
@@ -6250,7 +6239,8 @@ export default function App() {
           {branches.length>0 && <button className="es-top-tool" onClick={()=>{setViewBranches(true);branchViewer.current?.showModal()}}>历史分支 ({branches.length})</button>}
           <EncounterTitle name={currentEnc?.name ?? "未命名遭遇"} onRename={renameEncounter} />
           <button className={"es-top-tool es-top-tool--right" + (rosterOpen ? " on" : "")} onClick={toggleRoster} title={rosterOpen ? "隐藏底部战斗数据栏" : "显示底部战斗数据栏"}>战斗数据</button>
-          <button className={"es-top-tool" + (tokenActive ? " on" : "")} onClick={() => goSideTab()}>棋子栏</button>
+          <button className={"es-top-tool" + (monsterDetailOpen ? " on" : "")} onClick={toggleMonsterDetail} title="显示 / 隐藏怪物详情窗">怪物详情</button>
+          <button className={"es-top-tool" + (characterDetailOpen ? " on" : "")} onClick={toggleCharacterDetail} title="显示 / 隐藏角色详情窗">角色详情</button>
         </div>
       </>
     ) : null;
@@ -6538,6 +6528,7 @@ export default function App() {
                 onSpendActionPoint={onSpendActionPoint}
                 onUndoUnit={id=>id===-1?undoLatest():requestUndo(()=>undoUnit(id))}
                 onUndoTurn={(cid,rd)=>requestUndo(()=>undoTurn(cid,rd))}
+                onEditLog={editLogText}
                 onSurprise={surprise}
                 stage={stage}
                 onCreateMap={createMap}
@@ -6590,6 +6581,10 @@ export default function App() {
                 turnOpen={turnOpen} closeTurn={()=>setTurnOpen(false)}
                 leftOpen={leftOpen}
                 sideOpen={sideOpen}
+                monsterDetailOpen={monsterDetailOpen}
+                characterDetailOpen={characterDetailOpen}
+                onSetMonsterDetailOpen={setMonsterDetailOpen}
+                onSetCharacterDetailOpen={setCharacterDetailOpen}
                 initiativeOpen={initiativeOpen}
                 onSetInitiativeOpen={setInitiativeOpen}
                 onSetLeftOpen={setLeftOpen}
@@ -6639,6 +6634,7 @@ export default function App() {
               encounterName={currentEnc?.name ?? "未命名遭遇"}
               combatants={combatants}
               library={monsters}
+              onApplyToEncounter={onPatchCid}
               onBack={() => handleNav("battle")}
             />
           ) : view === "battle" ? null : view === "monsters" ? (

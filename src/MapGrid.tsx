@@ -1,4 +1,4 @@
-import { MapTextLayer } from "./battle/MapTextLayer";
+import { MapTextLayer, NOTE_LINK_GUIDE } from "./battle/MapTextLayer";
 import FreeWallLayer from "./battle/FreeWallLayer";
 import { panAxis } from "./battle/mapPan";
 import { lowWallAt } from "./battle/lowWall";
@@ -209,6 +209,7 @@ function indexToLabel(i: number): string {
 export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOpenMapBg, calib, onCalibRect, onCancelCalib, combatants, selectedId, movePreview, pendingName, obstacles, difficult, fog, water, chasm, traps, mapTexts, onMapTexts, cellColors, objects, sceneTool, onCancelSceneTool, onCancelPendingPlace, aim, hoverAim, aimOrigin, aimSel, aimArea, auraView, zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild, forcedMove, currentCid, showHpBar, terrainOpacity, onConfirmAim, onCellClick, onSceneStrokeStart, onSceneStrokeEnd, onConfirmMove, onCancelMove, onCancelAim, onRemoveAimSel, onForcedMoveDir, onMoveTokenTo, onToggleCondition, bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon, bindMaster, onSetMaster, onClearMaster, onAction, onSelectCombatant, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onOpenRules, onRotateMap, onRotateMapCCW }: Props) {
   const mapRef = useRef<HTMLDivElement>(null); // 地图网格（transform: scale 缩放视觉；坐标换算按 CELL*zoom 反解）
   const wrapRef = useRef<HTMLDivElement>(null); // 地图滚动容器：Excel 式原生滚动（滚轮纵向 + Shift 横向），Ctrl+滚轮缩放
+  const [textLinking, setTextLinking] = useState(false); // 文本框角点指向模式：提示交给统一提示层，避免被浮窗挡住
   const [zoom, setZoom] = useState(1); // 缩放 0.5~2：网格用 transform: scale 缩放，外层滚动容器按 CELL*zoom 撑开以支持原生滚动
   // 初始居中与中键自由平移分别计算。
   const [wrapSize, setWrapSize] = useState({ w: 0, h: 0 });
@@ -850,8 +851,8 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
     } else if (!dragConflict) onCancelMove();
   };
 
-  // 有路径即显示按钮（哪怕非法）；按钮定位到落点格上方，避免与终点锚点重叠。
-  // 落点在顶行时改为落到格子下方，防止超出地图被裁剪。
+  // 有路径即显示按钮（哪怕非法）。浮条左下角锚定终点格右上角：
+  // 不随顶行/边界翻转到格子下方或居中，始终保持「终点右上角」这一方位。
   const lastCell = activePreview && activePreview.path.length > 0 ? activePreview.path[activePreview.path.length - 1] : null;
   const actionsRef = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -861,11 +862,14 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
     const position = () => {
       const bounds = area.getBoundingClientRect(), grid = map.getBoundingClientRect();
       const cell = grid.width / cols;
-      const x = grid.left - bounds.left + (lastCell.x + .5) * cell;
-      const y = grid.top - bounds.top + lastCell.y * cell;
-      const top = y > bar.offsetHeight + 8 ? y - bar.offsetHeight - 4 : y + cell + 4;
-      bar.style.left = Math.max(4, Math.min(x - bar.offsetWidth/2, bounds.width - bar.offsetWidth - 4))+"px";
-      bar.style.top = Math.max(4, Math.min(top, bounds.height - bar.offsetHeight - 4))+"px";
+      const gap = 4;
+      const rightX = grid.left - bounds.left + (lastCell.x + 1) * cell; // 终点格右边界
+      const topY = grid.top - bounds.top + lastCell.y * cell;           // 终点格上边界
+      // 右侧空间不足时贴到格右边界内侧，避免被裁掉又不脱离右上角方位
+      let left = rightX + gap;
+      if (left + bar.offsetWidth > bounds.width - 4) left = rightX - bar.offsetWidth - gap;
+      bar.style.left = Math.max(4, Math.min(left, bounds.width - bar.offsetWidth - 4)) + "px";
+      bar.style.top = Math.max(4, Math.min(topY - bar.offsetHeight - gap, bounds.height - bar.offsetHeight - 4)) + "px";
     };
     position();
     const observer = new ResizeObserver(position);
@@ -876,28 +880,30 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
   }, [lastCell, cols, zoom, pan, basePanX, basePanY]);
   const moveActions = lastCell ? (
     <div ref={actionsRef} className="es-move-actions">
-      {/* B4：移动消耗组成（路径消耗 / 移动力；困难地形与水域已计入每格 2 点） */}
+      <div className="es-move-actions-row">
+        {/* 批 2-3：1 格移动显示「快步」toggle（不引发借机攻击） */}
+        {((editor && editor.path.length === 1) || (!dragConflict && activePreview!.path.length === 1)) && (
+          <button
+            className={"es-move-shift" + (shiftMove ? " on" : "")}
+            title="快步：只移动 1 格，不引发借机攻击"
+            onClick={(e) => {
+              e.stopPropagation();
+              setShiftMove((v) => !v);
+            }}
+          >
+            快步
+          </button>
+        )}
+        <button className="es-move-confirm" disabled={!legal.ok} title={legal.ok ? "确认移动" : "路径不合法，无法确认"} onClick={(e) => { e.stopPropagation(); confirmHandler(); }}>✓</button>
+        <button className="es-move-cancel" title="取消" onClick={(e) => { e.stopPropagation(); cancelHandler(); }}>×</button>
+      </div>
+      {/* B4：移动消耗组成（路径消耗 / 移动力；困难地形与水域已计入每格 2 点），置于按钮行下方 */}
       <span
-        style={{ fontSize: 11, opacity: 0.9, whiteSpace: "nowrap", background: "rgba(0,0,0,.55)", color: "#fff", borderRadius: 6, padding: "1px 6px" }}
+        className="es-move-cost"
         title="路径移动力消耗 / 当前可用移动力（困难地形与水域每格 2 点）"
       >
         {pathMoveCost(activePreview!.path, costFor(activePreview!.cid), moverOf(activePreview!.cid)?.size ?? 1)} / {moveLimitOf(activePreview!.cid)} 点
       </span>
-      {/* 批 2-3：1 格移动显示「快步」toggle（不引发借机攻击） */}
-      {((editor && editor.path.length === 1) || (!dragConflict && activePreview!.path.length === 1)) && (
-        <button
-          className={"es-move-shift" + (shiftMove ? " on" : "")}
-          title="快步：只移动 1 格，不引发借机攻击"
-          onClick={(e) => {
-            e.stopPropagation();
-            setShiftMove((v) => !v);
-          }}
-        >
-          快步
-        </button>
-      )}
-      <button className="es-move-confirm" disabled={!legal.ok} title={legal.ok ? "确认移动" : "路径不合法，无法确认"} onClick={(e) => { e.stopPropagation(); confirmHandler(); }}>✓</button>
-      <button className="es-move-cancel" title="取消" onClick={(e) => { e.stopPropagation(); cancelHandler(); }}>×</button>
     </div>
   ) : null;
 
@@ -1473,6 +1479,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
         <MapTextLayer key={"map-text:" + sceneTool} notes={mapTexts} change={onMapTexts}
           active={sceneTool==="text" && !calib} erase={sceneTool==="erase"} copying={mapCopying}
           selectable={!sceneTool && !aim && !zoneBuild && !calib && !pendingName && !forcedMove && !bindTarget && !bindMaster}
+          onLinkingChange={setTextLinking}
           targets={{combatants,obstacles,ground:[difficult,water,chasm,traps],fog,cellColors}}
           cols={cols} rows={rows} cell={CELL} />
         {isLineTool(sceneTool) ? <EffectLineLayer fog={fog} mode={sceneTool} combatants={combatants} key={(sceneTool === "freeLine" ? "free" : "grid") + cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : null}
@@ -1765,6 +1772,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
         </div>
       )}
       <div className="es-map-notices">
+        {textLinking && <div className="note-guide">{NOTE_LINK_GUIDE}</div>}
         {calib && <div className="es-map-calib-tip">在图片上框选印刷网格的一个方格（Esc / 右键取消）</div>}
         {sceneTool!=="freeWall" && sceneTool!=="edgeWall" && !isLineTool(sceneTool) && sceneHint && <div className="es-obstacle-hint">{sceneHint}</div>}
         {pendingName && <div className="es-pending-hint">在地图上点击放置「{pendingName}」</div>}

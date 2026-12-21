@@ -2212,22 +2212,45 @@ body.es-no-grid .es-cell-color {
   position: absolute;
   z-index: 40;
   display: flex;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+/* 按钮行：✓/× 与快步，缩为紧凑的小圆钮 */
+.es-move-actions-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
   background: var(--md-sys-color-surface);
-  padding: 4px;
+  padding: 3px;
   border-radius: 999px;
   box-shadow: var(--md-elev-3);
 }
 
+/* 移动消耗读数置于按钮行下方，不拦截地图点击 */
+.es-move-cost {
+  align-self: flex-end;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: rgba(0, 0, 0, .55);
+  color: #fff;
+  border-radius: 6px;
+  padding: 1px 6px;
+  opacity: .9;
+  pointer-events: none;
+}
 
 .es-move-confirm,
 .es-move-cancel {
-  width: 34px;
-  height: 34px;
+  width: 24px;
+  height: 24px;
   border: none;
   border-radius: 50%;
-  font-size: 16px;
+  font-size: 13px;
   font-weight: 700;
+  line-height: 1;
   cursor: pointer;
   color: #fff;
   transition: transform 60ms;
@@ -2255,11 +2278,11 @@ body.es-no-grid .es-cell-color {
 
 /* 批 2-3：快步 toggle（1 格移动不引发借机） */
 .es-move-shift {
-  height: 34px;
-  padding: 0 12px;
+  height: 24px;
+  padding: 0 9px;
   border: 1px solid var(--md-sys-color-outline-variant);
   border-radius: 999px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 600;
   color: var(--md-sys-color-on-surface-variant);
   background: var(--md-sys-color-surface-container);
@@ -6301,41 +6324,64 @@ body.es-no-grid .es-cell-color {
   border-top: 3px solid #b3261e;
 }
 
-.es-settlebar.with-responses {
-  display:grid;
-  grid-template-columns:minmax(0,1fr) clamp(270px,32vw,332px);
-  width:min(1000px,calc(100vw - 24px));
-  max-width:calc(100vw - 24px);
-  left:50%;
-  max-height:70vh;
+/* 响应拆成独立浮板后，结算条按内容收起，并补齐四角圆角（原为贴底栏，只有上两角圆角） */
+.es-settlebar.has-response-panel {
+  border-bottom: 1px solid var(--md-sys-color-outline-variant);
+  border-bottom-left-radius: 12px;
+  border-bottom-right-radius: 12px;
+}
+.es-settlebar.has-response-panel .es-settlebar-main {min-height:0}
+
+/* 可能响应独立浮板：不参与结算条布局，避免撑大原本的攻击窗口 */
+.es-response-panel {
+  position:fixed;
+  z-index:44;
+  display:flex;
+  flex-direction:column;
   box-sizing:border-box;
-  overflow-y:auto;
+  max-height:min(70vh,520px);
+  background:var(--md-sys-color-surface-container-high);
+  border:1px solid var(--md-sys-color-outline-variant);
+  border-radius:12px;
+  box-shadow:0 6px 24px rgba(0,0,0,.18);
+  overflow:hidden;
 }
-.with-responses .es-settlebar-main {
-  grid-area:1/1;
-  min-width:0;
+.es-response-panel.stacked {max-height:min(30vh,260px)}
+.es-response-head {
+  display:flex;
+  align-items:center;
   justify-content:space-between;
-  padding:10px 14px;
-  gap:9px;
+  gap:8px;
+  padding:8px 12px;
+  font-size:13px;
+  border-bottom:1px solid var(--md-sys-color-outline-variant);
 }
-.with-responses .es-settle-drawer {grid-column:1/-1;min-width:0}
-.with-responses .es-settle-head,
-.with-responses .es-settle-row-line,
-.with-responses .es-settle-actions,
-.with-responses .es-settle-actions-right {flex-wrap:wrap;gap:8px}
-.with-responses .es-settle-actions-right {margin-left:auto;justify-content:flex-end}
-.with-responses .es-settle-power {flex-basis:150px;flex-wrap:wrap;row-gap:2px}
-.with-responses .es-settle-name {white-space:normal;overflow-wrap:anywhere}
-.es-settle-head .ff-add {float:none;cursor:pointer;white-space:nowrap;font-size:12px}
-.es-settle-head .ff-add[aria-expanded=true] {background:var(--md-sys-color-primary-container);border-color:transparent}
-.ff-body.auto-responses {grid-area:1/2;min-width:0;display:block}
-.ff-body.auto-responses>aside {
-  max-height:min(32vh,280px);
+.es-response-head strong {font-weight:600}
+.es-response-head button {
+  cursor:pointer;
+  font-size:12px;
+  color:var(--md-sys-color-primary);
+  background:transparent;
+  border:1px solid currentColor;
+  border-radius:8px;
+  padding:4px 10px;
+}
+.es-response-panel .ff-body.auto-responses {display:block;min-height:0;flex:1;overflow:hidden;background:transparent}
+.es-response-panel .ff-body.auto-responses>aside {
+  flex:none;
+  width:100%;
+  box-sizing:border-box;
+  max-height:100%;
   padding:10px 12px;
   font-size:13px;
   line-height:1.5;
+  overflow-y:auto;
   overscroll-behavior:contain;
+  border-left:0;
+  background:transparent;
 }
+.es-settle-head .ff-add {float:none;cursor:pointer;white-space:nowrap;font-size:12px}
+.es-settle-head .ff-add[aria-expanded=true] {background:var(--md-sys-color-primary-container);border-color:transparent}
 .auto-responses aside>strong {display:none}
 .auto-responses aside h4 {margin:10px 0 5px;font-size:12px;color:var(--md-sys-color-on-surface-variant)}
 .auto-responses aside>div:first-of-type h4 {margin-top:0}
@@ -6353,9 +6399,6 @@ body.es-no-grid .es-cell-color {
 .auto-responses article>button:disabled {cursor:default;opacity:.6}
 .auto-responses article>div {grid-column:1/-1;font-size:12px;line-height:1.55}
 @media(max-width:840px){
-  .es-settlebar.with-responses {grid-template-columns:minmax(0,1fr)}
-  .ff-body.auto-responses {grid-area:2/1}
-  .ff-body.auto-responses>aside {max-height:24vh;border-left:0;border-top:1px solid var(--md-sys-color-outline-variant)}
   .es-settle-head,.es-settle-actions,.es-settle-actions-right {flex-wrap:wrap}
   .es-settle-actions-right {margin-left:auto}
   .es-settlebar:not(.es-oa-dialog) {left:50%;max-width:calc(100vw - 16px);overflow-y:auto}
@@ -6363,8 +6406,6 @@ body.es-no-grid .es-cell-color {
 
 .es-settlebar-main {min-height:min(270px,45vh)}
 @media(max-width:760px){
-  .es-settlebar.with-responses {padding-right:0;display:block}
-  .ff-body.auto-responses {position:static;width:auto;max-height:26vh;overflow:auto}
   .es-settle-head {flex-wrap:wrap}
 }
 
@@ -8522,6 +8563,34 @@ body.es-no-grid .es-cell {
   min-width: 0;
 }
 
+/* 双击回合栏文字进入行内编辑；悬停底色提示可编辑 */
+.es-turn-ltext.es-turn-edit:hover {
+  background: var(--md-sys-color-surface-container-high);
+  border-radius: 4px;
+  cursor: text;
+}
+
+.es-turn-ledit {
+  flex: 1 1 auto;
+  min-width: 0;
+  box-sizing: border-box;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--md-sys-color-on-surface);
+  background: var(--md-sys-color-surface);
+  border: 1px solid var(--md-sys-color-primary);
+  border-radius: 4px;
+  padding: 1px 5px;
+  outline: none;
+}
+
+.es-turn-line.act .es-turn-ledit {
+  flex: 0 0 auto;
+  width: calc(100% - 20px);
+  margin-left: 20px;
+}
+
 /* 单行动作撤回：与标准动作块的撤回按钮同一样式（常显，flex 分行） */
 .es-turn-line .es-turn-undo-mini {
   flex: 0 0 auto;
@@ -10142,6 +10211,21 @@ body.es-no-grid .es-cell {
   touch-action: none;
 }
 
+/* 战斗数据窗口标题栏的轮次（DM 窗口与玩家展示窗口共用同一标题栏） */
+.es-float-round {
+  margin-left: auto;
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+/* 玩家展示窗口：同一个战斗数据窗口，只读 */
+.es-panelwin--players .es-roster-table tbody tr { cursor: default; }
+.es-panelwin--players .es-roster-table tbody tr:hover td { background: transparent; }
+.es-panelwin--players .es-float-head { cursor: default; }
+.es-roster-empty { padding: 24px; text-align: center; font-size: 13px; color: var(--md-sys-color-on-surface-variant); }
+
 .es-float-head .es-panel-opacity {
   width: clamp(60px, 23%, 150px);
   min-width: 0;
@@ -10438,6 +10522,10 @@ body.es-no-grid .es-cell {
   flex: 1;
   min-height: 0;
 }
+
+/* 怪物 / 角色详情各自独立成窗：内容区自己滚动，不共用布置面板的标签条 */
+.es-float-win--detail .es-float-body > .es-setup-body { flex: 1; min-height: 0; }
+.es-panelwin-body--detail { overflow-y: auto; }
 
 /* 战斗数据窗口：表格铺满，隐藏给底栏用的拖拽手柄 */
 .es-panelwin--roster {
@@ -10836,9 +10924,11 @@ body.es-no-grid .es-cell {
 }
 .es-terrain-row > :first-child { justify-self: center; font-size: 20px; }
 
-/* 地图操作提示高于浮窗（30–39），保留菜单、对话框的优先级。 */
+/* 地图操作提示的统一层：必须高于所有窗口类浮层——浮窗(30–39)、全屏战斗数据覆盖层(42)、
+   悬浮卡(45)等，否则提示会被窗口挡住；仍低于模态对话框(50)与全屏详情页(120)，保留对话框优先级。
+   提示条一律放进本层，不能留在 .es-map 内：那里的 transform:scale 会形成独立层叠上下文。 */
 .es-map-notices {
-  position:absolute; inset:8px 8px auto; z-index:40; pointer-events:none;
+  position:absolute; inset:8px 8px auto; z-index:46; pointer-events:none;
   display:grid; justify-items:center; gap:5px;
 }
 .es-map-notices > div {

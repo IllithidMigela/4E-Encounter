@@ -6,6 +6,7 @@ import {defModOf} from "../engine";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { tokenNumbers } from "./tokenNumbers";
 import type { ActiveEffect, Combatant, ConditionKey, DamageType } from "../types";
+import type { PlayerView } from "./playerRoster";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "../types";
 import { fmtMod } from "../engine";
 import CombatantDetail from "./CombatantDetail";
@@ -32,12 +33,62 @@ interface Props {
   hideExpand?: boolean;
   /** 移除指定棋子（每行移除按钮用） */
   onRemove: (cid: string) => void;
+  /** 玩家展示窗口：同一个战斗数据表格，只读文字投影（无交互、无浮层、无棋子对象） */
+  player?: PlayerView;
 }
 
 /** 持续伤害的完整展示：持续[类型]伤害 N（豁免终止；saveOn=start 为回合开始豁免） */
 export function ongoingText(d: { type?: string; value: number; saveOn?: "end" | "start" }): string {
   const t = d.type ? DAMAGE_TYPE_LABEL[d.type as DamageType] ?? d.type : "";
   return `持续${t}伤害 ${d.value}（${d.saveOn === "start" ? "回合开始豁免" : "豁免终止"}）`;
+}
+
+/** 状态到期方式 → 缩写（「当前异常状态」窄列用，替代来源名）。
+ *  SV=豁免终止，SNT/ENT=下回合开始/结束，EOE=遭遇结束，LR=长休息，D=每日；
+ *  只记录来源或手动移除（倒地等）不写缩写。 */
+export function expiryAbbr(u?: NonNullable<Combatant["condUntil"]>[ConditionKey]): string {
+  if (!u) return "";
+  if (u.saveOn) return "SV";
+  const d = u.dur ?? "";
+  if (/豁免/.test(d)) return "SV";
+  if (/回合开始|下回合开始/.test(d)) return "SNT";
+  if (/回合结束|下回合结束/.test(d)) return "ENT";
+  if (/遭遇结束/.test(d)) return "EOE";
+  if (/长休息/.test(d)) return "LR";
+  if (/每日/.test(d)) return "D";
+  return "";
+}
+
+/** 数据栏窄列的持续伤害：只写缩写，不写完整豁免说明 */
+function ongoingBrief(d: { type?: string; value: number; saveOn?: "end" | "start" }): string {
+  const t = d.type ? DAMAGE_TYPE_LABEL[d.type as DamageType] ?? d.type : "";
+  return `持续${t}伤害 ${d.value}·SV`;
+}
+
+/** 当前异常状态：条件状态 + 持续伤害（重伤由生命值自动体现，不列出）。
+ *  窄列不写来源，只写到期方式缩写；无到期信息的状态（倒地等）只显示状态名。 */
+export function statusText(c: Combatant): string {
+  const parts: string[] = [];
+  for (const k of c.conditions) {
+    if (k === "bloodied" || k === "dying") continue;
+    const abbr = expiryAbbr(c.condUntil?.[k]);
+    parts.push((CONDITION_LABEL[k] ?? k) + (abbr ? "·" + abbr : ""));
+  }
+  for (const d of c.ongoingDamage ?? []) parts.push(ongoingBrief(d));
+  return parts.join("、") || "—";
+}
+
+/** 悬浮提示：缩写对应的完整到期说明（来源仍不展示） */
+function statusTitle(c: Combatant): string | undefined {
+  const parts: string[] = [];
+  for (const k of c.conditions) {
+    if (k === "bloodied" || k === "dying") continue;
+    const u = c.condUntil?.[k];
+    const detail = u?.saveOn ? "豁免终止" : u?.dur ?? "";
+    if (detail) parts.push(`${CONDITION_LABEL[k] ?? k}：${detail}`);
+  }
+  for (const d of c.ongoingDamage ?? []) parts.push(ongoingText(d));
+  return parts.length ? parts.join("；") : undefined;
 }
 
 /** 已挂载效果的一行文本：标签 · 时长（来源）（批 4b-4：当前效果列表集中展示用） */
@@ -71,7 +122,7 @@ interface PopAnchor {
   y: number;
 }
 
-export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect, onApplyDamageTo, onApplyHealTo, onToggleCondition, onPatchCid, onSetInitiative, expanded, onToggleExpanded, hideExpand = false, onRemove }: Props) {
+export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect, onApplyDamageTo, onApplyHealTo, onToggleCondition, onPatchCid, onSetInitiative, expanded, onToggleExpanded, hideExpand = false, onRemove, player }: Props) {
   /** HP 微调浮层锚点（null = 收起） */
   const [hpEdit, setHpEdit] = useState<PopAnchor | null>(null);
   /** 状态快捷面板锚点（null = 收起） */
@@ -151,18 +202,6 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
 
   const curCid = turnOrder[turnIndex];
 
-  /** 当前异常状态：条件状态 + 持续伤害（重伤由生命值自动体现，不列出） */
-  const statusText = (c: Combatant): string => {
-    const parts: string[] = [];
-    for (const k of c.conditions) {
-      if (k === "bloodied" || k === "dying") continue;
-      const src = c.condUntil?.[k]?.source ? `（${c.condUntil[k].source}）` : "";
-      parts.push((CONDITION_LABEL[k] ?? k) + src);
-    }
-    for (const d of c.ongoingDamage ?? []) parts.push(ongoingText(d));
-    return parts.join("、") || "—";
-  };
-
   /** HP 微调：按增量统一入口（正=治疗 / 负=扣血） */
   const adjustHp = (cid: string, delta: number) => {
     if (delta === 0) return;
@@ -208,6 +247,9 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
     setInitEdit(null);
     setInitVal("");
   };
+
+  // 玩家展示窗口：完全复用同一个战斗数据组件，只换成公开文字、去掉所有 DM 交互
+  if (player) return <PlayerRosterTable view={player} />;
 
   return (
     <div className="es-roster-bar" ref={barRef} style={!expanded && rosterH !== null ? { height: rosterH, flex: "none" } : undefined}>
@@ -323,6 +365,7 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
                   {/* 状态列：点击浮层快捷切换 */}
                   <td
                     className={"c-conds" + (hidden ? "" : " es-roster-interact") + (status !== "—" ? " has-conds" : "")}
+                    title={hidden ? undefined : statusTitle(c)}
                     onClick={hidden ? undefined : (e) => openPop(e, c.cid, setCondEdit, setHpEdit)}
                   >
                     {status}
@@ -499,6 +542,66 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
           />
         ) : null;
       })()}
+    </div>
+  );
+}
+
+/** 玩家展示窗口的表格：与战斗数据共用同一套容器/表头/列/样式，单元格只取公开文字。
+ *  无点击、无浮层、无移除与详情按钮，也不接触棋子对象。 */
+function PlayerRosterTable({ view }: { view: PlayerView }) {
+  return (
+    <div className="es-roster-bar">
+      <div className="es-roster-scroll">
+        <table className="es-roster-table">
+          <thead><tr>
+            <th className="c-details">详情</th>
+            <th className="c-name">姓名</th>
+            <th>先攻</th>
+            <th hidden>等级</th>
+            <th>AC</th>
+            <th>强韧</th>
+            <th>反射</th>
+            <th>意志</th>
+            <th className="c-hp">生命值</th>
+            <th>临时</th>
+            <th>恢复力值</th>
+            <th>恢复力</th>
+            <th className="c-conds">当前异常状态</th>
+            <th className="c-effects">当前效果</th>
+            <th className="c-full" />
+          </tr></thead>
+          <tbody>{view.rows.map(r => {
+            // 生命值列：公开了「生命值」就照常显示 hp/maxHp 与血条；只公开「伤势」时显示掉血量，
+            // 重伤/濒死/死亡由 hp-low / hp-dead 标红，且不写 maxHp，玩家看不到怪物总血量。
+            const hp = r.values.hp ?? r.values.health ?? "—";
+            const m = r.values.hp ? /^(\d+)\/(\d+)$/.exec(r.values.hp) : null;
+            const width = m ? Math.max(0, Math.min(100, 100 * Number(m[1]) / Math.max(1, Number(m[2])))) : 0;
+            return (
+              <tr key={r.cid} className={r.kind + (r.active ? " cur" : "") + (r.dead ? " dead" : "")}>
+                <td className="c-details" />
+                <td className="c-name"><span className="es-roster-name" title={r.name}>{r.name}</span></td>
+                <td className="c-init">{r.values.init ?? "—"}</td>
+                <td hidden>—</td>
+                <td>{r.values.ac ?? "—"}</td>
+                <td>{r.values.fort ?? "—"}</td>
+                <td>{r.values.ref ?? "—"}</td>
+                <td>{r.values.will ?? "—"}</td>
+                <td className={"c-hp" + (r.hurt ? " hp-low" : "") + (r.dead ? " hp-dead" : "")}>
+                  <b>{hp}</b>
+                  {m && <span className="roster-health" aria-hidden="true"><span style={{ width: width + "%" }} /></span>}
+                </td>
+                <td>{r.values.temp ?? "—"}</td>
+                <td>{r.values.surge ?? "—"}</td>
+                <td>{r.values.uses ?? "—"}</td>
+                <td className={"c-conds" + (r.values.status && r.values.status !== "—" ? " has-conds" : "")}>{r.values.status ?? "—"}</td>
+                <td className="c-effects">{r.values.effects ?? "—"}</td>
+                <td className="c-full" />
+              </tr>
+            );
+          })}</tbody>
+        </table>
+        {view.rows.length === 0 && <div className="es-roster-empty">等待 DM 展示</div>}
+      </div>
     </div>
   );
 }

@@ -9,7 +9,8 @@ import { recoverAttack } from "./rollBranches";
 // 右上角威能名+范围（点击展开原文）；调整折叠抽屉（8 情境调整值+伤害表达式+重掷+目标勾选，默认收起）；
 // 目标行编辑（点行展开改骰值/伤害，近程/区域共享伤害标「共享」，整体重掷）；
 // 「本次手动」单次跳过自动判定；Enter=应用、Esc=取消；应用后并入日志作为单个 undo 单元（App 侧保证）。
-import { useLayoutEffect, useEffect, useMemo, useState } from "react";
+import { useLayoutEffect, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { AttackOption, AttackSegment, Combatant, TargetResolution } from "./types";
 import { DEFENSE_LABEL, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "./types";
 import type { DamageType } from "./types";
@@ -754,17 +755,55 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
         if(!nested)setReply(undefined);
       }}/>;
   }
-  const showResponses=responses && possible.length>0 && !collapsed;
-
-  return (
-    <div
-      className={"es-settlebar"+(showResponses?" with-responses":"") + (barTone !== "mixed" && barTone !== "none" ? " " + barTone : "")}
-      style={{ bottom: rosterOpen ? "var(--es-roster-h, 176px)" : 0 }}
-    >
-      {showResponses && responses && <div className="ff-body auto-responses">
+  const hasResponses=!!responses && possible.length>0;
+  const showResponses=hasResponses && !collapsed;
+  const barRef=useRef<HTMLDivElement>(null);
+  // 可能响应单独成板：贴到结算条右侧，不参与结算条的尺寸计算（不撑大原窗口）
+  const [respBox,setRespBox]=useState<{left:number;bottom:number;width:number;stacked:boolean}>();
+  useLayoutEffect(()=>{
+    if(!showResponses){setRespBox(undefined);return;}
+    const bar=barRef.current;
+    if(!bar || typeof window==="undefined")return;
+    const place=()=>{
+      const r=bar.getBoundingClientRect();
+      const width=Math.min(332,Math.max(270,innerWidth*0.32));
+      const gap=10;
+      // 右侧空间够就贴右摆放，不够就叠到结算条上方
+      let next:{left:number;bottom:number;width:number;stacked:boolean};
+      if(r.right+gap+width<=innerWidth-8){
+        next={left:r.right+gap,bottom:Math.max(8,innerHeight-r.bottom),width,stacked:false};
+      }else{
+        const left=Math.max(8,r.left);
+        next={left,bottom:innerHeight-r.top+gap,width:Math.max(240,Math.min(r.width,innerWidth-8-left)),stacked:true};
+      }
+      setRespBox(prev=>prev&&prev.left===next.left&&prev.bottom===next.bottom&&prev.width===next.width&&prev.stacked===next.stacked?prev:next);
+    };
+    place();
+    const ro=typeof ResizeObserver!=="undefined"?new ResizeObserver(place):null;
+    ro?.observe(bar);
+    window.addEventListener("resize",place);
+    return ()=>{ro?.disconnect();window.removeEventListener("resize",place)};
+  },[showResponses]);
+  const responsePanel=showResponses && responses && respBox && typeof document!=="undefined" && createPortal(
+    <div className={"es-response-panel"+(respBox.stacked?" stacked":"")}
+      style={{left:respBox.left,bottom:respBox.bottom,width:respBox.width}}>
+      <div className="es-response-head">
+        <strong>可能响应 · {possible.length}</strong>
+        <button type="button" onClick={()=>setCollapsed(true)} title="收起可能响应">收起</button>
+      </div>
+      <div className="ff-body auto-responses">
         <ResponseList all={responses.ctx.combatants} possible={possible} book={library} setReply={setReply}
           disabled={(p,c)=>responseUnavailable(p,c,responses.enforce,responses.used)}/>
-      </div>}
+      </div>
+    </div>,document.body);
+
+  return (
+    <>
+    <div
+      ref={barRef}
+      className={"es-settlebar"+(hasResponses?" has-response-panel":"") + (barTone !== "mixed" && barTone !== "none" ? " " + barTone : "")}
+      style={{ bottom: rosterOpen ? "var(--es-roster-h, 176px)" : 0 }}
+    >
       <div className="es-settlebar-main">
         {/* 顶部：威能名 + 范围 + 原文展开 + 状态 */}
         <div className="es-settle-head">
@@ -1211,5 +1250,7 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
         </div>
       </div>
     </div>
+    {responsePanel}
+    </>
   );
 }

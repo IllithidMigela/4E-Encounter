@@ -13,7 +13,7 @@ import ManageCards from "./ManageCards";
 import InitiativeBar from "./InitiativeBar";
 import type { EncounterMeta, MapBgAlign } from "./encounterLib";
 import MapBgDialog from "./MapBgDialog";
-import TurnPanel from "./TurnPanel";
+import TurnPanel, { exportEncounterLog } from "./TurnPanel";
 import SetupPanel from "./SetupPanel";
 import TokenSidePanel from "./TokenSidePanel";
 import RosterPanel from "./RosterPanel";
@@ -168,6 +168,8 @@ export interface BattleViewProps {
   onUndoUnit: (unitId: number) => void;
   /** 整回合回滚（撤销该棋子某一回合的全部操作） */
   onUndoTurn: (cid: string, round: number) => void;
+  /** DM 双击回合栏文字后修改该条记录（主窗口为唯一状态源） */
+  onEditLog: (id: number, text: string) => void;
   onSurprise: () => void;
   /** 保存怪物编队（新建/改名/删除/设色/移除成员） */
   onSaveTeams: (teams: MonsterTeam[]) => void;
@@ -189,6 +191,11 @@ export interface BattleViewProps {
   closeTurn:()=>void;
   leftOpen: boolean;
   sideOpen: boolean;
+  /** 怪物 / 角色详情窗各自的显隐：拆成两个独立浮窗后互不抢占 */
+  monsterDetailOpen: boolean;
+  characterDetailOpen: boolean;
+  onSetMonsterDetailOpen: (open: boolean) => void;
+  onSetCharacterDetailOpen: (open: boolean) => void;
   /** 先攻轮浮窗开关（顶部「先攻轮」按钮与浮窗关闭按钮共用） */
   initiativeOpen: boolean;
   onSetInitiativeOpen: (open: boolean) => void;
@@ -237,9 +244,10 @@ export default function BattleView(props: BattleViewProps) {
     onApplyDamageTo, onApplyHealTo,
     onRemove, onSetAttacks, onSetSceneTool, onRollInitiative, onManualInitiative, onEndTurn,
     autoActionBudget, onAction, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onDeathSave, onToggleSlot, onSpendActionPoint,
-    onUndoUnit, onUndoTurn, onSurprise, onAddCombatant, onSaveTeams, onAssignTeam, onPlacePartyMember, onImportD4e, onCreateParty,
+    onUndoUnit, onUndoTurn, onEditLog, onSurprise, onAddCombatant, onSaveTeams, onAssignTeam, onPlacePartyMember, onImportD4e, onCreateParty,
     onRenameParty, onDeleteParty, onAddPartyMember, onRemovePartyMember, onMemberColor, onOpenCharacter, onOpenRules, notify,
-    leftTab, turnOpen, closeTurn, leftOpen, sideOpen, initiativeOpen, onSetInitiativeOpen, leftSetupTab, onSetLeftSetupTab, sideTab, onSetSideTab, panelLayout, rosterOpen, onCancelPendingPlace,
+    leftTab, turnOpen, closeTurn, leftOpen, sideOpen, monsterDetailOpen, characterDetailOpen, onSetMonsterDetailOpen, onSetCharacterDetailOpen,
+    initiativeOpen, onSetInitiativeOpen, leftSetupTab, onSetLeftSetupTab, sideTab, onSetSideTab, panelLayout, rosterOpen, onCancelPendingPlace,
     onSetLeftOpen, onSetSideOpen, onToggleRoster, onRotateMap, onRotateMapCCW,
     showHpBar, terrainOpacity, onSetTerrainOpacity,
   } = props;
@@ -293,11 +301,15 @@ export default function BattleView(props: BattleViewProps) {
     const sideTop = topRowFits ? 12 : 204;
     // 高度沿用原默认（底部给「战斗数据」栏留出空间，避免默认高度铺满整屏）
     const sideH = Math.max(320, viewH - 216);
+    // 怪物 / 角色详情拆成两窗：默认同宽、上下错开，避免互相遮挡（各自可拖动 / 缩放 / 记忆位置）
+    const detailH = Math.max(220, Math.floor((sideH - 8) / 2));
     return {
       initiative: { x: Math.round((viewW - initW) / 2), y: 12, w: initW, h: 76 },
       left: { x: 12, y: sideTop, w: leftW, h: sideH },
       turn: { x: 12, y: 12, w: 300, h: 320 },
       right: { x: viewW - rightW - 12, y: sideTop, w: rightW, h: sideH },
+      monsterDetail: { x: viewW - rightW - 12, y: sideTop, w: rightW, h: detailH },
+      characterDetail: { x: viewW - rightW - 12, y: sideTop + detailH + 8, w: rightW, h: detailH },
       roster: { x: Math.round((viewW - rosterW) / 2), y: Math.max(12, viewH - 232), w: rosterW, h: 220 },
     };
   }, [viewW, viewH]);
@@ -328,14 +340,9 @@ export default function BattleView(props: BattleViewProps) {
     () => SETUP_TABS.filter((t) => panelLayout[t.key] === "right").map((t) => t.key),
     [panelLayout],
   );
-  /** 详情面板（怪物 / 角色）各自所在的栏 */
-  const detailKeysBySide = useMemo(() => {
-    const left = (["monsterDetail", "characterDetail"] as const).filter((k) => panelLayout[k] === "left");
-    const right = (["monsterDetail", "characterDetail"] as const).filter((k) => panelLayout[k] === "right");
-    return { left, right };
-  }, [panelLayout]);
-  const leftDockTabs: PanelKey[] = [...leftSetupTabs, ...detailKeysBySide.left];
-  const rightDockTabs: PanelKey[] = [...rightSetupTabs, ...detailKeysBySide.right];
+  /** 详情窗各自停靠哪一侧（面板设置仍生效：决定收起时吸附的角） */
+  const leftDockTabs: PanelKey[] = [...leftSetupTabs];
+  const rightDockTabs: PanelKey[] = [...rightSetupTabs];
 
   // 左栏当前标签被移走后回落到第一个可用标签
   useEffect(() => {
@@ -344,18 +351,15 @@ export default function BattleView(props: BattleViewProps) {
 
   // 右栏当前标签被移走后回落
   useEffect(() => {
-    if (!rightDockTabs.includes(sideTab)) onSetSideTab(rightDockTabs[0] ?? "monsterDetail");
+    if (!rightDockTabs.includes(sideTab)) onSetSideTab(rightDockTabs[0] ?? "scene");
   }, [sideTab, rightDockTabs, onSetSideTab]);
 
-  // 选中 / 待放置棋子时记录到对应详情，并自动切到该详情所在的侧栏
+  // 选中 / 待放置棋子时只更新「自己那一类」详情最近查看的棋子；两个窗互不覆盖
   useEffect(() => {
     const t = pendingCombatant ?? selected;
     if (!t) return;
     if (t.kind === "pc") setLastPcCid(t.cid);
     else setLastMonsterCid(t.cid);
-    const key: PanelKey = t.kind === "pc" ? "characterDetail" : "monsterDetail";
-    if (panelLayout[key] === "right" && sideTab !== key) onSetSideTab(key);
-    if (panelLayout[key] === "left" && leftTab === "setup" && leftSetupTab !== key) onSetLeftSetupTab(key);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, pendingCombatant?.cid]);
 
@@ -462,14 +466,6 @@ export default function BattleView(props: BattleViewProps) {
       {...detailPaneProps}
     />
   );
-  /** 分别组装左/右栏可用的详情标签 */
-  const makeDetailTabs = (keys: ("monsterDetail" | "characterDetail")[]) =>
-    keys.map((k) => ({
-      key: k,
-      label: k === "monsterDetail" ? "怪物详情" : "角色详情",
-      pane: k === "monsterDetail" ? monsterDetailPane : characterDetailPane,
-    }));
-
   // ---------- 桌面版：把悬浮面板拖出成独立窗口（可放到其它显示器） ----------
   /** 桌面桥：浏览器形态为 null，下面的逻辑全部自动失效（退回内嵌浮窗） */
   const bridge = getPanelBridge();
@@ -611,6 +607,12 @@ export default function BattleView(props: BattleViewProps) {
       case "undoTurn":
         onUndoTurn(cmd.cid, cmd.round);
         break;
+      case "exportLog":
+        exportEncounterLog(cmd.kind, log);
+        break;
+      case "editLog":
+        onEditLog(cmd.id, cmd.text);
+        break;
       case "damageTo":
         onApplyDamageTo(cmd.cid, cmd.n);
         break;
@@ -687,12 +689,14 @@ export default function BattleView(props: BattleViewProps) {
       left: stage === "run" && leftOpen,
       turn: stage === "run" && turnOpen,
       right: stage === "run" && sideOpen,
+      monsterDetail: stage === "run" && monsterDetailOpen,
+      characterDetail: stage === "run" && characterDetailOpen,
       roster: stage === "run" && rosterOpen && !rosterExpanded,
     };
     for (const id of Object.keys(detachedRef.current) as PanelKind[]) {
       if (detachedRef.current[id] && !wanted[id]) closeDetached(id);
     }
-  }, [bridge, stage, initiativeOpen, leftOpen, turnOpen, sideOpen, rosterOpen, rosterExpanded, closeDetached]);
+  }, [bridge, stage, initiativeOpen, leftOpen, turnOpen, sideOpen, monsterDetailOpen, characterDetailOpen, rosterOpen, rosterExpanded, closeDetached]);
 
   // 战场真正卸载时才收回面板。导航切页仅隐藏战场，继续处理面板命令。
   useEffect(() => {
@@ -727,7 +731,6 @@ export default function BattleView(props: BattleViewProps) {
       sideTab,
       leftSetupTabs,
       rightSetupTabs,
-      detailKeysBySide,
       onFieldCount: Object.fromEntries(onFieldCount),
       sceneTool,
       mapCols,
@@ -742,7 +745,7 @@ export default function BattleView(props: BattleViewProps) {
       monsterToken,
       characterToken,
     }),
-    [choice, stage, combatants, selectedId, turnOrder, turnIndex, round, autoActionBudget, hint, log, leftTab, leftSetupTab, sideTab, leftSetupTabs, rightSetupTabs, detailKeysBySide, onFieldCount, sceneTool, mapCols, mapRows, mapColor, colorHistory, colors, colorNotes, currentTerrain, terrainOpacity, monsters, teams, parties, charPool, monsterToken, characterToken],
+    [choice, stage, combatants, selectedId, turnOrder, turnIndex, round, autoActionBudget, hint, log, leftTab, leftSetupTab, sideTab, leftSetupTabs, rightSetupTabs, onFieldCount, sceneTool, mapCols, mapRows, mapColor, colorHistory, colors, colorNotes, currentTerrain, terrainOpacity, monsters, teams, parties, charPool, monsterToken, characterToken],
   );
 
   // 有面板在外面才推快照（publishPanelSnapshot 内部限流，约 8 次/秒）
@@ -925,7 +928,6 @@ export default function BattleView(props: BattleViewProps) {
                 {leftTab === "setup" && (
                   <SetupPanel
                     tabs={leftSetupTabs}
-                    extraTabs={makeDetailTabs(detailKeysBySide.left)}
                     activeTab={leftSetupTab}
                     onActiveTab={onSetLeftSetupTab}
                     sceneTool={sceneTool}
@@ -979,12 +981,13 @@ export default function BattleView(props: BattleViewProps) {
                     log={log}
                     onUndoUnit={onUndoUnit}
                     onUndoTurn={onUndoTurn}
+                    onEditLog={onEditLog}
                   />
               </div>
             </FloatingPanel>
           )}
 
-          {/* 浮窗三·棋子栏：按面板设置停靠的布置 / 详情面板 */}
+          {/* 浮窗三·棋子栏：仅承载按面板设置停靠到右栏的布置面板（详情已拆成下面两个独立窗） */}
           {sideOpen && rightDockTabs.length > 0 && !detached.right && (
             <FloatingPanel
               id="right"
@@ -1002,7 +1005,6 @@ export default function BattleView(props: BattleViewProps) {
             >
               <SetupPanel
                 tabs={rightSetupTabs}
-                extraTabs={makeDetailTabs(detailKeysBySide.right)}
                 activeTab={sideTab}
                 onActiveTab={onSetSideTab}
                 sceneTool={sceneTool}
@@ -1036,6 +1038,44 @@ export default function BattleView(props: BattleViewProps) {
                 onPlacePartyMember={onPlacePartyMember}
                 notify={notify}
               />
+            </FloatingPanel>
+          )}
+
+          {/* 浮窗三·怪物详情 / 角色详情：两个独立窗口，怪物与角色互不抢占同一个棋子栏 */}
+          {monsterDetailOpen && !detached.monsterDetail && (
+            <FloatingPanel
+              id="monsterDetail"
+              title="怪物详情"
+              icon="shield"
+              defaultRect={floatDefaults.monsterDetail}
+              bounds={stageSize}
+              minW={280}
+              minH={200}
+              baseZ={32}
+              dock={panelLayout.monsterDetail}
+              className="es-float-win--detail"
+              onClose={() => onSetMonsterDetailOpen(false)}
+              onDetach={bridge ? () => detachPanel("monsterDetail") : undefined}
+            >
+              <div className="es-setup-body es-setup-body--flush">{monsterDetailPane}</div>
+            </FloatingPanel>
+          )}
+          {characterDetailOpen && !detached.characterDetail && (
+            <FloatingPanel
+              id="characterDetail"
+              title="角色详情"
+              icon="person"
+              defaultRect={floatDefaults.characterDetail}
+              bounds={stageSize}
+              minW={280}
+              minH={200}
+              baseZ={32}
+              dock={panelLayout.characterDetail}
+              className="es-float-win--detail"
+              onClose={() => onSetCharacterDetailOpen(false)}
+              onDetach={bridge ? () => detachPanel("characterDetail") : undefined}
+            >
+              <div className="es-setup-body es-setup-body--flush">{characterDetailPane}</div>
             </FloatingPanel>
           )}
 

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { Combatant } from "../types";
 import { getPanelBridge } from "./panelBridge";
-import { columns, initialSelection, keys, playerData, type DisplayData, type Selection } from "./playerRoster";
+import { RosterWindow } from "./PanelWindow";
+import { columns, initialSelection, keys, playerData, type PlayerView, type Selection } from "./playerRoster";
 import { tokenNumbers } from "./tokenNumbers";
 import "./playerDisplay.css";
 
@@ -10,7 +11,7 @@ export function usePlayerDisplay(running:boolean, list:Combatant[], order:string
   const [choice,setChoice]=useState<Selection|null>(null);
   const [id]=useState(()=>Array.from(crypto.getRandomValues(new Uint32Array(4))).join("-"));
   const channel=useRef<BroadcastChannel|null>(null);
-  const latest=useRef<DisplayData|null>(null);
+  const latest=useRef<PlayerView|null>(null);
   useEffect(()=>{
     const bus=new BroadcastChannel(id);
     channel.current=bus;
@@ -84,26 +85,24 @@ export function PlayerControls({list,choice,present}:{list:Combatant[];choice:Se
   </>;
 }
 
+/** 玩家展示窗口：与 DM 的「战斗数据」独立窗口完全同一个 RosterWindow 组件，
+ *  只把数据换成主窗口按公开配置生成的只读文字投影。 */
 export function PlayerDisplay({id}:{id:string}) {
-  const [data,setData]=useState<DisplayData|null>(null);
+  const [view,setView]=useState<PlayerView|null>(null);
   useEffect(()=>{
     document.title="战斗数据 · 玩家展示";
     const bus=new BroadcastChannel(id);
     let timer:number;
     bus.onmessage=e=>{
-      setData(e.data);
+      setView(e.data);
       clearTimeout(timer);
-      timer=window.setTimeout(()=>setData(null),10000);
+      timer=window.setTimeout(()=>setView(null),10000);
     };
     bus.postMessage("ready");
     return ()=>{clearTimeout(timer);bus.close();};
   },[id]);
-  return <main className="player-screen">
-    <header>战斗数据 {data && <strong>第 {data.round} 轮</strong>}</header>
-    {!data?.rows.length ? <p>{data?"暂无公开棋子":"等待 DM 展示"}</p> :
-      <table><thead><tr><th>角色</th>{data.headings.map(h=><th key={h}>{h}</th>)}</tr></thead>
-        <tbody>{data.rows.map((row,i)=><tr key={i} className={row.active?"acting":""}>
-          <th>{row.active?"▶ ":""}{row.name}</th>{row.cells.map((v,j)=><td key={j}>{v}</td>)}
-        </tr>)}</tbody></table>}
-  </main>;
+  const snap = {
+    round:view?.round ?? 1, combatants:[], turnOrder:[], turnIndex:0, playerChoice:null,
+  };
+  return <RosterWindow snap={snap} send={()=>{}} players={view ?? {round:0,rows:[]}} />;
 }
