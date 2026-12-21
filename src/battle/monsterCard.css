@@ -5,12 +5,34 @@
 }
 .monster-card-editor::backdrop { background:#17253c66 }
 .monster-card-editor header,.monster-card-editor footer {display:flex; align-items:center; gap:10px; padding:12px 16px; background:white}
-.monster-card-editor header {justify-content:space-between; color:#405b91}
-.monster-card-editor section {overflow:auto; display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); padding:0 14px 16px; gap:8px 12px}
-.monster-card-editor h4 {grid-column:1/-1; margin:10px 0 0; padding:4px 8px; background:#e4e9f5; color:#35518b; border-radius:5px}
-.monster-card-editor label {font-size:12px; color:#47566b; min-width:0}
-.monster-card-editor :is(input,textarea) {display:block; margin-top:3px; box-sizing:border-box; width:100%; padding:6px; border:1px solid #c6cedd; border-radius:6px; background:white; color:#182335; font:14px/1.5 system-ui; user-select:text; resize:vertical}
+.monster-card-editor header {justify-content:space-between; color:#4d5c2d}
+.monster-card-editor section {overflow:auto; padding:0 10px 10px; background:white}
+.monster-card-editor .estk-wiki {font-size:13px}
+.monster-card-editor .estk-wiki :is(.wst-stat,.wst-power,.wst-title,.wst-subtitle) {
+  display:flex; flex-wrap:wrap; align-items:center; gap:2px 6px;
+}
+.monster-card-editor label {display:flex; align-items:center; flex:1 1 80px; min-width:0; gap:3px}
+.monster-card-editor label.compact {flex:none}
+.monster-card-editor strong {white-space:nowrap}
+.monster-card-editor .wst-stat label:last-child:not(:only-child) {margin-left:auto}
+.monster-card-editor .wst-title label:first-child {flex-basis:55%}
+.monster-card-editor .wst-title label:nth-child(2) {order:3;flex-basis:100%;font-size:12px;font-weight:400}
+.monster-card-editor .wst-title label:nth-child(3) {font-size:13px}
+.monster-card-editor .wst-subtitle label:first-child {flex:3}
+.monster-card-editor :is(.wst-title label:nth-child(3),.wst-subtitle label:last-child) input {text-align:right}
+.monster-card-editor :is(input,textarea) {
+  min-width:0; max-width:100%; width:100%; box-sizing:border-box; padding:3px;
+  border:1px solid transparent; border-radius:3px; background:transparent; color:inherit;
+  font:inherit; line-height:1.4; user-select:text;
+}
+.monster-card-editor textarea {field-sizing:content; resize:vertical; min-height:2em; overflow-wrap:anywhere}
+.monster-card-editor input::placeholder {color:inherit;opacity:.65}
+.monster-card-editor :is(input,textarea):hover {border-color:currentColor}
+.monster-card-editor :is(input,textarea):focus {background:#fffef6; color:#1c1b16; outline:2px solid #ae8939; outline-offset:-2px}
 .monster-card-editor footer {justify-content:flex-end; flex-wrap:wrap}
 .monster-card-editor button {padding:6px 14px; border:0; border-radius:7px; cursor:pointer}
-.monster-card-editor button:last-child {background:#405b91; color:white}
+.monster-card-editor button:last-child {background:#4d5c2d; color:white}
 .monster-card-editor button:disabled {opacity:.45}
+.monster-card-editor .wst-power label:first-of-type {flex:0 1 auto; max-width:100%}
+.monster-card-editor .wst-power label:first-of-type input {field-sizing:content; width:auto; min-width:5em}
+.monster-card-editor .wst-power label:has(textarea) {flex-basis:100%}

@@ -20,7 +20,7 @@ interface DescBlock { type: "desc"; html: string; start: number; source: string 
 type Block = TitleBlock | SubtitleBlock | StatBlock | CatBlock | PowerBlock | DescBlock;
 
 /** {{$:/dnd/images/xxx}} 图标 → Material 图标 */
-const ICON_MAP: Record<string, string> = {
+export const ICON_MAP: Record<string, string> = {
   aura: "blur_on",
   melee: "swords",
   meleebasic: "gavel",
