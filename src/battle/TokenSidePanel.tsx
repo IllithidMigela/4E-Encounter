@@ -135,8 +135,7 @@ export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onAp
           )}
           {c.kind==="monster" && c.rawText && <button className="es-side-namebar-edit"
             style={{marginLeft:"auto"}} title="编辑整张怪物卡" onClick={()=>setEditCid(c.cid)}>编辑</button>}
-          <button
-            style={c.kind==="monster" && c.rawText ? {marginLeft:0} : undefined}
+          {c.kind === "pc" && <button
             className="es-side-namebar-edit"
             title="修改棋子名字（不影响先攻、绑定等引用）"
             onClick={() => {
@@ -146,7 +145,7 @@ export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onAp
             }}
           >
             改名
-          </button>
+          </button>}
         </>
       )}
     </div>
