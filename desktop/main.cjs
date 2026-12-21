@@ -415,6 +415,7 @@ function syncPins() {
 }
 /** 主窗口引用（命令要回传到这里） */
 let mainWin = null;
+let playerWin = null;
 /** 最近一次推给面板窗口的状态快照：新开 / 刷新的面板窗口靠它立刻补上数据 */
 let lastSnapshot = null;
 
@@ -546,6 +547,7 @@ function panelIdOf(sender) {
 
 /** 主窗口关掉时把面板窗口一并关掉，不留后台窗口 */
 function closeAllPanels() {
+  if (playerWin && !playerWin.isDestroyed()) playerWin.destroy();
   for (const win of panelWins.values()) {
     if (!win.isDestroyed()) win.destroy();
   }
@@ -553,6 +555,28 @@ function closeAllPanels() {
 }
 
 function registerPanelIpc() {
+  // 玩家窗不加入 DM 面板集合，不注入 preload，也不接收完整战斗快照。
+  ipcMain.handle("ff:players", async (event, id) => {
+    if (event.sender !== mainWin?.webContents || typeof id !== "string" || !/^[0-9-]{7,48}$/.test(id)) throw Error("无效的展示请求");
+    const url = new URL(DEV_URL || APP_ORIGIN + "/index.html");
+    url.searchParams.set("players", id);
+    if (!playerWin || playerWin.isDestroyed()) {
+      const win = new BrowserWindow({
+        ...initialPanelBounds("players", {w:1040,h:560}),
+        title:"战斗数据 · 玩家展示", autoHideMenuBar:true, show:false,
+        webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,backgroundThrottling:false}
+      });
+      playerWin = win;
+      hardenWindow(win);
+      win.on("close", () => savePanelBounds("players",win));
+      win.on("closed", () => { if (playerWin === win) playerWin = null; });
+    }
+    const win = playerWin;
+    if (win.webContents.getURL() !== url.href) await win.loadURL(url.href);
+    if (win.isDestroyed()) return;
+    if (win.isMinimized()) win.restore();
+    win.show();
+  });
   // 主窗口 → 主进程：拖出 / 收回 / 刷新后恢复「已拖出」状态
   ipcMain.handle("ff:panel-open", (_event, id, rect) => openPanel(id, rect));
   ipcMain.handle("ff:panel-list", () => [...panelWins.keys()].filter(id => !isPin(id)));

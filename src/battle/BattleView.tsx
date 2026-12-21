@@ -1,3 +1,4 @@
+import { PlayerControls, usePlayerDisplay } from "./PlayerDisplay";
 import { paintedColors } from "./colorLegend";
 import { terrainLegend } from "./terrainLegend";
 // 遭遇视图：地图铺满内容区，先攻栏 / 左栏(桌面工具·回合栏) / 右栏棋子栏 / 底部战斗数据四块改为可拖拽悬浮窗（位置与尺寸会记忆）；
@@ -244,6 +245,8 @@ export default function BattleView(props: BattleViewProps) {
   } = props;
 
   /** 全员数据栏是否展开填满地图区（展开后浮窗隐藏，覆盖地图） */
+  const {choice, present} = usePlayerDisplay(stage === "run",combatants,turnOrder,turnIndex,round);
+  const playerControls = <PlayerControls list={combatants} choice={choice} present={present} />;
   const [rosterExpanded, setRosterExpanded] = useState(false);
   /** 怪物 / 角色详情各自记住最近查看的棋子：分处两侧时可同时展示，互不覆盖 */
   const [lastMonsterCid, setLastMonsterCid] = useState<string | null>(null);
@@ -542,6 +545,9 @@ export default function BattleView(props: BattleViewProps) {
       case "spendActionPoint":
         onSpendActionPoint();
         break;
+      case "present":
+        present(cmd.choice);
+        break;
       case "setSceneTool":
         onSetSceneTool(cmd.tool);
         break;
@@ -699,6 +705,7 @@ export default function BattleView(props: BattleViewProps) {
   const panelSnapshot: PanelSnapshot = useMemo(
     () => ({
       stage,
+      playerChoice: choice,
       combatants,
       selectedId,
       turnOrder,
@@ -727,7 +734,7 @@ export default function BattleView(props: BattleViewProps) {
       monsterToken,
       characterToken,
     }),
-    [stage, combatants, selectedId, turnOrder, turnIndex, round, autoActionBudget, hint, log, leftTab, leftSetupTab, sideTab, leftSetupTabs, rightSetupTabs, detailKeysBySide, onFieldCount, sceneTool, mapCols, mapRows, mapColor, colorHistory, colors, colorNotes, currentTerrain, terrainOpacity, monsters, teams, parties, charPool, monsterToken, characterToken],
+    [choice, stage, combatants, selectedId, turnOrder, turnIndex, round, autoActionBudget, hint, log, leftTab, leftSetupTab, sideTab, leftSetupTabs, rightSetupTabs, detailKeysBySide, onFieldCount, sceneTool, mapCols, mapRows, mapColor, colorHistory, colors, colorNotes, currentTerrain, terrainOpacity, monsters, teams, parties, charPool, monsterToken, characterToken],
   );
 
   // 有面板在外面才推快照（publishPanelSnapshot 内部限流，约 8 次/秒）
@@ -1037,7 +1044,7 @@ export default function BattleView(props: BattleViewProps) {
               baseZ={33}
               dock="bottom"
               className="es-float-win--roster"
-              headerActions={<RosterCopyButtons />}
+              headerActions={<>{playerControls}<RosterCopyButtons /></>}
               onClose={onToggleRoster}
               onDetach={bridge ? () => detachPanel("roster") : undefined}
             >
@@ -1060,6 +1067,7 @@ export default function BattleView(props: BattleViewProps) {
           {/* 展开态·全员数据：填满地图区（浮窗临时隐藏） */}
           {rosterExpanded && rosterOpen && combatants.length > 0 && (
             <div className="es-roster-expand">
+              <div className="player-expanded">{playerControls}玩家展示</div>
               <RosterPanel
                 combatants={combatants}
                 turnOrder={turnOrder}

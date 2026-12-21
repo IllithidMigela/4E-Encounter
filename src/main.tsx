@@ -1,3 +1,4 @@
+import { PlayerDisplay } from "./battle/PlayerDisplay";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
@@ -24,10 +25,11 @@ const isFlowLab = window.location.hash.startsWith("#flowlab");
 
 // 桌面版把悬浮面板拖出成独立窗口时，同一个 dist 会带 ?panel=<id> 打开：
 // 这些窗口只渲染那一块面板，数据由主窗口推送（见 battle/panelBridge.ts）。
+const playerId = new URLSearchParams(location.search).get("players");
 const panelKind = panelKindFromLocation();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
-    {panelKind ? <PanelWindow kind={panelKind} /> : isFlowLab ? <FlowLab /> : <App />}
+    {playerId ? <PlayerDisplay id={playerId} /> : panelKind ? <PanelWindow kind={panelKind} /> : isFlowLab ? <FlowLab /> : <App />}
   </StrictMode>,
 );

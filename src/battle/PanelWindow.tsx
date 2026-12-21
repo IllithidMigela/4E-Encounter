@@ -1,3 +1,4 @@
+import { PlayerControls } from "./PlayerDisplay";
 import {undoKey} from "./undoKey";
 // 面板独立窗口：与主窗口加载同一份 dist，只渲染被拖出的那一块面板。
 //
@@ -217,6 +218,7 @@ export default function PanelWindow({ kind }: Props) {
           onClick={() => setCompact(value => !value)}>
           <span className="material-symbols-outlined">{compact ? "open_in_full" : "close_fullscreen"}</span>
         </button>
+        <PlayerControls list={snap.combatants} choice={snap.playerChoice} present={choice=>send({type:"present", choice})} />
         <RosterCopyButtons />
         <button className="es-float-btn" title="收回主窗口" onClick={() => getPanelBridge()?.dockSelf()}>
           <span className="material-symbols-outlined">open_in_browser</span>

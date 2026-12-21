@@ -1,3 +1,4 @@
+import type { Selection } from "./playerRoster";
 import type { TerrainKey } from "./terrainLegend";
 // 桌面版「面板独立窗口」桥（渲染层侧）。
 //
@@ -30,6 +31,7 @@ export type DetailKey = "monsterDetail" | "characterDetail";
 export interface PanelSnapshot {
   /** 只有 run 阶段才会有面板窗口 */
   stage: "manage" | "run";
+  playerChoice: Selection | null;
   combatants: Combatant[];
   selectedId: string | null;
   turnOrder: string[];
@@ -68,6 +70,7 @@ export interface PanelSnapshot {
 
 /** 面板窗口 → 主窗口：一次用户操作 */
 export type PanelCommand =
+  | { type: "present"; choice: Selection | null }
   | { type: "select"; cid: string }
   | { type: "rollInitiative" }
   | { type: "manualInitiative" }
@@ -117,6 +120,7 @@ export interface DesktopBridge {
   onPins(cb: (ids: string[]) => void): () => void;
   pinned(): Promise<string[]>;
   closePins(): void;
+  openPlayers?(id: string): Promise<void>;
   openPanel(id: PanelKind, rect: PanelRect): Promise<boolean>;
   closePanel(id: PanelKind): void;
   openPanels(): Promise<PanelKind[]>;

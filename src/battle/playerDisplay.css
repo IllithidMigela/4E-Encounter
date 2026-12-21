@@ -1,0 +1,28 @@
+.player-options {
+  margin:auto; width:min(520px,94vw); max-height:90vh; padding:18px 18px 0;
+  border:0; border-radius:14px; color:#202d43; background:#f6f8fc;
+  box-shadow:0 15px 56px #16244044; font:14px/1.5 system-ui;
+}
+.player-options::backdrop {background:#12213b66}
+.player-options h2 {margin:0;font-size:18px}
+.player-options p {font-size:13px;color:#536079;margin:6px 0 12px}
+.player-options section {padding:12px;margin:10px 0;background:white;border:1px solid #d8deea;border-radius:10px}
+.player-options button {cursor:pointer;border:none;color:#355380;background:#eaf0fa;padding:6px 12px;border-radius:16px;font:inherit}
+.player-options button:hover {filter:brightness(.94)}
+.player-options section button {font-size:12px;padding:2px 10px;margin-left:10px}
+.player-options label {display:flex;align-items:center;gap:5px;cursor:pointer;overflow-wrap:anywhere}
+.player-options input {accent-color:#405f98;margin:0}
+.player-picks {display:flex;flex-wrap:wrap;gap:6px 14px;margin:10px 0}
+.player-fields {display:grid;grid-template-columns:repeat(auto-fit,minmax(94px,1fr));gap:6px;border-top:1px solid #e0e5ee;padding-top:10px}
+.player-options footer {position:sticky;bottom:0;display:flex;align-items:center;justify-content:flex-end;flex-wrap:wrap;gap:6px;background:#f6f8fc;padding:10px 0}
+.player-options .player-primary {background:#405f98;color:white}
+.player-expanded {display:flex;align-items:center;gap:4px;font-size:13px}
+.player-screen {height:100vh;overflow:auto;background:#f5f7fc;color:#223047;font:clamp(15px,1.7vw,24px)/1.45 system-ui;font-variant-numeric:tabular-nums}
+.player-screen header {display:flex;justify-content:space-between;background:#344f82;color:#fff;padding:.8em 1.1em;font-weight:600}
+.player-screen table {width:100%;border-collapse:collapse;text-align:left}
+.player-screen th,.player-screen td {padding:.7em .8em;border-bottom:1px solid #dce2ee;min-width:4em;overflow-wrap:anywhere}
+.player-screen th:first-child {min-width:8em;max-width:18em}
+.player-screen thead {position:sticky;top:0;background:#e3eaf6;color:#405982}
+.player-screen tbody tr:nth-child(odd) {background:white}
+.player-screen tbody tr.acting {background:#d3e6ff;color:#113b78;box-shadow:inset 5px 0 #356ed0}
+.player-screen p {text-align:center;margin:20vh auto;color:#536079}
