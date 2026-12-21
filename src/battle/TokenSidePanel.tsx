@@ -1,3 +1,4 @@
+import { MonsterCardEditor } from "./MonsterCardEditor";
 import { getPanelBridge } from "./panelBridge";
 // 棋子栏（右栏）：场景（图标+规则+万律出）/ 怪物与角色（复用 SidePanel 属性块；角色右上角「打开角色卡」+ 车卡器速览面板）
 import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
@@ -47,11 +48,13 @@ const SCENE_RULE_KW: Record<string, string> = {
 
 export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onSelectAttack, onOpenCharacter, onOpenRules, emptyText }: Props) {
   /** 棋子栏顶部改名：内联编辑当前棋子名字（PC 同时同步速览角色名） */
+  const [editCid,setEditCid] = useState<string>();
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const cancelRenameRef = useRef(false);
 
   useEffect(() => {
+    setEditCid(undefined);
     setRenaming(false);
     setNameDraft(c?.name ?? "");
     cancelRenameRef.current = false;
@@ -130,7 +133,10 @@ export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onAp
               title="在独立窗口查看这只怪物" aria-label="独立查看怪物"
               onClick={() => void getPanelBridge()?.pinMonster?.(c.cid)}>open_in_new</button>
           )}
+          {c.kind==="monster" && c.rawText && <button className="es-side-namebar-edit"
+            style={{marginLeft:"auto"}} title="编辑整张怪物卡" onClick={()=>setEditCid(c.cid)}>编辑</button>}
           <button
+            style={c.kind==="monster" && c.rawText ? {marginLeft:0} : undefined}
             className="es-side-namebar-edit"
             title="修改棋子名字（不影响先攻、绑定等引用）"
             onClick={() => {
@@ -149,6 +155,7 @@ export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onAp
   return (
     <div className="es-token-side">
       {nameBar}
+      {editCid===c.cid && <MonsterCardEditor c={c} close={()=>setEditCid(undefined)} save={patch=>onPatchCid(c.cid,patch)}/> }
       {c.kind === "pc" && c.rawChar ? (
         <>
           <button className="es-open-char" onClick={() => onOpenCharacter(c)} title="打开角色卡">

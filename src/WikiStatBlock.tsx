@@ -141,8 +141,10 @@ export default function WikiStatBlock({ c, onPatch, onSelectAttack, onRemove, re
     const map = new Map<number, AttackOption>();
     blocks.forEach((b, i) => {
       if (b.type === "power" && b.canAttack) {
-        const text = stripText(b.html);
-        const hit = c.attacks.find((a) => text.startsWith(a.name) || text.includes(a.name));
+        const text = stripText(b.html.replace(/<span class="material-symbols-outlined wst-ico">[^<]*<\/span>/g, "")).split("✦")[0].trim();
+        const available = c.attacks.filter(a => ![...map.values()].includes(a));
+        const hit = available.find(a => text === a.name) ??
+          available.filter(a => text.includes(a.name)).sort((a,b) => b.name.length-a.name.length)[0];
         if (hit) map.set(i, hit);
       }
     });

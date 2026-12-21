@@ -4656,9 +4656,13 @@ export default function App() {
           pushLog("当前操作尚未结束，怪物效果未保存。", "warn");
           return;
         }
-        beginUndo(round, turnOrder[turnIndex], actor.name + " · 编辑效果");
+        beginUndo(round, turnOrder[turnIndex], actor.name + " · 编辑怪物卡");
         snapBefore(cid);
-        patchCombatant(cid, c => ({...c, ...patch}));
+        patchCombatant(cid, c => {
+          const next = {...c, ...patch};
+          syncBloodied(next);
+          return next;
+        });
         commitUndo();
         return;
       }

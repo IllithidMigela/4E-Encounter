@@ -21,7 +21,7 @@ export function editMonsterEffect(c: CombatantStats, start: number, source: stri
   for (let i=0; i<after.length; i++) {
     const a = after[i];
     if (a.effectText === before[i].effectText) continue;
-    const index = attacks.findIndex(old => old.key.endsWith(a.key.slice("local".length)));
+    const index = attacks[i]?.name === a.name ? i : attacks.findIndex(old => old.name === a.name && old.key.endsWith(a.key.slice("local".length)));
     const slot = index >= 0 ? index : attacks[i]?.name === a.name ? i : -1;
     if (slot < 0) return null;
     // Keep encounter identity (usage, recharge) and leave unrelated attacks untouched.
