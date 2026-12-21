@@ -1,0 +1,14 @@
+.ff-augment {
+  width: min(550px, 88vw); max-height: 78vh; overflow: auto;
+  background: #f8faff; color: #182741; border: 0; padding: 18px;
+  border-radius: 14px; box-shadow: 0 18px 54px #10203944;
+}
+.ff-augment::backdrop { background: #101a314f; }
+.ff-augment header { display: flex; align-items: center; justify-content: space-between; }
+.ff-augment .ff-augment-choice {
+  display: grid; grid-template-columns: auto 1fr; align-items: baseline;
+  text-align: left; width: 100%; margin-top: 12px; gap: 6px 14px; padding: 12px;
+  border: 1px solid #becce3; border-radius: 9px; color: #21335c; background: white; cursor: pointer;
+}
+.ff-augment .ff-augment-choice:is(:hover,:focus-visible) { border-color: #3758a1; background: #ebf1ff; }
+.ff-augment-choice small { grid-column: 1/-1; font-size: 13px; line-height: 1.5; color: #465571; }

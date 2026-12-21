@@ -1,3 +1,4 @@
+import { augmentChoices } from "./augment";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Entry } from "../4ebuild/data/types";
@@ -128,6 +129,29 @@ describe("遭遇速览威能",()=>{
   const library=(name:string)=>new Map((JSON.parse(readFileSync(new URL("../../public/data/categories/"+name+".json",import.meta.url),"utf8")) as Entry[]).map(e=>[e.id,e]));
   const powers=library("power"),items=library("equipment");
   const chain={...pcPowerToAttack(powers.get("双武器攻击 Dual Weapon Attack")!,glance)!,key:"basic-melee",range:"近战2"};
+  it("眼镜蛇打击各档独立选择目标和效果，共享使用次数",()=>{
+    const p=powers.get("眼镜蛇打击 Vicious Cobra Strike")!;
+    const [base,one,two]=augmentChoices(p).map(v=>encounterPower(v,glance,[chain]));
+    expect(base.range).toBe("近战2");
+    expect(base.effectText).not.toContain("邻近目标");
+    expect(one.effectText).toContain("邻近目标");
+    expect(one.effectText).not.toContain("同上");
+    expect(two.range).toBe("近程爆发1");
+    expect(two.target).toContain("敌人");
+    expect(two.effectText).not.toContain("邻近目标");
+    expect(two.attack).toBe(base.attack);
+    expect(two.key).toBe(base.key);
+    expect(two.name).toContain("强化2");
+  });
+  it("扫描威能库，包括粗体表格标题，每档可独立转换",()=>{
+    let count=0;
+    for(const p of powers.values()){
+      const variants=augmentChoices(p);
+      if(variants.length) count++;
+      for(const v of variants) expect(encounterPower(v,glance,[chain]).name).toBe(v.name);
+    }
+    expect(count).toBeGreaterThan(225);
+  });
   const use=(id:string)=>encounterPower(powers.get(id)!,glance,[chain]);
   it("双武器攻击沿用副手数值并保留威能身份",()=>{
     const off={...chain,key:"basic-offhand",attack:18,damageExpr:"2d4+13"};

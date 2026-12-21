@@ -9,6 +9,8 @@ import OverviewView from "../4ebuild/OverviewView";
 import { useGlance } from "../4ebuild/overview/derive";
 import type { Entry } from "../4ebuild/data/types";
 import { migrateCharacter, type Character, type DefenseKey } from "../4ebuild/sheet/character";
+import "./augment.css";
+import { augmentChoices } from "./augment";
 import { encounterPower } from "./pcPower";
 import { defModOf } from "../engine";
 import ThemeScope from "../carbuild/ThemeScope";
@@ -297,11 +299,21 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
   const glance = useGlance(char);
   const onSelectRef = useRef(onSelectAttack);
   onSelectRef.current = onSelectAttack;
+  const [choice,setChoice] = useState<{cid:string; name:string; options:AttackOption[]}>();
+  const chooser = useRef<HTMLDialogElement>(null);
+  useEffect(()=>{
+    if (choice && choice.cid===c.cid) chooser.current?.showModal();
+    else setChoice(undefined);
+  },[choice,c.cid]);
   const usePower = useCallback((p: Entry) => {
-    const a = encounterPower(p,glance,c.attacks,c.char?.equipmentNames);
-    if (!a) return;
-    onSelectRef.current(c.cid, a);
-  }, [glance, c.cid,c.attacks,c.char?.equipmentNames]);
+    const convert=(entry:Entry)=>encounterPower(entry,glance,c.attacks,c.char?.equipmentNames);
+    const variants=augmentChoices(p);
+    if (variants.length) {
+      setChoice({cid:c.cid,name:p.name,options:variants.map(convert)});
+      return;
+    }
+    onSelectRef.current(c.cid,convert(p));
+  }, [glance,c.cid,c.attacks,c.char?.equipmentNames]);
 
   // D-065：把战斗效果里的防御修正（effects[].defMods，如 AC-2）显示到速览的「临时加值」上。
   // 只显示、不写回角色卡；只注入非零项，未受影响的防御仍用角色卡上的手动临时加值。
@@ -317,6 +329,20 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
   return (
     <div className="es-4e es-token-glance">
       <ThemeScope>
+        {choice?.cid===c.cid && <dialog className="ff-augment" ref={chooser}
+          aria-label="选择强化档位" onCancel={()=>setChoice(undefined)}>
+          <header><strong>{choice.name} · 选择强化档位</strong>
+            <button type="button" onClick={()=>setChoice(undefined)}>取消</button></header>
+          {choice.options.map((option,i)=><button className="ff-augment-choice" key={i}
+            onClick={()=>{
+              setChoice(undefined);
+              onSelectRef.current(c.cid,option);
+            }}>
+            <strong>{option.name.slice(choice.name.length+3)}</strong>
+            <span>{option.range} · {option.target}</span>
+            <small>{option.effectText}</small>
+          </button>)}
+        </dialog>}
         <OverviewView layout="single" char={char} setChar={setChar} onUsePower={usePower} battleUsage={{hover:p=>onPreview?.(p?encounterPower(p,glance,c.attacks,c.char?.equipmentNames):null),counts:c.powerUses??{},restore:key=>onPatchCid(c.cid,{powerUses:{...c.powerUses,[key]:0}})}} defTempOverride={defTempOverride} />
       </ThemeScope>
     </div>
