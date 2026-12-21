@@ -103,7 +103,7 @@ interface Props {
   aim: { attackerId: string; attack: AttackOption } | null;
   aimOrigin: Point | null;
   aimSel: string[];
-  aimArea: { cells: Set<string>; label: string } | null;
+  aimArea: { cells: Set<string>; label: string; candidates?:string[] } | null;
   /** 当前展示的灵气（灵气N，环绕持有者自身）：在地图上高亮填满区域 */
   auraView: { attackerId: string; attack: AttackOption; radius: number } | null;
   /** 已放置的区域效果 / 墙（批 2b-3：zone=青绿覆盖；wall=青绿描边石纹，与普通障碍区分） */
@@ -1769,7 +1769,14 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
             <option value="charge">近战基本攻击</option><option value="chargeRush">冲撞</option>
           </select>}
           <span className="es-aim-label">{aimView?.label ?? "…"}</span>
-          {aimSel.length > 0 && (
+          {aimArea?.candidates && <><span>范围复核 · 已选 {aimSel.length}/{aimArea.candidates.length}</span>
+            <div className="es-aim-strip">{aimArea.candidates.map(id=>{
+              const c=combatants.find(t=>t.cid===id), selected=aimSel.includes(id);
+              return c && <button type="button" key={id} aria-pressed={selected} className="es-aim-chip"
+                style={selected?undefined:{opacity:.68,textDecoration:"line-through"}} onClick={()=>onRemoveAimSel(id)}>
+                {selected?"✓ ":"＋ "}{c.name}{seqOf.has(id)?" #"+seqOf.get(id):""}</button>;
+            })}</div></>}
+          {!aimArea?.candidates && aimSel.length > 0 && (
             <div className="es-aim-strip">
               {aimSel.map((cid) => {
                 const c = combatants.find((x) => x.cid === cid);
@@ -1807,12 +1814,12 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
               })}
             </div>
           )}
-          {aimSel.length > 0 && aimSpec && (
+          {!aimArea?.candidates && aimSel.length > 0 && aimSpec && (
             <span className="es-aim-selected">
               已选：{aimSel.length}/{aimSpec.max}
             </span>
           )}
-          {aimSpec && aimSel.length >= aimSpec.min && aimSel.length < aimSpec.max && (
+          {aimSpec && aimSel.length >= aimSpec.min && (aimArea?.candidates || aimSel.length < aimSpec.max) && (
             <button
               className="es-aim-confirm"
               onClick={(e) => {

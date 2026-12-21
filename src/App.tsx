@@ -476,7 +476,7 @@ export default function App() {
   // 多目标威能（如 一个或两个生物）已点选的目标 cid 列表
   const [aimSel, setAimSel] = useState<string[]>([]);
   // 选择性近程/区域威能：已确定的效果区域（供地图高亮 + 继续点选目标）
-  const [aimArea, setAimArea] = useState<{ cells: Set<string>; label: string; anchor?:Point } | null>(null);
+  const [aimArea, setAimArea] = useState<{ cells: Set<string>; label: string; anchor?:Point; candidates?:string[] } | null>(null);
   /** 当前展示的灵气（灵气N）：地图高亮环绕持有者的填满区域 */
   const [auraView, setAuraView] = useState<{ attackerId: string; attack: AttackOption; radius: number } | null>(null);
   const [pendingAttack, setPendingAttack] = useState<{
@@ -1934,6 +1934,10 @@ export default function App() {
   // 目标清单条：移除一个已选目标（点已选目标=取消选中的快捷入口）
   const onRemoveAimSel = useCallback(
     (cid: string) => {
+      if(aimArea?.candidates?.includes(cid)){
+        setAimSel(prev=>prev.includes(cid)?prev.filter(id=>id!==cid):[...prev,cid]);
+        return;
+      }
       setAimSel((prev) => prev.filter((id) => id !== cid));
       const c = combatants.find((x) => x.cid === cid);
       if (c) {
@@ -1944,7 +1948,7 @@ export default function App() {
         if (o) pushLog(`${o.name} 已从目标列表移除。`, "normal");
       }
     },
-    [combatants, objects, pushLog],
+    [combatants, objects, pushLog,aimArea],
   );
 
   const extraPick=useRef<((cid:string)=>void)|null>(null);
@@ -1966,6 +1970,19 @@ export default function App() {
         return;
       }
 
+      if(aimArea?.candidates){
+        const clicked=occupantAt(x,y);
+        if(clicked && aimArea.candidates.includes(clicked.cid))onRemoveAimSel(clicked.cid);
+        else pushLog("点击高亮范围内的候选目标切换，或取消瞄准重新选区。","normal");
+        return;
+      }
+      const reviewArea=(affected:Combatant[],anchor:Point,cells:Set<string>)=>{
+        if(!manual || affected.length<2)return false;
+        const candidates=affected.map(c=>c.cid);
+        setAimSel(candidates);
+        setAimArea({anchor,cells,candidates,label:"范围目标复核"});
+        return true;
+      };
       // 以空格为目标的召唤和幻术先选落点，手动记录坐标，不对地块做攻击判定。
       if(aim.attack.key.startsWith("pcp-") && aim.attack.attack===null && /未被占据的|未占据的/.test(aim.attack.target+aim.attack.effectText)){
         const cell={x,y};
@@ -2133,6 +2150,7 @@ export default function App() {
           return;
         }
         if (spec.forced) {
+          if(reviewArea(affected,origin,cells))return;
           const rangeText = `${pr.areaKind === "blast" ? `近程冲击 ${pr.dist}` : `近程爆发 ${pr.dist}`}，影响 ${affected.length} 个目标`;
           settleAttack(attacker, aim.attack, affected.map((c) => c.cid), rangeText, origin, cells);
           return;
@@ -2186,6 +2204,7 @@ export default function App() {
         return;
       }
       if (spec.forced) {
+        if(reviewArea(affected,center,acells))return;
         const rangeText = `区域爆发 ${pr.areaSize ?? pr.dist}，中心距攻击者 ${centerDist} 格，影响 ${affected.length} 个目标`;
         settleAttack(attacker, aim.attack, affected.map((c) => c.cid), rangeText, center);
         return;
@@ -2221,7 +2240,7 @@ export default function App() {
       setAimArea({ anchor:center, cells: acells, label: `区域爆发 ${pr.areaSize ?? pr.dist}` });
       pushLog(`已确定区域，点击区域内的目标生物（目标词条：${aim.attack.target}）。`, "normal");
     },
-    [manual, turnOrder, turnIndex, aim, aimOrigin, aimArea, aimSel, combatants, obstacles, chasm, water, mapCols, mapRows, occupantAt, pushLog, settleAttack, difficult, paySlot, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, round, objects, writeEconomy],
+    [manual, onRemoveAimSel, turnOrder, turnIndex, aim, aimOrigin, aimArea, aimSel, combatants, obstacles, chasm, water, mapCols, mapRows, occupantAt, pushLog, settleAttack, difficult, paySlot, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, round, objects, writeEconomy],
   );
 
   const paintTerrain = useCallback(

@@ -92,7 +92,7 @@ export interface BattleViewProps {
   aim: { attackerId: string; attack: AttackOption } | null;
   aimOrigin: Point | null;
   aimSel: string[];
-  aimArea: { cells: Set<string>; label: string } | null;
+  aimArea: { cells: Set<string>; label: string; candidates?:string[] } | null;
   /** 当前展示的灵气（灵气N）：地图高亮环绕持有者的填满区域 */
   auraView: { attackerId: string; attack: AttackOption; radius: number } | null;
   /** 已放置的区域效果 / 墙（批 2b-3：地图青绿渲染） */

@@ -58,7 +58,7 @@ export function TurnTasks({actor,round,apply}:{actor:Combatant;round:number;appl
   const rows=tasks(actor,round);
   return <>{(["start","end"] as const).map(at=>{
     const group=rows.filter(t=>t.at===at);
-    return group.length>0 && <section key={at}><b>{at==="start"?"回合开始":"回合结束"} · {actor.name}　HP {actor.hp}/{actor.maxHp}</b>
+    return group.length>0 && <section key={at}><b>{at==="start"?"回合开始":"回合结束"} · {actor.name}　{!actor.rosterHidden && "HP "+actor.hp+"/"+actor.maxHp}</b>
       {group.map(t=><div key={t.id} className="manual-task"><span>{t.label}</span>
         {t.amount!==undefined?<form onSubmit={e=>{e.preventDefault();apply(t,String(new FormData(e.currentTarget).get("n")))}}>
           <input name="n" aria-label="最终数值" type="number" required min="0" max="999999" defaultValue={t.amount}/>

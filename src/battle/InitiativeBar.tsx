@@ -113,7 +113,7 @@ export default function InitiativeBar({ turnOrder, turnIndex, round, combatants,
                   {number && <span className="es-token-seq">{number}</span>}
                   <span className="es-init-name">{c?.name ?? cid}</span>
                   {c && (
-                    <span className="es-init-hp">{c.hp <= 0 ? "死亡" : c.hp + "/" + c.maxHp}</span>
+                    <span className="es-init-hp">{c.rosterHidden ? "—" : c.hp <= 0 ? "死亡" : c.hp + "/" + c.maxHp}</span>
                   )}
                 </button>
               );
