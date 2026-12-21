@@ -134,7 +134,7 @@ export interface BattleViewProps {
   onPickAttack: (cid: string, attack: AttackOption) => void;
   onPatch: (patch: Partial<Combatant>) => void;
   /** 按 cid 打补丁（棋子栏速览写回：不依赖当前选中） */
-  onPatchCid: (cid: string, patch: Partial<Combatant>) => void;
+  onPatchCid: (cid: string, patch: Partial<Combatant>, groupValues?: string[]) => void;
   /** 战斗数据栏右键修改先攻总值（已掷先攻时同步重排轮序） */
   onSetInitiative: (cid: string, total: number) => void;
   onApplyDamage: (n: number) => void;
@@ -424,6 +424,7 @@ export default function BattleView(props: BattleViewProps) {
   const characterToken = placePc ?? combatants.find((c) => c.cid === lastPcCid) ?? null;
   /** 怪物 / 角色详情面板（按面板设置渲染到左栏或右栏的标签页） */
   const detailPaneProps = {
+    combatants,
     onPatch,
     onPatchCid,
     onApplyDamage,
@@ -605,7 +606,7 @@ export default function BattleView(props: BattleViewProps) {
         onToggleCondition(cmd.cid, cmd.k);
         break;
       case "patchCid":
-        onPatchCid(cmd.cid, cmd.patch);
+        onPatchCid(cmd.cid, cmd.patch, cmd.groupValues);
         break;
       case "setInitiative":
         onSetInitiative(cmd.cid, cmd.total);

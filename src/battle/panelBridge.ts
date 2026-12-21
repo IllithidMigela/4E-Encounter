@@ -98,7 +98,7 @@ export type PanelCommand =
   | { type: "damageTo"; cid: string; n: number }
   | { type: "healTo"; cid: string; n: number }
   | { type: "toggleCondition"; cid: string; k: ConditionKey }
-  | { type: "patchCid"; cid: string; patch: Partial<Combatant> }
+  | { type: "patchCid"; cid: string; patch: Partial<Combatant>; groupValues?: string[] }
   | { type: "setInitiative"; cid: string; total: number }
   | { type: "remove"; cid: string }
   | { type: "openCharacter"; c: Combatant }

@@ -60,12 +60,12 @@ export default function PanelWindow({ kind }: Props) {
 
   /** 详情面板（怪物 / 角色）：所有动作都发 cid，主窗口按 cid 落在同一只棋子上 */
   const detailPane = (c: Combatant | null, emptyText: string) => (
-    <TokenSidePanel
+    <TokenSidePanel combatants={snap.combatants}
       c={c}
       sceneTool={c ? null : snap.sceneTool}
       emptyText={emptyText}
       onPatch={(patch) => c && send({ type: "patchCid", cid: c.cid, patch })}
-      onPatchCid={(cid, patch) => send({ type: "patchCid", cid, patch })}
+      onPatchCid={(cid, patch, groupValues) => send({ type: "patchCid", cid, patch, groupValues })}
       onApplyDamage={(n) => c && send({ type: "damageTo", cid: c.cid, n })}
       onApplyHeal={(n) => c && send({ type: "healTo", cid: c.cid, n })}
       onUseSurge={() => c && send({ type: "useSurge", cid: c.cid })}

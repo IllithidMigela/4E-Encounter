@@ -1,5 +1,5 @@
 import { expect,it } from "vitest";
-import { cardFields,applyCard } from "./monsterCardEdit";
+import { cardFields,applyCard,applyGroupCard } from "./monsterCardEdit";
 import { parseCreature } from "./monsterParse";
 
 const sourceText = `<div class=creature>
@@ -24,4 +24,16 @@ it("批量改属性保留已损生命且不改原卡",()=>{
   expect(patch).toMatchObject({hp:77,maxHp:180,ac:29});
   expect(c.ac).toBe(24);
   expect(()=>applyCard(c,fields,fields.map(f=>f.label==="威能名称"?"":f.value))).toThrow();
+});
+
+it("批量改名和调整生命上限保留各自伤势、防御及威能键",()=>{
+  const other={...c,hp:34,ac:29,attacks:c.attacks.map(a=>({...a,key:"other-"+a.key}))};
+  const values=fields.map(f=>f.label==="生命值"?"180":f.label==="怪物名称"?"斧骑士":f.value);
+  const [first,second]=applyGroupCard({...c,hp:c.maxHp},[{...c,hp:c.maxHp},other],values);
+  expect(first).toMatchObject({name:"斧骑士",maxHp:180,hp:180});
+  expect({...other,...second}).toMatchObject({name:"斧骑士",maxHp:180,hp:34,ac:29});
+  expect(second.attacks?.[0].key).toBe(other.attacks[0].key);
+});
+it("同名怪物威能不匹配时不套用错误的字段",()=>{
+  expect(()=>applyGroupCard(c,[c,{...c,rawText:sourceText.replace("爪击","斧击")}],fields.map(f=>f.value))).toThrow("威能名称不同");
 });

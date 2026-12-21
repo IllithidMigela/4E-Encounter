@@ -114,3 +114,19 @@ export function applyCard(c: CombatantStats, fields:Field[], values:string[]) {
   }
   return {...patch,rawText,attacks};
 }
+
+// 按各自的原卡重算差异，保留个体属性、威能键和当前生命值。
+export function applyGroupCard(actor: CombatantStats, targets: CombatantStats[], values: string[]) {
+  const source = cardFields(actor);
+  if (source.length !== values.length) throw Error("怪物卡已变化，请重新编辑。");
+  return targets.map(target => {
+    const fields = cardFields(target);
+    if (!target.rawText || fields.length !== source.length ||
+        fields.some((f,i) => f.label !== source[i].label ||
+          (f.label === "威能名称" && f.value !== source[i].value))) {
+      throw Error("同名棋子的卡片结构或威能名称不同，未批量修改。可单独保存当前棋子。");
+    }
+    return applyCard(target, fields, fields.map((f,i) =>
+      source[i].value === values[i] ? f.value : values[i]));
+  });
+}

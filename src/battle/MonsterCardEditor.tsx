@@ -1,10 +1,10 @@
 import { ICON_MAP } from "../WikiStatBlock";
 import { useEffect, useRef, useState } from "react";
-import { applyCard, cardFields } from "../monsterCardEdit";
+import { applyCard, applyGroupCard, cardFields } from "../monsterCardEdit";
 import type { Combatant } from "../types";
 import "./monsterCard.css";
 
-export function MonsterCardEditor({c,close,save}:{c:Combatant;close:()=>void;save:(p:Partial<Combatant>)=>void}) {
+export function MonsterCardEditor({c,combatants,close,save}:{c:Combatant;combatants:Combatant[];close:()=>void;save:(p:Partial<Combatant>, groupValues?:string[])=>void}) {
   const dialog=useRef<HTMLDialogElement>(null);
   const [source]=useState(c.rawText);
   const [fields]=useState(()=>cardFields(c));
@@ -15,10 +15,14 @@ export function MonsterCardEditor({c,close,save}:{c:Combatant;close:()=>void;sav
     el.showModal();
     return ()=>el.close();
   },[]);
-  function commit(){
+  const targets = combatants.filter(x => x.kind === "monster" && x.name === c.name);
+  const unchanged = values.every((v,i)=>v===fields[i].value);
+  function commit(group = false){
     if (source!==c.rawText) return setError("怪物卡已在其他窗口更改，请取消后重新编辑。");
     try {
-      save(applyCard(c,fields,values));
+      const patch = applyCard(c,fields,values);
+      if (group) applyGroupCard(c, targets, values);
+      save(patch, group ? values : undefined);
       close();
     } catch(e) {setError(String(e instanceof Error ? e.message : e));}
   }
@@ -34,7 +38,7 @@ export function MonsterCardEditor({c,close,save}:{c:Combatant;close:()=>void;sav
       e.stopPropagation();
       if (!e.nativeEvent.isComposing && e.ctrlKey && e.key==="Enter") commit();
     }}>
-    <header><strong>编辑怪物卡</strong><small>仅修改当前棋子</small></header>
+    <header><strong>编辑怪物卡</strong><small>同名怪物 {targets.length} 枚（含当前）</small></header>
     <section>
       <div className="estk-wiki">
       {Array.from(rows,([row,indices])=>{
@@ -76,7 +80,9 @@ export function MonsterCardEditor({c,close,save}:{c:Combatant;close:()=>void;sav
     <footer>
       {error && <div role="alert" style={{color:"#ad342b",width:"100%"}}>{error}</div>}
       <button onClick={close}>取消</button>
-      <button disabled={values.every((v,i)=>v===fields[i].value)} onClick={commit}>保存修改</button>
+      <button disabled={unchanged || targets.length < 2} onClick={()=>commit(true)}
+        title="将本次修改应用于当前遭遇中所有同名怪物，含当前棋子">应用于同名棋子</button>
+      <button disabled={unchanged} onClick={()=>commit()}>仅保存当前</button>
     </footer>
   </dialog>;
 }

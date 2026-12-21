@@ -16,11 +16,12 @@ import "../4ebuild/sheet.css";
 import "../4ebuild/sheet-glance.css";
 
 interface Props {
+  combatants: Combatant[];
   c: Combatant | null;
   sceneTool: TerrainTool;
   onPatch: (patch: Partial<Combatant>) => void;
   /** 按 cid 打补丁（速览面板写回：切换棋子时旧棋子的冲刷不能写进新选中棋子） */
-  onPatchCid: (cid: string, patch: Partial<Combatant>) => void;
+  onPatchCid: (cid: string, patch: Partial<Combatant>, groupValues?: string[]) => void;
   onApplyDamage: (n: number) => void;
   onApplyHeal: (n: number) => void;
   onUseSurge: () => void;
@@ -46,7 +47,7 @@ const SCENE_RULE_KW: Record<string, string> = {
   dark: "黑暗",
 };
 
-export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onSelectAttack, onOpenCharacter, onOpenRules, emptyText }: Props) {
+export default function TokenSidePanel({ combatants, c, sceneTool, onPatch, onPatchCid, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onSelectAttack, onOpenCharacter, onOpenRules, emptyText }: Props) {
   /** 棋子栏顶部改名：内联编辑当前棋子名字（PC 同时同步速览角色名） */
   const [editCid,setEditCid] = useState<string>();
   const [renaming, setRenaming] = useState(false);
@@ -154,7 +155,7 @@ export default function TokenSidePanel({ c, sceneTool, onPatch, onPatchCid, onAp
   return (
     <div className="es-token-side">
       {nameBar}
-      {editCid===c.cid && <MonsterCardEditor c={c} close={()=>setEditCid(undefined)} save={patch=>onPatchCid(c.cid,patch)}/> }
+      {editCid===c.cid && <MonsterCardEditor combatants={combatants} c={c} close={()=>setEditCid(undefined)} save={(patch,values)=>onPatchCid(c.cid,patch,values)}/> }
       {c.kind === "pc" && c.rawChar ? (
         <>
           <button className="es-open-char" onClick={() => onOpenCharacter(c)} title="打开角色卡">

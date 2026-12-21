@@ -1,3 +1,4 @@
+import { applyGroupCard } from "./monsterCardEdit";
 import { readMapTexts, rotateMapTexts } from "./battle/mapTexts";
 import { readColorNotes, isCellColor } from "./battle/colorLegend";
 import { visionBetween } from "./battle/vision";
@@ -4647,11 +4648,33 @@ export default function App() {
   );
   /** 按 cid 打补丁（棋子栏速览面板写回：切换棋子时也要能把旧棋子的改动落盘，不能走 selectedId） */
   const onPatchCid = useCallback(
-    (cid: string, patch: Partial<Combatant>) => {
+    (cid: string, patch: Partial<Combatant>, groupValues?: string[]) => {
       if (patch.rawText !== undefined && patch.attacks) {
         const actor = combatants.find(c => c.cid === cid);
         if (!actor || actor.kind !== "monster" || undoRef.current) {
           pushLog("当前操作尚未结束，怪物效果未保存。", "warn");
+          return;
+        }
+        if (groupValues) {
+          const targets = combatants.filter(c => c.kind === "monster" && c.name === actor.name);
+          let changes;
+          try {
+            changes = applyGroupCard(actor, targets, groupValues);
+          } catch (error) {
+            pushLog(String(error), "warn");
+            return;
+          }
+          beginUndo(round, turnOrder[turnIndex], actor.name + " · 编辑同名怪物卡 × " + targets.length);
+          targets.forEach(c => snapBefore(c.cid));
+          const updates = new Map(targets.map((c,i) => [c.cid, changes[i]]));
+          setCombatants(prev => prev.map(c => {
+            const change = updates.get(c.cid);
+            if (!change) return c;
+            const next = { ...c, ...change };
+            syncBloodied(next);
+            return next;
+          }));
+          commitUndo();
           return;
         }
         beginUndo(round, turnOrder[turnIndex], actor.name + " · 编辑怪物卡");
