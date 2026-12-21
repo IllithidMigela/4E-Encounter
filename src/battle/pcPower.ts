@@ -1,3 +1,4 @@
+import { parseDiceExpr } from "../dice";
 // 车卡器角色威能 → 遭遇攻击选项（AttackOption）转换。
 // 角色（速览面板里的威能 chip）仅有 usage/展示数据，不带攻击行为；
 // 此模块把威能条目的 details 表格（目标/攻击/命中/效果…）解析成可进入地图瞄准→攻击结算条的 AttackOption，
@@ -243,7 +244,7 @@ export function itemPowers(item:Entry,library?:Map<string,Entry>):Entry[]{
   });
 }
 
-export function encounterPower(p:Entry,d:GlanceData,basics:AttackOption[]):AttackOption{
+export function encounterPower(p:Entry,d:GlanceData,basics:AttackOption[],equipment:string[]=[]):AttackOption{
   const melee=basics.find(a=>a.key==="basic-melee");
   const ranged=basics.find(a=>a.key==="basic-ranged");
   const raw=(p.range||p.fields?.range||"").replace(/\s/g,"");
@@ -252,7 +253,17 @@ export function encounterPower(p:Entry,d:GlanceData,basics:AttackOption[]):Attac
   const range=/^近战(武器)?$/.test(raw)||(/特殊/.test(raw)&&/近战基本攻击命中/.test(text)) ? melee?.range??"近战1"
     : /^远程(武器)?$/.test(raw)?ranged?.range??"远程10":raw||"自身";
   const base=pcPowerToAttack(p,d);
-  if(base)return {...base,range,effectText:text||base.effectText};
+  if(base) {
+    const off=basics.find(a=>a.key==="basic-offhand");
+    if (off && p.id==="双武器攻击 Dual Weapon Attack") {
+      return {...base,range:off.range,attack:off.attack,damageExpr:off.damageExpr,effectText:text||base.effectText};
+    }
+    const gloves=base.defense==="will" && equipment.some(id=>/^辉煌手套/.test(id));
+    const dice=gloves ? parseDiceExpr(base.damageExpr) : null;
+    const bonus=(dice?.bonus??0)+2;
+    const damageExpr=dice ? (dice.diceCount ? dice.diceCount+"d"+dice.diceSides+(bonus>=0?"+":"") : "")+bonus : base.damageExpr;
+    return {...base,range,effectText:text||base.effectText,damageExpr};
+  }
   if(melee && /对触发的敌人以此武器做一次近战基本攻击/.test(text))
     return {...melee,key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),effectText:text,freq:p.usageZh};
   return {key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),range,target:map["目标"]|| (/你和离你5格内的每个盟友/.test(text)?"你和每个盟友":range==="自身"?"自身":"一个生物"),

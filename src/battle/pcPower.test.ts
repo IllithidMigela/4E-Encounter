@@ -129,6 +129,17 @@ describe("遭遇速览威能",()=>{
   const powers=library("power"),items=library("equipment");
   const chain={...pcPowerToAttack(powers.get("双武器攻击 Dual Weapon Attack")!,glance)!,key:"basic-melee",range:"近战2"};
   const use=(id:string)=>encounterPower(powers.get(id)!,glance,[chain]);
+  it("双武器攻击沿用副手数值并保留威能身份",()=>{
+    const off={...chain,key:"basic-offhand",attack:18,damageExpr:"2d4+13"};
+    const p=powers.get("双武器攻击 Dual Weapon Attack")!;
+    expect(encounterPower(p,glance,[chain,off])).toMatchObject({key:"pcp-"+p.id,attack:18,damageExpr:"2d4+13",range:"近战2"});
+  });
+  it("辉煌手套只增强对意志的法术，合并为单一骰式",()=>{
+    const staff={...glance,attacks:[{ability:"int",total:15}],damages:[{ability:"int",total:12,dice:""}]} as GlanceData;
+    const spell=(def:string)=>encounterPower(power("标准动作","智力 vs. "+def,"1d8 + 智力调整值伤害"),staff,[],["辉煌手套"]);
+    expect(spell("意志")).toMatchObject({attack:15,damageExpr:"1d8+14"});
+    expect(spell("反射").damageExpr.replaceAll(" ","")).toBe("1d8+12");
+  });
   it("武器射程取刺链触及，不改变固定近战1",()=>{
     expect(use("双武器攻击 Dual Weapon Attack").range).toBe("近战2");
     expect(use("强力打击 Power Strike")).toMatchObject({attack:null,range:"近战2"});

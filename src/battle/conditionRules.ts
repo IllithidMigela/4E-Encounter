@@ -1,6 +1,6 @@
 // 状态 → 规则影响 的单一事实表（B2 / P0-6 / P0-9）。
 // 纯函数：只读 Combatant，不改状态；App / AttackDialog / 移动入口共用，避免各写一套分支。
-import type { Combatant, ConditionKey } from "../types";
+import type { AttackOption, Combatant, ConditionKey } from "../types";
 import { CONDITION_LABEL } from "../types";
 import { coverOf, sameTeam, tokenDistance } from "../engine";
 
@@ -203,4 +203,14 @@ export function attackAdjustmentsOf(input: AttackAdjustmentInput): { parts: Adju
   }
 
   return { parts, total: parts.reduce((s, p) => s + p.value, 0) };
+}
+
+/** 角色卡的条件加值独立于通用战斗优势，手填最终伤害时不再叠加。 */
+export function basicSituationalBonus(extra:AttackOption["conditionalBasic"], advantage:boolean,
+  target:Pick<Combatant,"hp"|"maxHp"|"bloodied">) {
+  return {
+    attack:advantage ? extra?.advAttack??0 : 0,
+    damage:(advantage ? extra?.advDamage??0 : 0) +
+      (target.hp<=target.bloodied && target.maxHp>1 ? extra?.bloodiedDamage??0 : 0)
+  };
 }

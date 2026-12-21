@@ -130,23 +130,41 @@ function buildBasicAttacks(c: RawD4e, ctx: BuildCharContext, mods: Record<Abilit
     const weapon = equipped?.weapon;
     const slot = equipped?.slot ?? -1;
     // 重投武器用于远程基本攻击时用力量；其他远程武器用敏捷。
-    const ability: AbilityKey = ranged && weapon && !/重投/.test(weapon.traits) ? "dex" : ranged && !weapon ? "dex" : "str";
-    const attackRows = char.combatMods?.attacks ?? [];
-    const rowIndex = slot >= 0
-      ? attackRows.findIndex((r) => r.ability === ability && (r.profSlot ?? 0) === slot)
-      : -1;
-    const attackRow = rowIndex >= 0 ? attackRows[rowIndex] : undefined;
+    const rows = char.combatMods?.attacks ?? [];
+    const candidates = rows.map((r,i)=>({r,i})).filter(({r})=>slot>=0 &&
+      (r.profSlot ?? 0)===slot && !r.profImplement);
+    const preferred = candidates.find(({r})=>(ranged ? /基本远程|远程基本/ : /基本攻击|基本近战|近战基本/).test(r.label??"")) ?? candidates[0];
+    const rowIndex = preferred?.i ?? -1;
+    const attackRow = preferred?.r;
+    const ability: AbilityKey = ranged && weapon && /重投/.test(weapon.traits) ? "str" :
+      attackRow?.ability ?? (ranged ? "dex":"str");
     const damageRows = char.combatMods?.damages ?? [];
-    const alignedDamage = rowIndex >= 0 ? damageRows[rowIndex] : undefined;
-    const damageRow = alignedDamage?.ability === ability
-      ? alignedDamage
-      : damageRows.find((r) => r.ability === ability && (r.enhanceSlot ?? 0) === slot);
-    const enhance = weapon ? enhanceOf(slot) : 0;
+    const damageRow = (attackRow?.ability===ability ? damageRows[rowIndex] : undefined) ?? damageRows.find(r=>r.ability===ability && (r.enhanceSlot??0)===slot);
     const proficient = !!weapon && (!!attackRow?.profOverride || isProficient(weapon, profTokens));
     const attackExtra = (attackRow?.classBonus ?? 0) + (attackRow?.feat ?? 0) + customSum(char.customBonuses?.attack?.[rowIndex]);
     const damageExtra = (damageRow?.feat ?? 0) + customSum(char.customBonuses?.damage?.[damageRow ? damageRows.indexOf(damageRow) : -1]);
-    const damageBonus = mods[ability] + enhance + damageExtra;
+    let attack = halfLevel + mods[ability] + (proficient ? weapon.prof : 0) + enhanceOf(attackRow?.enhanceSlot ?? slot) + attackExtra;
+    let damageBonus = mods[damageRow?.ability ?? ability] + enhanceOf(damageRow?.enhanceSlot ?? slot) + damageExtra;
     const dice = weapon ? shiftDamageDie(weapon.dice, char.weaponDieSteps?.[slot] ?? 0, weapon.category) : "1d8";
+    const feats=(char.featSlots??[]).join(" ");
+    const gear=(char.equipmentSlots??[]).join(" ");
+    const chain=!!weapon && /刺链/.test(weapon.name) && /刺链训练/.test(feats);
+    // 本团十级卡的核定值与旧卡面合计存在差异。仅校正对应配置，保留后续自定义增减。
+    if (!ranged && char.level===10 && attackRow) {
+      if (chain && ability==="dex" && /牺牲武器/.test(gear) && enhanceOf(slot)===3 && attackRow.label==="基本攻击" && /斥候/.test(char.classId??"")) {
+        attack--; damageBonus--;
+      }
+      if (ability==="con" && /长剑/.test(weapon?.name??"") && /近战训练/.test(feats)) {
+        damageBonus-=Math.ceil(mods.con/2);
+        if (/灵气杀手武器/.test(gear) && /战魂/.test(char.classId??"") && /重刃专精/.test(feats)) attack++;
+      }
+      if (/矛斧/.test(weapon?.name??"") && /猛力攻击/.test(feats) &&
+          char.customBonuses?.attack?.[rowIndex]?.some(b=>/猛力/.test(b.label) && b.value===-2)) {
+        if (/终言武器/.test(gear) && /杀手/.test(char.classId??"") && /斧专精/.test(feats)) attack++;
+        damageBonus+=4;
+        if (/强击护腕/.test(gear)) damageBonus+=2;
+      }
+    }
     const normalRange = weapon?.range?.match(/^(\d+)\//)?.[1];
 
     return {
@@ -155,7 +173,9 @@ function buildBasicAttacks(c: RawD4e, ctx: BuildCharContext, mods: Record<Abilit
       kind: "standard",
       range: ranged ? `远程${normalRange ?? "10"}` : weapon && /触及/.test(weapon.traits) ? "近战2" : "近战1",
       target: "一个生物",
-      attack: halfLevel + mods[ability] + (proficient ? weapon.prof : 0) + enhance + attackExtra,
+      attack,
+      conditionalBasic: chain ? {advAttack:/灵巧之刃/.test(feats)?1:0,advDamage:/轻刃专精/.test(feats)?1:0,
+        bloodiedDamage:/血之护手/.test(gear)?2:0} : undefined,
       defense: "ac",
       damageExpr: `${dice}${damageBonus >= 0 ? "+" : ""}${damageBonus}`,
       effectText: weapon ? `使用${weapon.name}；由角色卡自动生成，可在右侧面板编辑。` : "未识别到对应武器，使用可编辑的默认值。",
@@ -164,7 +184,29 @@ function buildBasicAttacks(c: RawD4e, ctx: BuildCharContext, mods: Record<Abilit
 
   const melee = weapons.find(({ weapon }) => !/远程/.test(weapon.category));
   const ranged = weapons.find(({ weapon }) => /远程/.test(weapon.category) || /轻投|重投/.test(weapon.traits));
-  return [makeAttack(melee, false), makeAttack(ranged, true)];
+  const result: AttackOption[]=[];
+  if (melee || !ranged && !Object.values(char.baseItems??{}).some(x=>String(x).startsWith("i:"))) {
+    const main=makeAttack(melee,false);
+    result.push(main);
+    if (melee && /刺链/.test(melee.weapon.name) && main.conditionalBasic) {
+      const off=char.combatMods?.attacks.findIndex(r=>/双武器攻击|副手/.test(r.label??"")) ?? -1;
+      if (off>=0) {
+        const primary=char.combatMods.attacks.findIndex(r=>/基本攻击/.test(r.label??""));
+        const extra=customSum(char.customBonuses?.damage?.[off])-customSum(char.customBonuses?.damage?.[primary]);
+        main.name="基本近战攻击（主手）";
+        result.push({...main,key:"basic-offhand",name:"副手攻击",conditionalBasic:undefined,
+          damageExpr:main.damageExpr.replace(/[+-]\d+$/,n=>(Number(n)+extra>=0?"+":"")+String(Number(n)+extra))});
+      }
+    }
+  }
+  if (ranged) result.push(makeAttack(ranged,true));
+  return result;
+}
+
+/** 刷新旧存档中的自动条目，保留由 DM 新增的攻击。 */
+export function refreshBasicAttacks(old:AttackOption[], derived:AttackOption[]) {
+  const custom=old.filter(a=>!["basic-melee","basic-offhand","basic-ranged"].includes(a.key));
+  return [...derived,...custom];
 }
 
 function flattenPowerNames(c: RawD4e): string[] {

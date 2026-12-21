@@ -63,7 +63,7 @@ import {
 } from "./engine";
 import type { CoverLevel, Point, TargetSpec } from "./engine";
 import { loadLibrary, parseMonsterLibrary } from "./data";
-import { buildCharacterCombatant, parseD4eJson, type BuildCharContext, type RawD4e } from "./characterParse";
+import { refreshBasicAttacks, buildCharacterCombatant, parseD4eJson, type BuildCharContext, type RawD4e } from "./characterParse";
 import { loadCategory } from "./4ebuild/data/loaders";
 import type { Entry } from "./4ebuild/data/types";
 import AttackDialog from "./AttackDialog";
@@ -932,10 +932,11 @@ export default function App() {
       if (
         s.level === p.level && s.ac === p.ac && s.fort === p.fort && s.ref === p.ref && s.will === p.will &&
         s.maxHp === p.maxHp && s.surgeValue === p.surgeValue && s.surges === p.surges &&
-        s.speed === p.speed && s.init === p.init
+        s.speed === p.speed && s.init === p.init &&
+        JSON.stringify(refreshBasicAttacks(p.attacks??[],s.attacks))===JSON.stringify(p.attacks)
       ) return p;
       changed = true;
-      return { ...p, ...s, rawChar: p.rawChar, playerName: p.playerName };
+      return { ...p, ...s, attacks:refreshBasicAttacks(p.attacks??[],s.attacks), rawChar: p.rawChar, playerName: p.playerName };
     });
     if (changed) setCharPool(next);
   }, [ready, charPool, buildCtx, dataRev]);
@@ -943,7 +944,7 @@ export default function App() {
   // D-063：遭遇中同名 PC 的派生属性始终以车卡器推导（pcDerived）为准。
   // 角色池 / 队伍 / 遭遇快照里存的旧值都会在这里被纠正；当前 HP / 位置 / 状态 / 效果保持不变。
   useEffect(() => {
-    if (!ready || pcDerived.size === 0) return;
+    if (!ready) return;
     setCombatants((prev) => {
       let changed = false;
       const next = prev.map((c) => {
@@ -957,7 +958,7 @@ export default function App() {
           s.ac === c.ac && s.fort === c.fort && s.ref === c.ref && s.will === c.will &&
           s.maxHp === c.maxHp && s.bloodied === c.bloodied && s.surgeValue === c.surgeValue && s.surges === c.surges &&
           surgesLeft === c.surgesLeft && s.speed === c.speed && s.init === c.init &&
-          s.attacks.every(a=>c.attacks.some(old=>old.key===a.key && old.range===a.range))
+          JSON.stringify(refreshBasicAttacks(c.attacks,s.attacks)) === JSON.stringify(c.attacks)
         ) return c;
         changed = true;
         return {
@@ -978,7 +979,7 @@ export default function App() {
           will: s.will,
           init: s.init,
           speed: s.speed,
-          attacks: s.attacks,
+          attacks: refreshBasicAttacks(c.attacks,s.attacks),
           char: s.char,
           hp: Math.min(c.hp, s.maxHp),
         };
@@ -1575,7 +1576,7 @@ export default function App() {
             will: stats.will,
             init: stats.init,
             speed: stats.speed,
-            attacks: stats.attacks,
+            attacks: refreshBasicAttacks(c.attacks,stats.attacks),
             char: stats.char,
             rawChar: stats.rawChar ?? c.rawChar,
             resistances: stats.resistances ?? c.resistances,
@@ -5190,6 +5191,7 @@ export default function App() {
   const onActionBasic = useCallback(() => {
     const cur = combatants.find((c) => c.cid === turnOrder[turnIndex]);
     if (!cur || !cur.pos) { pushLog("当前行动者未放置。", "warn"); return; }
+    if (cur.kind==="pc" && !cur.attacks.length) { pushLog("未装备武器，请从角色详情选择法器威能。","warn"); return; }
     onPickAttack(cur.cid, basicAttackOf(cur));
   }, [combatants, turnOrder, turnIndex, onPickAttack, pushLog]);
 
@@ -5204,6 +5206,7 @@ export default function App() {
   const onActionCharge = useCallback(() => {
     const cur = combatants.find((c) => c.cid === turnOrder[turnIndex]);
     if (!cur || !cur.pos) { pushLog("当前行动者未放置。", "warn"); return; }
+    if (cur.kind==="pc" && !cur.attacks.some(a=>a.range.startsWith("近战"))) { pushLog("没有可用的近战基本攻击。","warn"); return; }
     const gate = canMove(cur);
     if (!gate.ok) { pushLog(`${cur.name} ${gate.reason}，无法冲锋。`, "warn"); return; }
     if (settings.auto.turn.actionBudget && !canSpendAction(cur.actionBudget ?? freshActionBudget(), "standard")) {
@@ -5666,14 +5669,11 @@ export default function App() {
       const restored: Combatant[] = [];
       for (const c of data.combatants as Combatant[]) {
         if (!c || typeof c.cid !== "string" || typeof c.name !== "string") continue;
-        // 旧存档可能保存了触及 1 的默认基本攻击，只刷新自动生成的射程。
+        // 自动条目同时刷新攻击、伤害、触及和副手。
         const basic=c.kind==="pc" && c.rawChar?buildCharacterCombatant(c.rawChar,buildCtx()).attacks:[];
         restored.push({
           ...c,
-          attacks:(c.attacks??[]).map(a=>{
-            const derived=basic.find(b=>b.key===a.key);
-            return derived?{...a,range:derived.range}:a;
-          }),
+          attacks:c.kind==="pc" && c.rawChar ? refreshBasicAttacks(c.attacks??[],basic) : c.attacks??[],
           size:gridSize(c),
           pos: c.pos && typeof c.pos.x === "number" ? { x: c.pos.x, y: c.pos.y } : null,
           conditions: Array.isArray(c.conditions) ? (c.conditions.filter((k) => typeof k === "string") as Combatant["conditions"]) : [],

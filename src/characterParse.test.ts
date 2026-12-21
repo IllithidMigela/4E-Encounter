@@ -1,8 +1,9 @@
+import { basicSituationalBonus } from "./battle/conditionRules";
 // D-058 回归：buildCharacterCombatant 的防御计算必须与速览页同口径，
 // 即计入装备自动加值（护甲/盾牌）、重甲判定、AC 属性替换等——不再只读 defenseMods 缓存。
 import { describe, it, expect } from "vitest";
-import { buildCharacterCombatant, parseD4eJson, type BuildCharContext, type RawD4e } from "./characterParse";
-import { defaultCharacter, resolveClassStats } from "./4ebuild/sheet/character";
+import { refreshBasicAttacks, buildCharacterCombatant, parseD4eJson, type BuildCharContext, type RawD4e } from "./characterParse";
+import { defaultCharacter, emptyCombatMods, resolveClassStats } from "./4ebuild/sheet/character";
 import { baseItemId } from "./4ebuild/lib/baseitems";
 import type { Entry } from "./4ebuild/data/types";
 
@@ -15,7 +16,7 @@ const emptyCtx: BuildCharContext = {
 };
 
 function mkChar(overrides: Partial<RawD4e> = {}): RawD4e {
-  return { ...(defaultCharacter() as unknown as RawD4e), ...overrides };
+  return { ...(defaultCharacter() as unknown as RawD4e), combatMods: emptyCombatMods("str"), ...overrides };
 }
 
 // 10 级角色：½等级 = 5；敏捷 22 → 调整值 +6
@@ -144,11 +145,9 @@ describe("buildCharacterCombatant 生命/回复/先攻/速度/体型映射", () 
 
   it("没有识别到武器时不凭空添加 +2 擅长加值", () => {
     const stats = buildCharacterCombatant(mkChar({ level: 10, abilities: CON_14 }), emptyCtx);
-    expect(stats.attacks).toHaveLength(2);
+    expect(stats.attacks).toHaveLength(1);
     expect(stats.attacks[0].attack).toBe(5);  // 5 + 0(力量)
-    expect(stats.attacks[1].attack).toBe(11); // 5 + 6(敏捷)
     expect(stats.attacks[0].damageExpr).toBe("1d8+0");
-    expect(stats.attacks[1].damageExpr).toBe("1d8+6");
   });
 
   it("从 baseItems 读取新版武器，并应用实际擅长与伤害骰", () => {
@@ -167,7 +166,19 @@ describe("buildCharacterCombatant 生命/回复/先攻/速度/体型映射", () 
       weaponDieSteps: { 0: 1 },
     }), ctx);
     expect(stats.attacks[0]).toMatchObject({ attack: 12, range: "近战1", damageExpr: "1d10+4" }); // 5+4力量+3长剑擅长
-    expect(stats.attacks[1].attack).toBe(11); // 长剑不是远程/投掷武器，远程兜底不带长剑增强或擅长
+  });
+
+  it("按武器槽位和基本攻击标签选择非力量行，清除旧远程占位",()=>{
+    const stats=buildCharacterCombatant(mkChar({
+      level:10,abilities:CON_14,baseItems:{0:baseItemId("weapon","长剑 Longsword")},
+      combatMods:{attacks:[{ability:"str",profSlot:0},{ability:"dex",profSlot:0,profOverride:true,label:"基本攻击"}],
+        damages:[{ability:"str"},{ability:"dex",feat:1}]},
+    }),emptyCtx);
+    expect(stats.attacks).toHaveLength(1);
+    const main=stats.attacks[0];
+    expect(main).toMatchObject({attack:14,damageExpr:"1d8+7"});
+    const custom={...main,key:"user-1"};
+    expect(refreshBasicAttacks([{...main,attack:5},{...main,key:"basic-ranged"},custom],stats.attacks)).toEqual([main,custom]);
   });
 
   it("重投武器同时提供近战和远程基本攻击，远程攻击仍用力量", () => {
@@ -233,4 +244,13 @@ describe("替换当前角色卡", () => {
     }
     expect(parseD4eJson("{}", true).ok).toBe(false);
   });
+});
+
+it("刺链主手按目标分别处理战斗优势和重伤",()=>{
+  const extra={advAttack:1,advDamage:1,bloodiedDamage:2};
+  const target={hp:51,maxHp:100,bloodied:50};
+  expect(basicSituationalBonus(extra,false,target)).toEqual({attack:0,damage:0});
+  expect(basicSituationalBonus(extra,true,target)).toEqual({attack:1,damage:1});
+  expect(basicSituationalBonus(extra,false,{...target,hp:50})).toEqual({attack:0,damage:2});
+  expect(basicSituationalBonus(extra,true,{...target,hp:50})).toEqual({attack:1,damage:3});
 });

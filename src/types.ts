@@ -318,6 +318,7 @@ export interface ActiveEffect {
 
 /** 一条攻击/特性选项 */
 export interface AttackOption {
+  conditionalBasic?: {advAttack:number;advDamage:number;bloodiedDamage:number};
   key: string;
   name: string;
   kind: AttackKind;

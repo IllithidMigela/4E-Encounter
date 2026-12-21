@@ -16,7 +16,7 @@ import { formatDiceParts, maxDamage, parseDiceExpr } from "./dice";
 import { RollHistory, describeRoll, type RollEvent, type Take } from "./rollHistory";
 import { fmtMod, parseRange, defModOf, computeDamage } from "./engine";
 import type { CoverLevel } from "./engine";
-import { attackAdjustmentsOf, attackModOf, damageModOf } from "./battle/conditionRules";
+import { basicSituationalBonus, attackAdjustmentsOf, attackModOf, damageModOf } from "./battle/conditionRules";
 
 export interface AttackResolution {
   adjustments?:{
@@ -239,9 +239,11 @@ function AttackPanel({ review,replay, attacker, originalAttack, attack, targets,
         if(cover[t.cid]==="partial")keys.add("cover");
       }
       const parts=MODIFIERS.filter(m=>overrides[m.key]??keys.has(m.key));
-      return {name:t.name,parts,total:parts.reduce((v,m)=>v+m.value,0)};
+      const {attack:advAttack,damage}=basicSituationalBonus(attack.conditionalBasic,parts.some(p=>p.key==="combatAdv"),t);
+      if (advAttack) parts.push({key:"nimbleBlade",label:"灵巧之刃",value:advAttack});
+      return {cid:t.cid,name:t.name,parts,damage,total:parts.reduce((v,m)=>v+m.value,0)};
     });
-  },[targets,checked,attacker,rangeType,flanking,conceal,cover,A.mods,auto.life.condMods,overrides]);
+  },[targets,checked,attacker,rangeType,flanking,conceal,cover,A.mods,auto.life.condMods,overrides,attack.conditionalBasic]);
   const modCount=(key:string)=>byTarget.filter(t=>t.parts.some(m=>m.key===key)).length;
   // 每个目标独立的 d20 掷骰（自动模式打开即掷；手动模式留空由 DM 填）
   const [rolls, setRolls] = useState<Record<string, TargetRoll>>({});
@@ -337,7 +339,7 @@ function AttackPanel({ review,replay, attacker, originalAttack, attack, targets,
   /** 进入命中判定的调整值合计（情境 + 效果），同时写进 TargetResolution.modTotal 供日志追溯 */
   const totalMod = (byTarget[0]?.total??0) + effectAtkMod;
   // 自动调整来源说明（B4：所有自动修正都能在结算条看到来源）
-  const autoAdj={parts:byTarget.flatMap(t=>t.parts.map(m=>({label:t.name+" "+m.label+" "+fmtMod(m.value)})))};
+  const autoAdj={parts:byTarget.flatMap(t=>[...t.parts.map(m=>({label:t.name+" "+m.label+" "+fmtMod(m.value)})),...(t.damage && A.damage ? [{label:t.name+" 条件伤害 "+fmtMod(t.damage)}] : [])])};
   const halfOnMiss = attack.halfDamageOnMiss === true;
   // 单个目标的命中判定（d20 可由 DM 编辑/覆盖）；多重攻击逐段独立判定
   const targetResults: TargetResolution[] = useMemo(() => {
@@ -518,13 +520,14 @@ function AttackPanel({ review,replay, attacker, originalAttack, attack, targets,
         continue;
       }
       if (t.hit) {
+        const extra=byTarget.find(x=>x.cid===t.cid)?.damage??0;
         if (!autoDamage) {
           out[t.cid] = manualOf(t.cid);
         } else if (independentDmg) {
-          out[t.cid] = (t.crit ? critDamageOf(text, workingAttack.critExpr) : (dmgRolls?.byTarget[t.cid]?.total ?? 0)) + effectDmgMod;
+          out[t.cid] = (t.crit ? critDamageOf(text, workingAttack.critExpr) : (dmgRolls?.byTarget[t.cid]?.total ?? 0)) + effectDmgMod + extra;
         } else {
           const base = t.crit ? critDamageOf(text, workingAttack.critExpr) : sharedBase();
-          out[t.cid] = base + effectDmgMod;
+          out[t.cid] = base + effectDmgMod + extra;
         }
         continue;
       }
@@ -538,7 +541,7 @@ function AttackPanel({ review,replay, attacker, originalAttack, attack, targets,
       out[t.cid] = 0;
     }
     return out;
-  }, [isEffect, previewTargets, autoDamage, dmgManual, sharedManual, independentDmg, text, dmgRolls, damageTargets, segPlan, segDmg, segDmgManual, halfOnMiss, effectDmgMod, workingAttack.critExpr]);
+  }, [byTarget, isEffect, previewTargets, autoDamage, dmgManual, sharedManual, independentDmg, text, dmgRolls, damageTargets, segPlan, segDmg, segDmgManual, halfOnMiss, effectDmgMod, workingAttack.critExpr]);
 
   // 批 3 · 伤害修正：复用 engine.computeDamage 对每个命中/半伤目标做「类型→抗力/易伤/免疫→虚弱/虚体」结算，
   // 在结算条直接显示「裸伤害 → 实扣」；与 App 实际应用共用同一函数与同一组参数（B1）。
