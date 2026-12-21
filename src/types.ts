@@ -17,6 +17,7 @@ export function isLineTool(tool: TerrainTool): tool is LineTool {
 export type TextCorner = "nw" | "ne" | "sw" | "se";
 export interface TextPointer { corner: TextCorner; target: string; x: number; y: number }
 export interface MapText {
+  image?:string;
   id: string; x: number; y: number; text: string;
   width?: number; height?: number; pointers?: TextPointer[];
 }

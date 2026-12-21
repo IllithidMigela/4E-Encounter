@@ -68,7 +68,7 @@ export function EdgeLayer({walls,cols,rows,cell,active,onEraseCell}:{onEraseCell
     const [x,y]=key.slice(1).split(",").map(Number),h=key[0]==="H";
     return <div key={(preview?"p":"")+key} className={"edge-wall"+(preview?" preview":"")} data-edge={key}
       style={{position:"absolute",pointerEvents:"none",zIndex:preview?13:3,left:x*cell-(h?0:3),top:y*cell-(h?3:0),width:h?cell:6,height:h?6:cell,
-        background:preview?(willRemove?"#ee514b":"#19c7fc"):"#000",border:"1px solid #fff",boxShadow:"0 1px 3px #0009",borderRadius:2}}/>;
+        background:preview?(willRemove?"#ee514b":"#19c7fc"):"var(--wall-S,#000)",border:"1px solid #fff",boxShadow:"0 1px 3px #0009",borderRadius:2}}/>;
   }
   function point(e:React.PointerEvent<HTMLDivElement>){
     const r=e.currentTarget.getBoundingClientRect();

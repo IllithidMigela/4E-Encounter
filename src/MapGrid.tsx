@@ -1413,6 +1413,11 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
         )}
         {cells}
         {colorCells}
+        {sceneTool!=="text" && sceneTool!=="erase" && mapTexts.map(n=>n.image && (
+          <img key={n.id} className="es-scene-image" alt={n.text} src={n.image} draggable={false}
+            style={{position:"absolute",pointerEvents:"none",zIndex:1,width:n.width,height:n.height,
+              left:n.x*CELL,top:n.y*CELL,transform:"translate(-50%,-50%)"}}/>
+        ))}
         {obstacleCells}
         <FreeWallLayer key={"free-wall:"+(sceneTool ?? "")+":"+cols+":"+rows} walls={obstacles} cols={cols} rows={rows}
           cell={CELL} draw={sceneTool==="freeWall"} erase={sceneTool==="erase"}/>

@@ -1118,7 +1118,7 @@ body.es-no-grid .es-cell-color {
 .es-obstacle {
   position: absolute;
   z-index: 1;
-  background: radial-gradient(circle at 30% 25%, #6b6257, #4a443d 70%);
+  background: var(--wall-S,radial-gradient(circle at 30% 25%, #6b6257, #4a443d 70%));
   border: 1px solid #2e2a25;
   box-shadow: inset 0 2px 4px rgba(255, 255, 255, 0.18), inset 0 -3px 6px rgba(0, 0, 0, 0.35);
   pointer-events: none;
@@ -10893,12 +10893,12 @@ body.es-no-grid .es-cell {
 .es-scene-swatch.es-sw-transparentWall,
 .es-map .es-obstacle.es-glass-wall {
   background: repeating-linear-gradient(125deg,#70daed40 0 8px,#f5ffffa0 8px 11px);
-  border: 2px solid #318eab; box-shadow: inset 0 0 8px #318eab99;
+  border: 2px solid var(--wall-T,#318eab); box-shadow: inset 0 0 8px var(--wall-T,#318eab99);
 }
 .es-scene-swatch.es-sw-lowWall,
 .es-map .es-obstacle.es-low-wall {
-  background: repeating-linear-gradient(90deg,#996e38 0 8px,#d7b785 8px 10px) center / 92% 26% no-repeat;
-  border: 1px dashed #996e38; box-shadow: none;
+  background: repeating-linear-gradient(90deg,var(--wall-L,#996e38) 0 8px,#d7b785 8px 10px) center / 92% 26% no-repeat;
+  border: 1px dashed var(--wall-L,#996e38); box-shadow: none;
 }
 
 .es-scene-size { flex-wrap: wrap; }

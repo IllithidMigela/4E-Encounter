@@ -370,6 +370,18 @@ function createWindow() {
   win.once("ready-to-show", () => win.show());
   hardenWindow(win);
   mainWin = win;
+  const layout=readPanelState();
+  if(layout.mainBounds){
+    const bounds=initialPanelBounds("mainBounds");
+    const area=screen.getDisplayMatching(bounds).workArea;
+    bounds.x=Math.max(area.x,Math.min(bounds.x,area.x+area.width-bounds.width));
+    bounds.y=Math.max(area.y,Math.min(bounds.y,area.y+area.height-bounds.height));
+    win.setBounds(bounds);
+    if(layout.maximized)win.maximize();
+  }
+  if(Array.isArray(layout.openPanels) && !process.argv.some(a=>a.startsWith("--restore-panels="))){
+    for(const id of PANEL_IDS)if(layout.openPanels.includes(id))openPanel(id);
+  }
   // 切回主窗口时带回被其他应用遮住的面板，不抢键盘焦点，也不恢复主动最小化的面板。
   win.on("focus", () => {
     for (const panel of panelWins.values()) {
@@ -377,6 +389,17 @@ function createWindow() {
         panel.moveTop();
       }
     }
+  });
+  win.on("close", () => {
+    const state = readPanelState();
+    state.openPanels = PANEL_IDS.filter(id=>panelWins.has(id));
+    for(const id of state.openPanels){
+      const panel=panelWins.get(id);
+      if(!panel.isDestroyed())state[id]=panel.getNormalBounds();
+    }
+    state.mainBounds = win.getNormalBounds();
+    state.maximized = win.isMaximized();
+    try { writeFileSync(panelStatePath(), JSON.stringify(state,null,2),"utf8"); } catch {}
   });
   // 主窗口关掉 = 整个应用退出：面板窗口一并关掉，不留后台窗口
   win.on("closed", () => {

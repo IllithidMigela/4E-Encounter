@@ -1,4 +1,5 @@
 import { applyGroupCard } from "./monsterCardEdit";
+import SceneExtras,{readPalette,type WallPalette} from "./battle/SceneExtras";
 import { readMapTexts, rotateMapTexts } from "./battle/mapTexts";
 import { readColorNotes, isCellColor } from "./battle/colorLegend";
 import { visionBetween } from "./battle/vision";
@@ -688,6 +689,7 @@ export default function App() {
   );
   const [fog, setFog] = useState<Record<string, FogLevel>>({});
   // 涂色图层：格 "x,y" → 用户涂抹的地图底色；mapColor 为涂色工具的当前画笔颜色
+  const [wallPalette,setWallPalette]=useState<WallPalette>({});
   const [mapTexts, setMapTexts] = useState<import("./types").MapText[]>([]);
   const [cellColors, setCellColors] = useState<Record<string, string>>({});
   const [colorNotes, setColorNotes] = useState<Record<string, string>>({});
@@ -742,18 +744,22 @@ export default function App() {
   const [rulesPrefill, setRulesPrefill] = useState<string>("");
   // 遭遇视图左/右栏开关（迁移到顶部操作栏控制）
   const [leftTab, setLeftTab] = useState<"setup" | "turn">("setup");
-  const [turnOpen,setTurnOpen]=useState(false);
-  const [leftOpen, setLeftOpen] = useState(true);
-  const [sideOpen, setSideOpen] = useState(true);
+  const [layout]=useState(()=>{
+    try{return JSON.parse(localStorage.getItem("ff.battle.layout")??"{}")??{}}catch{return {}}
+  });
+  const savedOpen=(key:string,fallback=true):boolean=>typeof layout[key]==="boolean"?layout[key]:fallback;
+  const [turnOpen,setTurnOpen]=useState(()=>savedOpen("turnOpen",false));
+  const [leftOpen, setLeftOpen] = useState(()=>savedOpen("leftOpen"));
+  const [sideOpen, setSideOpen] = useState(()=>savedOpen("sideOpen"));
   // 怪物 / 角色详情各自独立成窗，显隐分别由顶部开关控制（互不抢占同一个窗口）
-  const [monsterDetailOpen, setMonsterDetailOpen] = useState(true);
-  const [characterDetailOpen, setCharacterDetailOpen] = useState(true);
+  const [monsterDetailOpen, setMonsterDetailOpen] = useState(()=>savedOpen("monsterDetailOpen"));
+  const [characterDetailOpen, setCharacterDetailOpen] = useState(()=>savedOpen("characterDetailOpen"));
   // 左栏布置区 tab（场景 / 怪物 / 角色）
   const [leftSetupTab, setLeftSetupTab] = useState<PanelKey>("scene");
   // 右栏布置区 tab（场景 / 怪物 / 角色，按面板设置停靠）
   const [sideTab, setSideTab] = useState<PanelKey>("scene");
   // 底部「全员数据」数据栏开关（默认常驻显示）
-  const [rosterOpen, setRosterOpen] = useState(true);
+  const [rosterOpen, setRosterOpen] = useState(()=>savedOpen("rosterOpen"));
   // B5 调试指令窗口展开态：入口已移至左侧导航栏（遭遇流上方），仅战斗进行阶段可用
   const [debugOpen, setDebugOpen] = useState(false);
   // 离开战斗进行阶段时自动收起，避免下次进入时残留展开态
@@ -5412,6 +5418,7 @@ export default function App() {
     setChasm(new Set());
     setTraps(new Set());
     setColorNotes({});
+    setWallPalette({});
     setMapTexts([]);
     setCellColors({}); // 涂色图层随遭遇清空
     setObjects({}); // 批 4-4a-3：物体目标随遭遇清空
@@ -5567,7 +5574,7 @@ export default function App() {
     water: [...water],
     chasm: [...chasm],
     trap: [...traps],
-    mapTexts,
+    mapTexts,wallPalette,
     cellColors,
     colorNotes,
     objects,
@@ -5582,7 +5589,7 @@ export default function App() {
     turnHistory: log.filter(e=>e.turnCid).map(e=>({...e,undo:undefined})),
     // 区域/墙效果是战斗状态的一部分（进入触发、持续到回合结束），必须随遭遇保存
     zones: zones.map((z) => ({ ...z, cells: [...z.cells] })),
-  }), [combatants, mapCols, mapRows, obstacles, difficult, fog, water, chasm, traps, mapTexts, cellColors, colorNotes, objects, parties, turnIndex, turnOrder, round, phase, mapBgKey, mapBgAlign, branches, flowNodes, zones, log]);
+  }), [combatants, mapCols, mapRows, obstacles, difficult, fog, water, chasm, traps, wallPalette, mapTexts, cellColors, colorNotes, objects, parties, turnIndex, turnOrder, round, phase, mapBgKey, mapBgAlign, branches, flowNodes, zones, log]);
 
   const saveEncounter = useCallback(async (meta: EncounterMeta) => {
     try {
@@ -5619,6 +5626,7 @@ export default function App() {
     water?: unknown;
     chasm?: unknown;
     trap?: unknown;
+    wallPalette?: unknown;
     mapTexts?: unknown;
     cellColors?: unknown;
     colorNotes?: unknown;
@@ -5782,6 +5790,7 @@ export default function App() {
       setChasm(chasmNext);
       setTraps(trapNext);
       setColorNotes(readColorNotes(data.colorNotes));
+      setWallPalette(readPalette(data.wallPalette));
       setMapTexts(readMapTexts(data.mapTexts));
       setCellColors(colorNext);
       if (data.objects && typeof data.objects === "object") setObjects(data.objects as Record<string, ObjectTarget>);
@@ -6221,17 +6230,40 @@ export default function App() {
     (sideOpen && setupTabsBySide.right.length > 0 && isSetupTab(sideTab));
   const [viewBranches,setViewBranches]=useState(false);
   // 先攻轮浮窗开关（顶部「先攻轮」按钮与浮窗关闭按钮同步）
-  const [initiativeOpen, setInitiativeOpen] = useState(true);
+  const [initiativeOpen, setInitiativeOpen] = useState(()=>savedOpen("initiativeOpen"));
+  useEffect(()=>{
+    try{
+      localStorage.setItem("ff.battle.layout",JSON.stringify({turnOpen,leftOpen,sideOpen,monsterDetailOpen,characterDetailOpen,rosterOpen,initiativeOpen}));
+    }catch{/* 本地存储不可用时保持本次会话布局 */}
+  },[turnOpen,leftOpen,sideOpen,monsterDetailOpen,characterDetailOpen,rosterOpen,initiativeOpen]);
   const branchViewer=useRef<HTMLDialogElement>(null);
 
   const visibleZones=useMemo(()=>liveAreas(zones,combatants,mapCols,mapRows,obstacles),[zones,combatants,mapCols,mapRows,obstacles]);
   const reminders=manual?[...manualHints(combatants,turnOrder[turnIndex],round),...areaReminders(visibleZones,combatants.find(c=>c.cid===turnOrder[turnIndex]))]:[];
+  useEffect(()=>{
+    const root=document.documentElement;
+    for(const key of ["S","T","L"] as const){
+      const value=wallPalette[key];
+      if(value)root.style.setProperty("--wall-"+key,value);
+      else root.style.removeProperty("--wall-"+key);
+    }
+    return ()=>{for(const key of ["S","T","L"])root.style.removeProperty("--wall-"+key)};
+  },[wallPalette]);
   const topActions =
     view === "battle" && stage === "run" ? (
       <>
         <div className="es-battle-tools">
           {manual && <button className={"es-top-tool"+(reminders.length?" on":"")} title={reminders.join("\n")||"记录威能、管理效果和豁免"}
             disabled={!!(pendingAttack||pendingEffect||pendingOA||startOrderPrompt||zoneBuild||aim||effectMove||pendingPlace||teleportMode)} onClick={()=>setDesk(true)}>效果与待办{reminders.length?" · "+reminders.length:""}</button>}
+          <SceneExtras cols={mapCols} rows={mapRows} cell={CELL} palette={wallPalette} change={setWallPalette}
+            edit={()=>setSceneTool("text")} insert={note=>{
+              if(undoRef.current){pushLog("请先结束当前操作再插图","warn");return;}
+              setSceneTool("text");
+              beginUndo(round,undefined,"插入地图图片");
+              sceneDirtyRef.current=true;
+              setMapTexts(prev=>[...prev,note]);
+              commitSceneStroke();
+            }}/>
           <div className="es-top-tools">
             <button className={"es-top-tool" + (setupActive ? " on" : "")} onClick={() => goLeftTab("setup")}>桌面工具</button>
             <button className={"es-top-tool" + (turnOpen ? " on" : "")} onClick={() => goLeftTab("turn")}>回合栏</button>

@@ -143,9 +143,10 @@ export function MapTextLayer({ notes, change, active, erase, selectable, copying
       })}
     </svg>
     {shown.map(note=>{
+      if(note.image && !active && !erase)return null;
       const chosen=interactive && !draft && selected===note.id;
-      return <div key={note.id} data-note={note.id} className={"map-note"+(chosen?" chosen":"")}
-        style={{...anchor(note),pointerEvents:interactive||erase?"auto":"none",cursor:erase?"pointer":"move",
+      return <div key={note.id} data-note={note.id} className={"map-note"+(note.image?" map-illustration":"")+(chosen?" chosen":"")}
+        style={{...anchor(note),pointerEvents:erase || (note.image?active:interactive)?"auto":"none",height:note.image?note.height:undefined,cursor:erase?"pointer":"move",
           width:note.width??"max-content",maxWidth:note.width?width:Math.min(width,300),
           minHeight:note.height?Math.min(height,note.height):undefined,maxHeight:height}}
         title={interactive?"拖动移动，双击编辑。点击角点指向目标，按住四角拖动调整大小。":undefined}
@@ -186,7 +187,7 @@ export function MapTextLayer({ notes, change, active, erase, selectable, copying
           else if(active && d.wasSelected) edit(note);
           move(undefined);
         }}>
-        <div style={{maxHeight:height-8,overflow:"auto"}}>{note.text}</div>
+        {note.image?<img src={note.image} alt={note.text} draggable={false} style={{width:"100%",height:"100%",objectFit:"fill",pointerEvents:"none",minHeight:0}}/>:<div style={{maxHeight:height-8,overflow:"auto"}}>{note.text}</div>}
         {chosen && <>
           {(["nw","ne","sw","se"] as const).map(k=><button key={k} type="button"
             className={"note-point "+k+(corner===k?" on":"")} data-corner={k}

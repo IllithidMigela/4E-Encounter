@@ -6,7 +6,7 @@ import { segment, snap, wallKey, type Material } from "./freeWall";
 
 const materials = { S:"实体墙", T:"透明墙", L:"矮墙" };
 // 与边框墙体同一套配色：实体墙黑色墙芯 + 白边阴影；透明墙蓝色+亮芯；矮墙棕色虚线
-const colors = { S:"#000", T:"#1784a6", L:"#99661f" };
+const colors = { S:"var(--wall-S,#000)", T:"var(--wall-T,#1784a6)", L:"var(--wall-L,#99661f)" };
 
 export default function FreeWallLayer({walls,cols,rows,cell,draw,erase}:{
   walls:ReadonlySet<string>;cols:number;rows:number;cell:number;draw:boolean;erase:boolean;

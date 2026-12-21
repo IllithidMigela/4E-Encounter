@@ -12,6 +12,7 @@ export function readMapTexts(raw: unknown): MapText[] {
     return true;
   }).map(n=>{
     const clean={...n};
+    if(typeof n.image!=="string" || !/^data:image\/(png|webp|jpeg);base64,[a-z0-9+/]+=*$/i.test(n.image))delete clean.image;
     for(const k of ["width","height"]) if(!Number.isFinite(n[k]) || n[k]<=0) delete clean[k];
     if(Array.isArray(n.pointers)) clean.pointers=n.pointers.filter((p: import("../types").TextPointer)=>
       p && ["nw","ne","sw","se"].includes(p.corner) && typeof p.target==="string" &&
