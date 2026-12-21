@@ -14,12 +14,13 @@ function fixture(){
 it("面板首次渲染可初始化手填值与伤害键",()=>{
   expect(renderToStaticMarkup(<AttackDialog {...fixture()}/>)).toContain("射击");
 });
-it("存在对应撤回记录时先选择处理方式",()=>{
+it("旧分支与本次攻击相同也直接打开结算面板",()=>{
   const b=new RollHistory(()=>.5);
   b.read(JSON.stringify(["攻击","B",1]),"1d20");
   const dice=b.history().map(e=>({...e,actor:"A",power:"shot"}));
   const branches=[{id:"old",nodes:[{id:"n1",kind:"action" as const,label:"射击",round:1,steps:[{label:"射击",dice}]}]}];
-  const html=renderToStaticMarkup(<AttackDialog {...fixture()} branches={branches}/>);
-  expect(html).toContain("新尝试");
-  expect(html).toContain("纠正第1轮操作");
+  const html=renderToStaticMarkup(<AttackDialog {...fixture()} {...{branches}}/>);
+  expect(html).toContain("射击");
+  expect(html).not.toContain("选择撤回后的处理方式");
+  expect(html).not.toContain("纠正第1轮操作");
 });

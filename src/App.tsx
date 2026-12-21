@@ -88,7 +88,7 @@ import { applyEffectToCombatant, effectApplyParts, resolveCombatantHitDamagesWit
 import type { ActionSlot } from "./battle/resolve";
 import FlowView from "./flow/FlowView";
 import type { TraceNode } from "./flow/types";
-import { saveRoll, priorSaves, replaySave, type SaveSource } from "./battle/saveRoll";
+import { saveRoll } from "./battle/saveRoll";
 import { describeRoll } from "./rollHistory";
 import "./flow/flow.css";
 import { canAct, canMove, maxActionsPerTurn, saveModOf, flankingAllyOf } from "./battle/conditionRules";
@@ -529,9 +529,6 @@ export default function App() {
   // 遭遇流节点：随结构化战斗日志写入并随遭遇保存；同一撤回单元（同一次操作）合并成一个节点的多个步骤。
   const [branches,setBranches]=useState<RollBranch[]>([]);
   const [flowNodes, setFlowNodes] = useState<FlowNode[]>([]);
-  const resolvedBranches=useMemo(()=>new Set(flowNodes.flatMap(n=>
-    n.steps.map(step=>step.dice?.[0]?.branch).filter((id):id is string=>typeof id==="string")
-  )),[flowNodes]);
   const flowNodeSeqRef = useRef(0);
   /** 是否已进入「记录阶段」：新地图确定先攻前为 false，期间不写任何战斗记录。 */
   const battleRecordEnabledRef = useRef(true);
@@ -3242,7 +3239,7 @@ export default function App() {
     beginInitiative(rollInitiativeGroup(initiativeEntries));
   },[turnOrder.length,initReview,beginInitiative,initiativeEntries]);
 
-  const reviseInitiative = (choice: "correct" | "new", form: HTMLFormElement) => {
+  const reviseInitiative = (form: HTMLFormElement) => {
     if (!initReview) return;
     const steps = initReview.rows.map(row=>row.step);
     const id = crypto.randomUUID();
@@ -3253,7 +3250,7 @@ export default function App() {
         const value = inputs.get("mod-"+c.cid);
         return value === null ? c : {...c,init:Number(value)};
       });
-      const rows = retryInitiative(entries,steps,id,choice);
+      const rows = retryInitiative(entries,steps,id,"new");
       const node = makeFlowNode({id:"init-"+id,kind:"system",round:1,label:"先攻顺序",steps});
       setInitReview({rows,history:[...initReview.history,{id,nodes:[node]}]});
     } catch (error) {
@@ -3424,11 +3421,8 @@ export default function App() {
   );
 
   /** 手动死亡豁免（顶栏按钮，自动开关关闭时由 DM 点掷） */
-  const deathDialog=useRef<HTMLDialogElement>(null);
   const deathActor=combatants.find(c=>c.cid===turnOrder[turnIndex]);
-  const deathKey=(deathActor?.cid??"")+":死亡豁免";
-  const deathSources=useMemo(()=>priorSaves(branches,deathKey,resolvedBranches),[branches,deathKey,resolvedBranches]);
-  const runDeathSave=(source?:SaveSource,choice?:"correct"|"new")=>{
+  const onDeathSave=()=>{
     const cur=deathActor;
     if(!cur || cur.kind!=="pc" || cur.hp>0 || isDead(cur)){
       pushLog("当前角色无需死亡豁免。","warn");return;
@@ -3436,21 +3430,11 @@ export default function App() {
     if(undoRef.current || pendingOA || pendingAttack){
       pushLog("请先完成当前动作。","warn");return;
     }
-    let check;
-    if(source && choice){
-      if(!deathDialog.current?.open || !deathSources.includes(source))return;
-      try{check=replaySave(deathKey,0,source,choice)}
-      catch{pushLog("旧豁免记录无法校验，已阻止纠正。","warn");return}
-      deathDialog.current.close();
-    }else if(deathSources.length){
-      deathDialog.current?.showModal();return;
-    }
     beginUndo(round,cur.cid,cur.name+" 死亡豁免");
     snapBefore(cur.cid);
-    doDeathSave(cur,undefined,undefined,undefined,check);
+    doDeathSave(cur);
     commitUndo();
   };
-  const onDeathSave=()=>runDeathSave();
 
   // ---------- 批 7：阶段检查命中结算（灵气回合触发 + 回合边界类反应威能） ----------
   /** 结算一次阶段检查的命中结果（auraDamage/auraHeal/auraOngoing/auraCondition/immediate）。
@@ -3601,19 +3585,11 @@ export default function App() {
       const ordinal=(occurrences.get(baseKey)??0)+1;
       occurrences.set(baseKey,ordinal);
       const saveKey=ordinal===1?baseKey:JSON.stringify([baseKey,ordinal]);
-      const sources=enabled?priorSaves(branches,saveKey,resolvedBranches).filter(s=>s.round===round):[];
       const id=JSON.stringify([rows.length,label,saveKey]);
       rows.push({id,label,source:actor.name,scope:cur,manual:!enabled,
-        saveSources:sources.map(source=>{
-          let valid=true;
-          try{replaySave(saveKey,0,source,"correct")}catch{valid=false}
-          return {id:source.id,face:valid?source.event.total:0,valid};
-        }),
         run:()=>run(mod=>{
-          const selected=choice?.saves?.[id];
-          const source=sources.find(s=>s.id===selected?.id);
           snapBefore(cur);
-          return source && selected?replaySave(saveKey,mod,source,selected.mode):saveRoll(saveKey,mod);
+          return saveRoll(saveKey,mod);
         })});
     };
     const saveResult = (check:ReturnType<typeof saveRoll>, ok:boolean, label:string) => {
@@ -3820,7 +3796,7 @@ export default function App() {
     }
     return true;
   },[turnOrder,turnIndex,combatants,round,settings,snapBefore,patchCombatant,pushTurnLog,beginUndo,commitUndo,
-    snapshotCombatants,mapCols,mapRows,obstacles,zones,onCombatantDied,doDeathSave,applyPhaseHits,branches,resolvedBranches]);
+    snapshotCombatants,mapCols,mapRows,obstacles,zones,onCombatantDied,doDeathSave,applyPhaseHits]);
 
   const finishTurn = useCallback((choice?:PhaseChoice)=>{
     if (!runBoundary("end",choice)) return;
@@ -6296,16 +6272,6 @@ export default function App() {
 
   return (
     <>
-      <dialog ref={deathDialog} aria-label="死亡豁免分支" style={{maxWidth:"85vw",maxHeight:"70vh",background:"#202638",color:"white",borderRadius:10}}>
-        <h3>{deathActor?.name} · 死亡豁免</h3>
-        <p>纠正会复用原骰。新尝试会重新掷骰。两者都按当前失败次数结算。</p>
-        {deathSources.map(source=><p key={source.id}>
-          第{source.round}轮 · d20 {String(source.event.total)} · {source.id.slice(0,8)}{" "}
-          <button onClick={()=>runDeathSave(source,"correct")}>纠正</button>{" "}
-          <button onClick={()=>runDeathSave(source,"new")}>新尝试</button>
-        </p>)}
-        <button onClick={()=>deathDialog.current?.close()}>取消</button>
-      </dialog>
       <dialog onClose={()=>setViewBranches(false)} ref={branchViewer} aria-label="历史分支" style={{width:"min(760px,85vw)",maxHeight:"75vh",overflow:"auto",background:"#202638",color:"white",border:"1px solid #657290",borderRadius:10}}>
         <button style={{float:"right"}} onClick={()=>branchViewer.current?.close()}>关闭</button>
         {viewBranches && <BranchHistory branches={branches}/>}
@@ -6765,7 +6731,6 @@ export default function App() {
           onClose={()=>setPendingAttack(null)} onApply={recordManual}/> :
         <AttackDialog
           review={pendingAttack.review}
-          branches={branches} resolvedBranches={resolvedBranches}
           attacker={combatants.find((c) => c.cid === pendingAttack.attackerId)!}
           attack={pendingAttack.attack}
           targets={pendingAttack.targetIds
@@ -6800,7 +6765,6 @@ export default function App() {
       {pendingOA && !pendingOA.protecting && (
         <OABar
           onProtect={pendingOA.kind==="power" && !pendingOA.protectedOnce ? protectMover : undefined}
-          history={{branches,round,resolved:resolvedBranches}}
           key={`${pendingOA.kind}|${pendingOA.mover.cid}|${pendingOA.mover.pos?.x},${pendingOA.mover.pos?.y}|${pendingOA.provokers
             .map((p) => `${p.enemyCid}@${p.fromCell.x},${p.fromCell.y}#${p.atIndex}`)
             .join(";")}`}
@@ -6852,17 +6816,16 @@ export default function App() {
       {initReview && (
         <dialog ref={el=>{if(el && !el.open) el.showModal()}} onCancel={e=>e.preventDefault()}
           aria-label="先攻复核" style={{maxHeight:"80vh",maxWidth:"90vw",borderRadius:10,padding:24}}>
-          <form key={initReview.history.length} onSubmit={e=>{e.preventDefault();reviseInitiative("correct",e.currentTarget)}}>
+          <form key={initReview.history.length} onSubmit={e=>{e.preventDefault();reviseInitiative(e.currentTarget)}}>
             <h3>先攻复核</h3>
-            <p>修改本次加值后点「纠正」。新尝试会重新掷骰。确认后开始第一回合。</p>
+            <p>修改加值后请重新掷骰。确认后开始第一回合。</p>
             {initReview.rows.map(({c,step})=><p key={c.cid}>
               {step.label} {step.initiative?.sourceCid===c.cid &&
               <label>加值 <input type="number" required step={1} min={-9999} max={9999} style={{width:80}}
                 name={"mod-"+c.cid} defaultValue={step.initiative.modifier}
                 onInput={e=>{const button=e.currentTarget.form?.querySelector<HTMLButtonElement>("[data-accept]");if(button)button.disabled=true}} /></label>}
             </p>)}
-            <button type="submit">纠正并沿用骰面</button>{" "}
-            <button type="button" onClick={e=>reviseInitiative("new",e.currentTarget.form!)}>新尝试</button>{" "}
+            <button type="submit">重新掷先攻</button>{" "}
             <button type="button" data-accept onClick={()=>{beginInitiative(initReview.rows,initReview.history);setInitReview(null)}}>确认先攻</button>{" "}
             <button type="button" onClick={()=>setInitReview(null)}>取消开局</button>
           </form>

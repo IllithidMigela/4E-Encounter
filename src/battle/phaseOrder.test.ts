@@ -23,14 +23,8 @@ it("拒绝重复、过期、漏项和放弃必选事件",()=>{
   expect(arrange([a,b],{order:["b","a"],declined:[]})).toEqual([b,a]);
 });
 
-it("回合豁免撤回后必须先决定继承，拒绝失效来源与重复继承",()=>{
+it("旧豁免记录不触发分支选择，也不阻止正常结算",()=>{
   const x={...a,saveSources:[{id:"old",valid:true,face:8}]};
-  const choice={order:["a"],declined:[],saves:{a:{id:"old",mode:"correct" as const}}};
-  expect(needsChoice([x],false)).toBe(true);
-  expect(arrange([x],{...choice,saves:{}})).toBeNull();
-  expect(arrange([x],choice)).toEqual([x]);
-  const invalid={...a,saveSources:[{id:"old",valid:false,face:0}]};
-  expect(arrange([invalid],choice)).toBeNull();
-  expect(arrange([invalid],{...choice,saves:{a:{id:"old",mode:"new"}}})).toEqual([invalid]);
-  expect(arrange([x,{...x,id:"b"}],{...choice,order:["a","b"],saves:{...choice.saves,b:choice.saves.a}})).toBeNull();
+  expect(needsChoice([x],false)).toBe(false);
+  expect(arrange([x],{order:["a"],declined:[]})).toEqual([x]);
 });

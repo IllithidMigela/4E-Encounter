@@ -6,8 +6,7 @@ export default function TurnStartOrderDialog({prompt,onChoose}:{
 }) {
   const [items,setItems] = useState(prompt.items);
   const [declined,setDeclined] = useState<string[]>([]);
-  const [saves,setSaves]=useState<NonNullable<PhaseChoice["saves"]>>({});
-  const choice={order:items.map(x=>x.id),declined,saves};
+  const choice={order:items.map(x=>x.id),declined};
   function move(i:number, by:number) {
     const copy = [...items];
     [copy[i],copy[i+by]] = [copy[i+by],copy[i]];
@@ -25,16 +24,6 @@ export default function TurnStartOrderDialog({prompt,onChoose}:{
           <div style={{flex:1,overflowWrap:"anywhere"}}>
             <strong style={{textDecoration:declined.includes(x.id)?"line-through":"none"}}>{x.label}</strong>
             <div style={{opacity:.8,fontSize:13}}>{x.source}{x.manual?" · 人工":""}</div>
-            {!!x.saveSources?.length && <select aria-label={x.label+" · 撤回后处理"} style={{maxWidth:"100%"}}
-              value={JSON.stringify(saves[x.id])??""} onChange={e=>setSaves({...saves,[x.id]:JSON.parse(e.target.value)})}>
-              <option value="" disabled>选择纠正或新尝试</option>
-              {x.saveSources.flatMap(s=>[
-                <option key={s.id+"c"} disabled={!s.valid} value={JSON.stringify({id:s.id,mode:"correct"})}>
-                  {s.valid?"纠正 · d20 "+s.face:"原骰无法核验"} · {s.id.slice(0,8)}
-                </option>,
-                <option key={s.id+"n"} value={JSON.stringify({id:s.id,mode:"new"})}>新尝试 · {s.id.slice(0,8)}</option>
-              ])}
-            </select>}
           </div>
           {x.optional && <label><input type="checkbox" checked={!declined.includes(x.id)}
             onChange={e=>setDeclined(e.target.checked?declined.filter(k=>k!==x.id):[...declined,x.id])}/>发动</label>}
@@ -44,7 +33,7 @@ export default function TurnStartOrderDialog({prompt,onChoose}:{
         </div>)}
       </div>
       <div className="es-dialog-actions">
-        <button className="es-btn-cancel" onClick={()=>{setItems(prompt.items);setDeclined([]);setSaves({})}}>恢复默认</button>
+        <button className="es-btn-cancel" onClick={()=>{setItems(prompt.items);setDeclined([])}}>恢复默认</button>
         <button className="es-btn-apply" disabled={!arrange(items,choice)} onClick={()=>onChoose(choice)}>确认结算</button>
       </div>
     </div>

@@ -1,7 +1,7 @@
 import {damagePackets,sumDamage} from "./battle/damagePackets";
 import { referencedPlan, withSegmentDamage, submittedParts } from "./attackDamagePreview";
 import {splitSlots, planAttack, type PlannedAttack, type SegStats} from "./attackPlan";
-import { priorAttacks, recoverAttack, type RollBranch } from "./rollBranches";
+import { recoverAttack } from "./rollBranches";
 // 攻击结算条（底部固定、非模态，替代弹窗）——批1 核心 UI：
 // 默认态只显示「目标 | d20+攻加+调整 → 总计 vs 防御 | 命中/未命中/重击/失手 | 伤害」+ 一个「应用」按钮；
 // 右上角威能名+范围（点击展开原文）；调整折叠抽屉（8 情境调整值+伤害表达式+重掷+目标勾选，默认收起）；
@@ -136,8 +136,6 @@ function DmgCell({ eff, half }: { eff: { raw: number; eff: number; adj: string[]
 
 interface Props {
   review?:AttackResolution;
-  branches?: RollBranch[];
-  resolvedBranches?:Set<string>;
   attacker: Combatant;
   attack: AttackOption;
   /** 瞄准点选计算出的受影响目标（近战/远程为单目标） */
@@ -181,35 +179,17 @@ function FaceInput({value,commit}:{value?:number;commit:(v:number)=>void}){
     }}/>;
 }
 
-type Replay={book:RollHistory; branch:string; choice:"correct"|"new"};
 export default function AttackDialog(props:Props) {
-  const [replay,setReplay]=useState<Replay>();
-  const [error,setError]=useState("");
-  const choices=useMemo(()=>priorAttacks(props.branches??[],props.attacker.cid,props.attack.key).filter(c=>!props.resolvedBranches?.has(c.id)),
-    [props.branches,props.resolvedBranches,props.attacker.cid,props.attack.key]);
   const plan = useMemo(()=>planAttack(props.attack, props.attacker.attacks, props.targets.length),
     [props.attack, props.attacker.attacks, props.targets.length]);
   if(typeof plan==="string")return <div role="alert" style={{position:"fixed",bottom:20,left:"10%",right:"10%",zIndex:9999,background:"#202638",color:"white",padding:18}}>
     <strong>无法结算多段攻击</strong> {plan} <button onClick={props.onClose}>取消</button>
   </div>;
-  if(props.review || replay || !choices.length)return <AttackPanel {...props} attack={plan} originalAttack={props.attack} replay={replay}/>;
-  const latest=choices[0];
-  return <div role="dialog" aria-label="撤回后的攻击" style={{position:"fixed",bottom:20,left:"10%",right:"10%",zIndex:9999,background:"#202638",color:"white",padding:18,maxHeight:"50vh",overflow:"auto"}}>
-    <strong>{props.attacker.name} · {props.attack.name} · 选择撤回后的处理方式</strong>
-    <p>纠正沿用相同目标、段和用途的适用骰面。新尝试重新掷骰。</p>
-    <button onClick={()=>setReplay({book:new RollHistory(),branch:latest.id,choice:"new"})}>新尝试</button>
-    <button onClick={props.onClose}>取消</button>
-    {error && <p role="alert">{error}</p>}
-    {choices.map(c=><section key={c.id}>
-      <button onClick={()=>{try{setReplay({book:recoverAttack(c.dice),branch:c.id,choice:"correct"})}
-        catch{setError("原骰记录无法核验，已阻止复用。")}}}>纠正第{c.round}轮操作</button>
-      <details><summary>查看原记录 · {c.id.slice(0,8)}</summary>{c.label}</details>
-    </section>)}
-  </div>;
+  return <AttackPanel {...props} attack={plan} originalAttack={props.attack}/>;
 }
 
 const emptyMap={};
-function AttackPanel({ review,replay, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption; replay?:Replay}) {
+function AttackPanel({ review, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption}) {
   const A = auto.attack;
   // 任一关键环节关闭自动 → 本次默认进手动模式（结算条展开输入项）；「本次手动」按钮也可随时切入
   const [manual, setManual] = useState<boolean>(!A.roll || !A.hit || !A.damage || !A.mods);
@@ -249,7 +229,7 @@ function AttackPanel({ review,replay, attacker, originalAttack, attack, targets,
   const [rolls, setRolls] = useState<Record<string, TargetRoll>>({});
   // 手动模式：DM 手填的 d20 值（覆盖自动掷骰）
   // 手动模式：逐目标伤害输入 / 共享伤害输入 / 命中覆盖
-  const [book] = useState(()=>review?.dice?.length ? recoverAttack(review.dice) : replay?.book ?? new RollHistory());
+  const [book] = useState(()=>review?.dice?.length ? recoverAttack(review.dice) : new RollHistory());
   const [take,setTake] = useState<Take>("new");
   const attackKey = (cid:string,n=1) => JSON.stringify(["攻击",cid,n]);
   const damageKey = (cid:string,n=1) => JSON.stringify(["伤害",cid,n]);
@@ -697,7 +677,7 @@ function AttackPanel({ review,replay, attacker, originalAttack, attack, targets,
       attack:originalAttack,
       d20: res[0]?.roll ?? null,
       adjustments:{modifiers:overrides,hits:hitOverride,segmentHits:segHitOverride},
-      dice: book.history().map(e=>({...e,actor:attacker.cid,power:attack.key,branch:review?.dice?.[0]?.branch??replay?.branch,choice:review?.dice?.[0]?.choice??replay?.choice})),
+      dice: book.history().map(e=>({...e,actor:attacker.cid,power:attack.key,branch:review?.dice?.[0]?.branch,choice:review?.dice?.[0]?.choice})),
       attackBonus: bonus,
       modTotal: totalMod,
       total: res[0]?.total ?? 0,

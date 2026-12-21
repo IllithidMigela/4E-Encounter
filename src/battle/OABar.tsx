@@ -1,7 +1,6 @@
 // 选择和排序完成后才掷骰。手填值绑定原始序号，不随位置改变。
 import { useCallback, useMemo, useState } from "react";
-import type { RollBranch } from "../rollBranches";
-import { planReactions, settleReactions,priorReactions,type ReactionChoice } from "./reactionOrder";
+import { planReactions, settleReactions } from "./reactionOrder";
 import type { Combatant } from "../types";
 import type { OAProvoker, OAResult, TriggerCtx } from "./triggers";
 import { fmtMod } from "../engine";
@@ -12,7 +11,6 @@ import {sameTeam} from "../engine";
 
 interface Props {
   onProtect?: (choice:ProtectionChoice)=>string | undefined;
-  history?:{branches:RollBranch[];round:number;resolved:ReadonlySet<string>};
   kind: "move" | "power" | "reaction";
   /** 被借机者（移动者 / 威能使用者）；reaction 时=被反应攻击的对象 */
   mover: Combatant;
@@ -29,7 +27,7 @@ interface Props {
   onCancel: () => void;
 }
 
-export default function OABar({ onProtect,history,kind, mover, provokers, ctx, autoResolve, enforceBudget, onApply, onSkip, onCancel }: Props) {
+export default function OABar({ onProtect,kind, mover, provokers, ctx, autoResolve, enforceBudget, onApply, onSkip, onCancel }: Props) {
   const [declined, setDeclined] = useState<number[]>([]);
   const [autoResults, setAutoResults] = useState<OAResult[] | null>(null);
   // 多触发排序：多个借机/反应同时发生，由 DM 决定结算顺序（▲/▼ 调整，应用时按此顺序写入）
@@ -51,24 +49,8 @@ export default function OABar({ onProtect,history,kind, mover, provokers, ctx, a
       return next;
     });
   }, []);
-  const [choices,setChoices]=useState<Record<number,ReactionChoice>>({});
-  const origins=useMemo(()=>provokers.map(p=>history ? priorReactions(history.branches,history.round,history.resolved,p,mover.cid,kind):[]),
-    [history,provokers,mover.cid,kind]);
   const plan = planReactions(provokers, order, declined);
   const selected = plan?.filter(x => !x.skipped) ?? [];
-  // 嵌套反应返回后只从当前仍可用的历史中取值。
-  const activeChoices:Record<number,ReactionChoice>={};
-  const used=new Set<string>();
-  const awaiting=selected.some(({index})=>{
-    const choice=choices[index];
-    if(!origins[index].length)return false;
-    if(!choice)return true;
-    const origin=origins[index].find(o=>o.id===choice.origin.id);
-    if(!origin || used.has(origin.id) || (choice.mode==="correct" && !origin.valid))return true;
-    used.add(origin.id);
-    activeChoices[index]={origin,mode:choice.mode};
-    return false;
-  });
   const duplicate = enforceBudget && new Set(selected.map(x=>x.p.enemyCid)).size !== selected.length;
   const invalid = !autoResolve && selected.some(({index,p}) => {
     const face = Number(manualD20[index]);
@@ -79,9 +61,9 @@ export default function OABar({ onProtect,history,kind, mover, provokers, ctx, a
   const applied = autoResults?.filter(r => r.applied) ?? [];
   const anyHit = applied.length > 0;
   function apply() {
-    if (!plan || awaiting || invalid || duplicate || !selected.length) return;
+    if (!plan || invalid || duplicate || !selected.length) return;
     if (autoResults) return onApply(autoResults);
-    const results = settleReactions(plan, mover, ctx, autoResolve ? undefined : {manualD20,manualDmg},kind,activeChoices);
+    const results = settleReactions(plan, mover, ctx, autoResolve ? undefined : {manualD20,manualDmg},kind);
     if (autoResolve) setAutoResults(results);
     else onApply(results);
   }
@@ -156,22 +138,6 @@ export default function OABar({ onProtect,history,kind, mover, provokers, ctx, a
             const hit = res ? res.hit : false;
             return (
               <div key={index} className={"es-settle-row" + (res ? (hit ? " hit" : " miss") : "")}>
-                {!autoResults && !skipped && origins[index].length>0 && <select aria-label={p.power.name+" · 撤回后处理"}
-                  value={choices[index]?choices[index].mode+":"+choices[index].origin.id:""}
-                  onChange={e=>{
-                    const [mode,id]=e.target.value.split(":");
-                    const origin=origins[index].find(o=>o.id===id);
-                    if(!origin || (mode!=="new" && mode!=="correct"))return;
-                    setChoices(prev=>({...prev,[index]:{origin,mode}}));
-                    setManualDmg(prev=>({...prev,[index]:(mode==="correct"?origin.damageExpr:undefined) ?? p.power.damageExpr ?? ""}));
-                    setManualD20(prev=>({...prev,[index]:mode==="correct"?String(origin.face):""}));
-                  }}>
-                  <option disabled value="">选择纠正或新尝试</option>
-                  {origins[index].flatMap(o=>[
-                    <option key={"c"+o.id} disabled={!o.valid} value={"correct:"+o.id}>纠正 · {o.valid?"d20 "+o.face:"旧骰损坏"} · {o.id.slice(0,8)}</option>,
-                    <option key={"n"+o.id} value={"new:"+o.id}>新尝试 · {o.id.slice(0,8)}</option>
-                  ])}
-                </select>}
                 <div className="es-settle-row-line">
                   <label><input type="checkbox" checked={!skipped} disabled={!!autoResults}
                     onChange={e=>setDeclined(e.target.checked ? declined.filter(i=>i!==index) : [...declined,index])}/>发动</label>
@@ -237,7 +203,7 @@ export default function OABar({ onProtect,history,kind, mover, provokers, ctx, a
             <button disabled={!!autoResults} className="es-settle-manual" onClick={() => onSkip()}>跳过（DM 裁决）</button>
           </div>
           <div className="es-settle-actions-right">
-            <button className="es-settle-apply" onClick={apply} disabled={awaiting || duplicate || invalid || !selected.length}>
+            <button className="es-settle-apply" onClick={apply} disabled={duplicate || invalid || !selected.length}>
               {autoResolve && !autoResults ? "确认顺序并掷骰" : kind === "reaction" ? "应用反应" : "应用借机"}
               <kbd>Enter</kbd>
             </button>
