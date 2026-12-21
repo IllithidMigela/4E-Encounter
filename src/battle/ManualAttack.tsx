@@ -1,3 +1,4 @@
+import { ResponsePreview } from "./ResponsePreview";
 import { useEffect,useState } from "react";
 import { loadPowers } from "./manualResponses";
 import { markerOf,responseOptions,type ResponsePick,type PowerBook } from "./manualResponses";
@@ -263,9 +264,9 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
       {all.map(c=>{
         const group=possible.filter(p=>p.cid===c.cid);
         return group.length?<div key={c.cid}><h4>{tokenName(c,all)}</h4>
-          {group.map((p,i)=><article key={i}>
+          {group.map((p,i)=><article key={(p.power?.key??p.name)+":"+i}>
             <button type="button" onClick={()=>setReply(p)}>使用</button>
-            <b>{p.name}</b><small>{p.slot==="opportunity"?"借机":"即时"}{c.actionBudget?.[p.slot]===false?" · 已用":""}</small>
+            <ResponsePreview pick={p} book={book}/><small>{p.slot==="opportunity"?"借机":"即时"}{c.actionBudget?.[p.slot]===false?" · 已用":""}</small>
             <div>{p.trigger}</div>
           </article>)}</div>:null;
       })}
