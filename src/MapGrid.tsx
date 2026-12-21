@@ -1617,7 +1617,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
                 </span>
               )}
               {seqOf.has(c.cid) && <span className="es-token-seq">{seqOf.get(c.cid)}</span>}
-              {showHpBar && (
+              {showHpBar && !c.rosterHidden && (
                 <span className="es-token-hpbar">
                   <i style={{ width: `${Math.max(0, Math.min(100, (c.hp / c.maxHp) * 100))}%` }} />
                 </span>
@@ -2312,7 +2312,7 @@ function PortalMenu({
               数据
               <button className="es-token-status-back" onClick={() => onSetSub(null)}>←</button>
             </div>
-            <div className="es-token-data">
+            {c.rosterHidden ? <p>战斗数据已隐藏</p> : <div className="es-token-data">
               <div className="es-token-data-row"><span>先攻</span><b>{c.initResult ?? (c.init >= 0 ? `+${c.init}` : c.init)}</b></div>
               <div className="es-token-data-row"><span>AC</span><b>{c.ac}</b><span>强韧</span><b>{c.fort}</b><span>反射</span><b>{c.ref}</b><span>意志</span><b>{c.will}</b></div>
               <div className="es-token-data-row"><span>HP</span><b>{c.hp}/{c.maxHp}</b><span>临时</span><b>{c.tempHp ?? 0}</b></div>
@@ -2326,7 +2326,7 @@ function PortalMenu({
               >
                 在右栏查看完整数据 →
               </button>
-            </div>
+            </div>}
           </div>
         )}
       </div>

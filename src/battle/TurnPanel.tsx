@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { AttackKind, Combatant, LogEntry, Team } from "../types";
 import { KIND_LABEL } from "../types";
+import { maskBattleLog } from "./privateStats";
 import { formatEncounterLog } from "../diagLog";
 
 /** 触发浏览器下载一个文本文件 */
@@ -119,10 +120,12 @@ export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log
   const currentRound = round;
 
   // 按 轮 → 棋子 分组，保持出现顺序
+  const visibleLog=useMemo(()=>maskBattleLog(log,combatants),[log,combatants]);
+  const masked=useMemo(()=>new Set(visibleLog.filter((e,i)=>e!==log[i]).map(e=>e.id)),[visibleLog,log]);
   const groups = useMemo(() => {
     const byKey = new Map<string, TurnGroup>();
     const order: string[] = [];
-    for (const e of log) {
+    for (const e of visibleLog) {
       if (typeof e.round !== "number" || !e.turnCid) continue;
       const key = `${e.round}:${e.turnCid}`;
       let g = byKey.get(key);
@@ -133,7 +136,7 @@ export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log
           round: e.round,
           cid: e.turnCid,
           name: e.turnName ?? c?.name ?? e.turnCid,
-          init: c ? (c.initResult ?? c.init) : null,
+          init: c && !c.rosterHidden ? (c.initResult ?? c.init) : null,
           kind: c?.kind ?? "monster",
           hp: c?.rosterHidden ? "—" : "",
           entries: [],
@@ -148,7 +151,7 @@ export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log
       g.entries.push(e);
     }
     return order.map((k) => byKey.get(k)!);
-  }, [log, combatants]);
+  }, [visibleLog, combatants]);
 
   // 展开/折叠：未手动切换时，当前回合默认打开，其余默认收起
   const [open, setOpen] = useState<Record<string, boolean>>({});
@@ -262,7 +265,7 @@ export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log
                               )}
                             </div>
                             {n.lines.map((l, j) => (
-                              <TurnLine key={j} e={l} indent onEditLog={onEditLog} />
+                              <TurnLine key={j} e={l} indent onEditLog={masked.has(l.id)?undefined:onEditLog} />
                             ))}
                           </div>
                         );
@@ -272,7 +275,7 @@ export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log
                           key={i}
                           e={n.e}
                           indent={false}
-                          onEditLog={onEditLog}
+                          onEditLog={masked.has(n.e.id)?undefined:onEditLog}
                           onUndo={n.e.undo !== undefined ? () => onUndoUnit(n.e.undo as number) : undefined}
                         />
                       );

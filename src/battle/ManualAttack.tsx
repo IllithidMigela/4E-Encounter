@@ -109,8 +109,8 @@ export function ResponseList({possible,all,book,setReply,disabled}:{
         return group.length?<div key={c.cid}><h4>{tokenName(c,all)}</h4>
           {group.map((p,i)=><article key={(p.power?.key??p.name)+":"+i}>
             <button type="button" disabled={!!disabled?.(p,c)} onClick={()=>setReply(p)}>{disabled?.(p,c)??"使用"}</button>
-            <ResponsePreview pick={p} book={book}/><small>{p.slot==="opportunity"?"借机":"即时"}{c.actionBudget?.[p.slot]===false?" · 已用":""}</small>
-            <div>{p.trigger}</div>
+            {c.rosterHidden?<strong>{p.name}</strong>:<ResponsePreview pick={p} book={book}/>}<small>{p.slot==="opportunity"?"借机":"即时"}{c.actionBudget?.[p.slot]===false?" · 已用":""}</small>
+            {!c.rosterHidden && <div>{p.trigger}</div>}
           </article>)}</div>:null;
       })}
     </aside>;

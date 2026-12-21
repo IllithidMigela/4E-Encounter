@@ -198,6 +198,7 @@ export default function AttackDialog(props:Props) {
 const emptyMap={};
 function AttackPanel({ responses,review, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption}) {
   const A = auto.attack;
+  const showDefense=(cid:string,n:number)=>targets.some(c=>c.cid===cid && c.rosterHidden)?"—":n;
   // 任一关键环节关闭自动 → 本次默认进手动模式（结算条展开输入项）；「本次手动」按钮也可随时切入
   const [manual, setManual] = useState<boolean>(!A.roll || !A.hit || !A.damage || !A.mods);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(manual);
@@ -882,14 +883,14 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
                       </>
                     ) : (
                       <>
-                        <span className="es-settle-row-dice">
+                        {!attacker.rosterHidden && <><span className="es-settle-row-dice">
                           <b>{t.roll}</b>
                           <span className="es-settle-row-plus">{fmtMod(t.attackBonus)}</span>
                           {t.modTotal !== 0 && <span className="es-settle-row-plus">{fmtMod(t.modTotal)}</span>}
                         </span>
                         <span className="es-settle-row-arrow">→</span>
-                        <span className="es-settle-row-total">{t.total}</span>
-                        <span className="es-settle-row-vs">vs {t.defenseLabel} {t.defense}</span>
+                        <span className="es-settle-row-total">{t.total}</span></>}
+                        <span className="es-settle-row-vs">vs {t.defenseLabel} {showDefense(t.cid,t.defense)}</span>
                         <span className={"es-settle-row-state " + (t.hit ? "hit" : "miss")}>
                           {t.crit ? "⚡重击" : t.fumble ? "✗失手" : t.hit ? "命中" : dmg > 0 ? "未命中（半伤）" : "未命中"}
                         </span>
@@ -916,11 +917,11 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
                         <span key={sg.n} className={"es-settle-seg " + (sg.hit ? "hit" : "miss")}>
                           <b>{sg.n}</b>
                           {sg.label && <em>{sg.label}</em>}
-                          <i>d20 {sg.roll}</i>
+                          {!attacker.rosterHidden && <><i>d20 {sg.roll}</i>
                           {sg.attackBonus !== 0 && <i>{fmtMod(sg.attackBonus)}</i>}
                           {sg.modTotal !== 0 && <i>{fmtMod(sg.modTotal)}</i>}
-                          <i>= {sg.total}</i>
-                          <i>vs {sg.defenseLabel} {sg.defense}</i>
+                          <i>= {sg.total}</i></>}
+                          <i>vs {sg.defenseLabel} {showDefense(t.cid,sg.defense)}</i>
                           <b className={"es-settle-seg-state " + (sg.hit ? "hit" : "miss")}>
                             {sg.crit ? "⚡重击" : sg.fumble ? "✗失手" : sg.hit ? "命中" : "未命中"}
                           </b>
@@ -1009,15 +1010,15 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
                               </label>
                             )}
                             <span className="es-settle-atk-formula" title="命中公式：d20 + 攻加值（±调整值）= 总值 vs 防御">
-                              d20 {t.roll}
+                              {!attacker.rosterHidden && <>d20 {t.roll}
                               {t.attackBonus !== 0 && ` ${fmtMod(t.attackBonus)}`}
                               {t.modTotal !== 0 && ` ${fmtMod(t.modTotal)}`}
-                              <b>= {t.total}</b>
-                              <i>vs {t.defenseLabel} {t.defense}</i>
+                              <b>= {t.total}</b></>}
+                              <i>vs {t.defenseLabel} {showDefense(t.cid,t.defense)}</i>
                             </span>
                           </div>
                           <div className="es-settle-edit-blk es-settle-edit-dmg">
-                            {autoDamage && (t.hit || halfOnMiss) && (
+                            {!attacker.rosterHidden && autoDamage && (t.hit || halfOnMiss) && (
                               <span className="es-settle-edit-roll">
                                 {shared
                                   ? t.crit
@@ -1111,7 +1112,7 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
                   <div className="es-settle-drawer-title es-settle-bonus-line">
                     攻加值（召唤兽＝召唤者等级 + N）
                     <input
-                      className="es-bonus-input"
+                      className="es-bonus-input" type={attacker.rosterHidden?"password":"text"} autoComplete="off"
                       value={bonusText}
                       onChange={(e) => {
                         setBonusText(e.target.value);
@@ -1131,7 +1132,7 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
                 </div>
                 {halfOnMiss && text && !autoDamage && <span>手填减半前的伤害值，失手时自动向下取半。</span>}
                 <div className="es-settle-drawer-dmg">
-                  <input value={dmgText} onChange={(e) => setDmgText(e.target.value)} placeholder="如 2d6+4，留空则仅命中" />
+                  <input type={attacker.rosterHidden?"password":"text"} autoComplete="off" value={dmgText} onChange={(e) => setDmgText(e.target.value)} placeholder="如 2d6+4，留空则仅命中" />
                   {dmgInvalid && <span className="es-crit-hint">无法自动解析该表达式，请直接在下方为每个命中目标填写伤害</span>}
                   {anyCrit && dmgText.trim() && <span className="es-crit-hint">重击目标默认最大伤害</span>}
                   {autoDamage && activeDamageKeys().length > 0 && (
