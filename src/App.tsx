@@ -1,3 +1,4 @@
+import { readMapTexts, rotateMapTexts } from "./battle/mapTexts";
 import { readColorNotes, isCellColor } from "./battle/colorLegend";
 import { visionBetween } from "./battle/vision";
 import { placeLowWall } from "./battle/lowWall";
@@ -685,6 +686,7 @@ export default function App() {
   );
   const [fog, setFog] = useState<Record<string, FogLevel>>({});
   // 涂色图层：格 "x,y" → 用户涂抹的地图底色；mapColor 为涂色工具的当前画笔颜色
+  const [mapTexts, setMapTexts] = useState<import("./types").MapText[]>([]);
   const [cellColors, setCellColors] = useState<Record<string, string>>({});
   const [colorNotes, setColorNotes] = useState<Record<string, string>>({});
   const updateColorNote = useCallback((color: string, text: string) => {
@@ -1065,6 +1067,7 @@ export default function App() {
         trapsBefore: u.trapsBefore?.map(rotKey),
         difficultBefore: u.difficultBefore?.map(rotKey),
         fogBefore: u.fogBefore ? rotRecord(u.fogBefore) : undefined,
+        mapTextsBefore: u.mapTextsBefore && rotateMapTexts(u.mapTextsBefore, oldCols, oldRows, dir),
         cellColorsBefore: u.cellColorsBefore ? rotRecord(u.cellColorsBefore) : undefined,
         objectsBefore: u.objectsBefore ? rotObjects(u.objectsBefore) : undefined,
       })),
@@ -1104,6 +1107,7 @@ export default function App() {
     setMapCols(oldRows);
     setMapRows(oldCols);
     setFog((prev) => rotRecord(prev));
+    setMapTexts(prev => rotateMapTexts(prev, oldCols, oldRows, dir));
     setCellColors((prev) => rotRecord(prev));
     setObjects((prev) => rotObjects(prev));
     // 背景图对齐参数无条件和板子一起旋转：图片缺失/还没加载完时也不能跳过，否则两者会脱钩
@@ -1210,6 +1214,7 @@ export default function App() {
         zonesBefore: zones,
         obstaclesBefore: [...obstacles],
         fogBefore: { ...fog },
+        mapTextsBefore: mapTexts,
         cellColorsBefore: { ...cellColors },
         waterBefore: [...water],
         chasmBefore: [...chasm],
@@ -1219,7 +1224,7 @@ export default function App() {
         phase,
       };
     },
-    [zones, obstacles, phase, fog, cellColors, water, chasm, traps, objects, difficult,turnOrder,turnIndex,surpriseView],
+    [zones, obstacles, phase, fog, mapTexts, cellColors, water, chasm, traps, objects, difficult,turnOrder,turnIndex,surpriseView],
   );
   const snapBefore = useCallback((cid: string) => {
     const u = undoRef.current;
@@ -1295,6 +1300,7 @@ export default function App() {
       // D-059：场景图层恢复为目标单元操作前的全量快照（迷雾/涂色/水域/深渊/陷阱/物体/困难地形）
       const fBefore = dropped[0].fogBefore;
       if (fBefore) setFog({ ...fBefore });
+      if (dropped[0].mapTextsBefore) setMapTexts(dropped[0].mapTextsBefore);
       const cBefore = dropped[0].cellColorsBefore;
       if (cBefore) setCellColors({ ...cBefore });
       const wBefore = dropped[0].waterBefore;
@@ -2199,7 +2205,7 @@ export default function App() {
 
   const paintTerrain = useCallback(
     (x: number, y: number, apply?: boolean, axis?: "L" | "LV") => {
-      if (sceneTool === "freeWall" || sceneTool === "edgeWall" || isLineTool(sceneTool)) return; // 边框墙体由 MapTools.EdgeLayer 沿格边捕获，不走格绘制手势
+      if (sceneTool === "text" || sceneTool === "freeWall" || sceneTool === "edgeWall" || isLineTool(sceneTool)) return; // 边框墙体由 MapTools.EdgeLayer 沿格边捕获，不走格绘制手势
       const k = x + "," + y;
       sceneDirtyRef.current = true; // D-059：本手势有改动 → 抬起时提交撤回单元
       if (sceneTool === "lowWall") {
@@ -5330,6 +5336,7 @@ export default function App() {
     setChasm(new Set());
     setTraps(new Set());
     setColorNotes({});
+    setMapTexts([]);
     setCellColors({}); // 涂色图层随遭遇清空
     setObjects({}); // 批 4-4a-3：物体目标随遭遇清空
     setZones([]); // 批 2-2b：区域效果/墙随遭遇清空
@@ -5484,6 +5491,7 @@ export default function App() {
     water: [...water],
     chasm: [...chasm],
     trap: [...traps],
+    mapTexts,
     cellColors,
     colorNotes,
     objects,
@@ -5498,7 +5506,7 @@ export default function App() {
     turnHistory: log.filter(e=>e.turnCid).map(e=>({...e,undo:undefined})),
     // 区域/墙效果是战斗状态的一部分（进入触发、持续到回合结束），必须随遭遇保存
     zones: zones.map((z) => ({ ...z, cells: [...z.cells] })),
-  }), [combatants, mapCols, mapRows, obstacles, difficult, fog, water, chasm, traps, cellColors, colorNotes, objects, parties, turnIndex, turnOrder, round, phase, mapBgKey, mapBgAlign, branches, flowNodes, zones, log]);
+  }), [combatants, mapCols, mapRows, obstacles, difficult, fog, water, chasm, traps, mapTexts, cellColors, colorNotes, objects, parties, turnIndex, turnOrder, round, phase, mapBgKey, mapBgAlign, branches, flowNodes, zones, log]);
 
   const saveEncounter = useCallback(async () => {
     // 立绘字节在 IndexedDB：导出前回填，保证 .enc.json 在别的设备上仍带立绘
@@ -5530,6 +5538,7 @@ export default function App() {
     water?: unknown;
     chasm?: unknown;
     trap?: unknown;
+    mapTexts?: unknown;
     cellColors?: unknown;
     colorNotes?: unknown;
     objects?: unknown;
@@ -5692,6 +5701,7 @@ export default function App() {
       setChasm(chasmNext);
       setTraps(trapNext);
       setColorNotes(readColorNotes(data.colorNotes));
+      setMapTexts(readMapTexts(data.mapTexts));
       setCellColors(colorNext);
       if (data.objects && typeof data.objects === "object") setObjects(data.objects as Record<string, ObjectTarget>);
       else setObjects({});
@@ -6378,6 +6388,14 @@ export default function App() {
                 traps={traps}
                 colorNotes={colorNotes}
                 onColorNote={updateColorNote}
+                mapTexts={mapTexts}
+                onMapTexts={next => {
+                  if (undoRef.current) return;
+                  beginUndo(round, undefined, "地图文字");
+                  sceneDirtyRef.current = true;
+                  setMapTexts(next);
+                  commitSceneStroke();
+                }}
                 cellColors={cellColors}
                 mapColor={mapColor}
                 onSetMapColor={applyMapColor}

@@ -75,7 +75,7 @@ export default function ScenePane({ colors, colorNotes, onColorNote, currentTerr
         onClick={() => onSetSceneTool(sceneTool === key ? null : key)}
         title={t.desc}
       >
-        {["freeLine","effectLine","sightLine","coverLine"].includes(key) ? <span className="material-symbols-outlined" style={{fontSize: 22}}>{t.icon}</span> :
+        {["freeLine","text","sightLine","coverLine"].includes(key) ? <span className="material-symbols-outlined" style={{fontSize: 22}}>{t.icon}</span> :
         <span className={"es-scene-swatch es-sw-" + key} style={swatchBg ? { background: swatchBg } : undefined} />}
         <span>{t.label}</span>
       </button>
@@ -167,8 +167,8 @@ export default function ScenePane({ colors, colorNotes, onColorNote, currentTerr
           <span>选择棋子</span>
         </button>
         {toolBtn("erase")}
+        {toolBtn("text")}
         {toolBtn("freeLine")}
-        {toolBtn("effectLine")}
         {toolBtn("sightLine")}
         {toolBtn("coverLine")}
       </div>

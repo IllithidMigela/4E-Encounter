@@ -1,3 +1,4 @@
+import { MapTextLayer } from "./battle/MapTextLayer";
 import FreeWallLayer from "./battle/FreeWallLayer";
 import { panAxis } from "./battle/mapPan";
 import { lowWallAt } from "./battle/lowWall";
@@ -87,6 +88,8 @@ interface Props {
   chasm: Set<string>;
   traps: Set<string>;
   /** 涂色图层：格 "x,y" → 底色（用户涂抹的地图底色，位于地形覆盖层之下） */
+  mapTexts: import("./types").MapText[];
+  onMapTexts: (next: import("./types").MapText[]) => void;
   cellColors: Record<string, string>;
   /** 物体目标（批 4-4a-3）：墙/陷阱格 → 物体数据；受损/完好的物体显示 HP 徽标 */
   objects: Record<string, ObjectTarget>;
@@ -202,7 +205,7 @@ function indexToLabel(i: number): string {
   return s;
 }
 
-export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOpenMapBg, calib, onCalibRect, onCancelCalib, combatants, selectedId, movePreview, pendingName, obstacles, difficult, fog, water, chasm, traps, cellColors, objects, sceneTool, onCancelSceneTool, onCancelPendingPlace, aim, aimOrigin, aimSel, aimArea, auraView, zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild, forcedMove, currentCid, showHpBar, terrainOpacity, onConfirmAim, onCellClick, onSceneStrokeStart, onSceneStrokeEnd, onConfirmMove, onCancelMove, onCancelAim, onRemoveAimSel, onForcedMoveDir, onMoveTokenTo, onToggleCondition, bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon, bindMaster, onSetMaster, onClearMaster, onAction, onSelectCombatant, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onOpenRules, onRotateMap, onRotateMapCCW }: Props) {
+export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOpenMapBg, calib, onCalibRect, onCancelCalib, combatants, selectedId, movePreview, pendingName, obstacles, difficult, fog, water, chasm, traps, mapTexts, onMapTexts, cellColors, objects, sceneTool, onCancelSceneTool, onCancelPendingPlace, aim, aimOrigin, aimSel, aimArea, auraView, zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild, forcedMove, currentCid, showHpBar, terrainOpacity, onConfirmAim, onCellClick, onSceneStrokeStart, onSceneStrokeEnd, onConfirmMove, onCancelMove, onCancelAim, onRemoveAimSel, onForcedMoveDir, onMoveTokenTo, onToggleCondition, bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon, bindMaster, onSetMaster, onClearMaster, onAction, onSelectCombatant, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onOpenRules, onRotateMap, onRotateMapCCW }: Props) {
   const mapRef = useRef<HTMLDivElement>(null); // 地图网格（transform: scale 缩放视觉；坐标换算按 CELL*zoom 反解）
   const wrapRef = useRef<HTMLDivElement>(null); // 地图滚动容器：Excel 式原生滚动（滚轮纵向 + Shift 横向），Ctrl+滚轮缩放
   const [zoom, setZoom] = useState(1); // 缩放 0.5~2：网格用 transform: scale 缩放，外层滚动容器按 CELL*zoom 撑开以支持原生滚动
@@ -1529,6 +1532,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
               />
             );
           })()}
+        <MapTextLayer key={String(sceneTool)} notes={mapTexts} change={onMapTexts} active={sceneTool==="text" && !mapCopying && !calib} erase={sceneTool==="erase"} cols={cols} rows={rows} cell={CELL} />
         {isLineTool(sceneTool) ? <EffectLineLayer fog={fog} mode={sceneTool} combatants={combatants} key={(sceneTool === "freeLine" ? "free" : "grid") + cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : null}
 
 

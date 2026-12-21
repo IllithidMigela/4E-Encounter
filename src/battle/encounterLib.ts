@@ -65,6 +65,7 @@ export interface EncounterSnapshot {
   chasm: string[];
   trap: string[];
   /** 涂色图层（批 5）：格 "x,y" → 用户涂抹的地图底色；旧档可能缺失 */
+  mapTexts?: import("../types").MapText[];
   cellColors?: Record<string, string>;
   colorNotes?: Record<string, string>;
   /** 物体目标（批 4-4a-3）：墙/陷阱格 → 物体数据；旧档可能缺失 */

@@ -64,6 +64,8 @@ export interface BattleViewProps {
   chasm: Set<string>;
   traps: Set<string>;
   /** 涂色图层：格 "x,y" → 底色；mapColor = 涂色工具当前画笔颜色 */
+  mapTexts: import("./../types").MapText[];
+  onMapTexts: (next: import("./../types").MapText[]) => void;
   cellColors: Record<string, string>;
   colorNotes: Record<string, string>;
   onColorNote: (color: string, text: string) => void;
@@ -218,7 +220,7 @@ export interface BattleViewProps {
 
 export default function BattleView(props: BattleViewProps) {
   const {
-    combatants, selectedId, movePreview, pendingPlaceName, pendingCombatant, obstacles, difficult, fog, water, chasm, traps, cellColors, colorNotes, onColorNote, mapColor, onSetMapColor, colorHistory, objects, sceneTool,
+    combatants, selectedId, movePreview, pendingPlaceName, pendingCombatant, obstacles, difficult, fog, water, chasm, traps, mapTexts, onMapTexts, cellColors, colorNotes, onColorNote, mapColor, onSetMapColor, colorHistory, objects, sceneTool,
     mapCols, mapRows, onSetMapSize, turnOrder, turnIndex, round, log, monsters, teams, parties, charPool,
     aim, aimOrigin, aimSel, aimArea, auraView, forcedMove,
     zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild,
@@ -784,7 +786,7 @@ export default function BattleView(props: BattleViewProps) {
               water={water}
               chasm={chasm}
               traps={traps}
-              cellColors={cellColors}
+              mapTexts={mapTexts} onMapTexts={onMapTexts} cellColors={cellColors}
               objects={objects}
               onCancelSceneTool={() => onSetSceneTool(null)}
               onCancelPendingPlace={onCancelPendingPlace}

@@ -22,6 +22,7 @@ export default function EffectLineLayer({ mode, fog, walls, cols, rows, cell, co
   const [end,setEnd] = useState<Point|null>(null);
   const [locked,setLocked] = useState(false);
   const [corner,setCorner] = useState<number>();
+  const [showEffect,setShowEffect] = useState(false);
   const [ranged,setRanged] = useState(true);
   const [host,setHost] = useState<SVGSVGElement|null>(null);
   const area=host?.closest(".es-map-area");
@@ -50,17 +51,17 @@ export default function EffectLineLayer({ mode, fog, walls, cols, rows, cell, co
       interveningEnemies(a.unit,b.unit,combatants) : undefined;
     const cover=mode==="coverLine" ? coverLines(a.pos,a.size,b.pos,b.size,walls,enemies,corner) : null;
     const sight=mode==="sightLine" ? visionBetween(a,b,walls,fog) : null;
-    const line=sight ? sight.line : free ? null : effectLine(a.pos,b.pos,walls,a.size,b.size);
+    const effect=free ? null : effectLine(a.pos,b.pos,walls,a.size,b.size);
+    const line=sight && !showEffect ? sight.line : effect;
     const from=line?.start ?? a.center, to=line?.end ?? b.center;
-    const hit=line ? null : firstWallHit(from,to,sight?.opaque ?? walls) ?? (sight ? to : null);
+    const hit=line ? null : firstWallHit(from,to,sight && !showEffect ? sight.opaque : walls) ?? (sight ? to : null);
     const dist=free ? Math.hypot(to.x-from.x,to.y-from.y).toFixed(1) : tokenDistance(a.pos,a.size,b.pos,b.size);
     hint=dist+" 格 · "+(cover ? labels[cover.cover]+" · "+cover.blocked+"/4 受阻"
       : free ? (hit?"此线受阻":"此线畅通") : line?"有效果线":"无效果线");
     if (sight) {
-      const effect=effectLine(a.pos,b.pos,walls,a.size,b.size);
       const terrain=coverLines(a.pos,a.size,b.pos,b.size,walls);
       const penalty=sight.conceal==="total"?"全隐蔽 −5":sight.conceal?"部分隐蔽 −2":"无隐蔽";
-      hint=[dist+" 格",sight.vision,line?"有视线":"无视线",effect?"有效果线":"无效果线",
+      hint=[dist+" 格",sight.vision,sight.line?"有视线":"无视线",effect?"有效果线":"无效果线",
         effect && "地形"+labels[terrain.cover], ...sight.reasons, penalty].filter(Boolean).join(" · ");
     }
     if (mode==="coverLine" && ranged && !enemies) hint+=" · 仅地形";
@@ -92,6 +93,7 @@ export default function EffectLineLayer({ mode, fog, walls, cols, rows, cell, co
       {drawing ?? (start && <circle cx={start.x*cell} cy={start.y*cell} r={5} fill="white" stroke={clear} strokeWidth={3}/>)}
     </svg>
     {area && createPortal(<div className="es-line-tools">
+      {mode==="sightLine" && <label>绘制 <select value={showEffect?"effect":"vision"} onChange={e=>setShowEffect(e.target.value==="effect")}><option value="vision">视线</option><option value="effect">效果线</option></select></label>}
       {mode==="coverLine" && <div>
         <select aria-label="攻击类型" value={ranged?"r":"m"} onChange={e=>setRanged(e.target.value==="r")}>
           <option value="r">远程（计入敌人）</option><option value="m">近战 / 近程 / 区域</option>
