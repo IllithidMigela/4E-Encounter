@@ -11095,7 +11095,14 @@ body.es-no-grid .es-cell {
 
 /* 手动攻击：两栏分别滚动，操作区固定。 */
 .manual-attack.ff-resolution {
-  width:min(960px,94vw);max-width:96vw;height:min(420px,66vh);max-height:88vh;
+  /* 让原生右下角缩放以左上角为固定点。 */
+  --panel-left: max(3vw, 50vw - 480px);
+  --panel-top: 12vh;
+  left: min(var(--panel-left), 100vw - min(520px,90vw));
+  top: min(var(--panel-top), 100vh - min(270px,55vh));
+  bottom: auto; transform: none; box-sizing: border-box;
+  width:min(960px,94vw);max-width:calc(100vw - var(--panel-left));
+  height:min(420px,66vh);max-height:calc(100vh - var(--panel-top));
   min-width:min(520px,90vw);min-height:min(270px,55vh);resize:both;
   display:flex;flex-direction:column;padding:0;overflow:hidden;
   border:1px solid var(--md-sys-color-outline-variant);box-shadow:0 12px 42px #14264740;

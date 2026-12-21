@@ -157,7 +157,7 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
   }
   if(picking)return <div className="ff-picking">{actor} · {attack.name}　选择目标 · 右键返回</div>;
   if(mini)return <button className="ff-picking" onClick={()=>setMini(false)}>恢复结算　{actor} · {attack.name}</button>;
-  return <form className="manual-attack ff-resolution" onSubmit={e=>{e.preventDefault();if(active.length && active.every(r=>r.result))onApply(active,[])}}>
+  return <form className="manual-attack ff-resolution" onSubmit={e=>{e.preventDefault();if(active.length && active.every(r=>r.result))onApply(active.map(r=>r.damage ? r : {...r,damage:"0"}),[])}}>
     <header onPointerDown={e=>{
       if((e.target as HTMLElement).closest("button"))return;
       const panel=e.currentTarget.parentElement!,rect=panel.getBoundingClientRect();
@@ -165,23 +165,23 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
       e.currentTarget.setPointerCapture(e.pointerId);
       e.currentTarget.onpointermove=ev=>{
         if(!ev.buttons)return;
-        panel.style.left=Math.max(0,Math.min(innerWidth-rect.width,ev.clientX-dx))+rect.width/2+"px";
-        panel.style.bottom=Math.max(0,Math.min(innerHeight-rect.height,innerHeight-ev.clientY+dy-rect.height))+"px";
+        panel.style.setProperty("--panel-left",Math.max(0,Math.min(innerWidth-rect.width,ev.clientX-dx))+"px");
+        panel.style.setProperty("--panel-top",Math.max(0,Math.min(innerHeight-rect.height,ev.clientY-dy))+"px");
       };
       e.currentTarget.onlostpointercapture=()=>{const h=panel.querySelector("header");if(h)h.onpointermove=null};
     }}><strong>{parent && <small>响应 {parent}　›　</small>}{actor} · {attack.name}</strong>
-      <button type="button" onClick={()=>setCollapsed(!collapsed)}>可能响应 {possible.length} {collapsed?"展开":"收起"}</button>
+      {possible.length>0 && <button type="button" onClick={()=>setCollapsed(!collapsed)}>可能响应 {possible.length} {collapsed?"展开":"收起"}</button>}
       <button type="button" aria-label="最小化" onClick={()=>setMini(true)}>—</button>
     </header>
     <div className="ff-body">
     <section>
-    <div className="ff-meta">{KIND_LABEL[attack.kind]}　{attack.freq}　{attack.range}　{attack.attack!==null && <>攻击 {attack.attack>=0?"+":""}{attack.attack} vs. {DEFENSE_LABEL[attack.defense]}　{attack.damageExpr}</>}</div>
+    <div className="ff-meta">{KIND_LABEL[attack.kind]}　{attack.freq}　{attack.range}　{!source.rosterHidden && attack.attack!==null && <>攻击 {attack.attack>=0?"+":""}{attack.attack} vs. {DEFENSE_LABEL[attack.defense]}　{attack.damageExpr}</>}</div>
     <datalist id="manual-power-names">{names.map(n=><option key={n} value={n}/>)}</datalist>
     {source.conditions.includes("marked") && active.some(r=>r.segment===undefined && r.result!=="仅效果") && <div className="manual-mark">
       {marker?"标记者 "+tokenName(marker,all)+(marker.hp<=0 || marker.conditions.includes("unconscious")?" · 请核对标记是否已结束":active.some(t=>t.segment===undefined && t.cid===marker.cid)?" · 已包含在目标中":" · 未列为目标，请核对攻击骰 −2"):"被标记 · 请核对标记者"}
     </div>}
     
-    {attack.effectText && <details open={preset!==undefined}><summary>查看威能效果</summary>{attack.effectText}</details>}
+    {!source.rosterHidden && attack.effectText && <details open={preset!==undefined}><summary>查看威能效果</summary>{attack.effectText}</details>}
     <small>填写最终值 · 掩护仅提示 · 临时生命优先抵扣</small>
     {rows.map((row,i)=>{
       const update=(patch:Partial<Entry>)=>setRows(old=>old.map((r,j)=>j===i?{...row,...(row.result==="未命中"?{override:true}:{}),...patch}:r));
@@ -197,7 +197,11 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
         <b>{tokenName(target,all)}
           <small>{distance!==null && distance+"格 "}{cover && ({none:"",partial:"部分掩护 −2",superior:"超级掩护 −5",total:"无效果线"})[cover]}</small>
         </b>
-        {preset===undefined && <><label>{DEFENSE_LABEL[attack.defense]} {defense}　<input type="number" id={"attack-total-"+i} placeholder="攻击" aria-label="攻击总值"
+        {(row.result==="跳过" || (row.segment===undefined && rows.length>1)) && <button type="button" aria-pressed={row.result==="跳过"}
+          onClick={()=>update({result:row.result==="跳过"?"":"跳过",override:false})}>
+          {row.result==="跳过"?"重新纳入":"排除"}</button>}
+        {row.result==="跳过" ? <small>本次不结算</small> : <>
+        {preset===undefined && <><label>{DEFENSE_LABEL[attack.defense]} {target.rosterHidden?"—":defense}　<input autoFocus={i===0} type="number" id={"attack-total-"+i} placeholder="攻击" aria-label="攻击总值"
           value={row.total??""} onChange={e=>{
             const total=e.target.value;
             update({total,override:false,result:"",damage:row.result==="未命中"?"":row.damage});
@@ -218,10 +222,11 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
           <option disabled value="">待判定</option>
           {["命中","未命中","重击","仅效果","跳过"].map(v=><option key={v}>{v}</option>)}
         </select>
+        </>}
         {row.result && row.result!=="跳过" && <>
           {row.result==="仅效果" && <label>治疗 <input type="number" min="0" max="999999" placeholder="回复量" value={row.healing??""} onChange={e=>update({healing:e.target.value})}/></label>}
           {row.result==="仅效果" && <label htmlFor={"manual-damage-"+i}>伤害</label>}
-          <input id={"manual-damage-"+i} aria-label="最终伤害" type="number" min="0" max="999999" required placeholder="伤害" value={row.damage} onChange={e=>update({damage:e.target.value})}/>
+          <input id={"manual-damage-"+i} aria-label="最终伤害" type="number" min="0" max="999999" placeholder="伤害" title="确认时空白按 0 计算" value={row.damage} onChange={e=>update({damage:e.target.value})}/>
           {row.segment===undefined && row.result==="命中" && /^\d{1,6}$/.test(row.damage) && active.some(r=>r.segment===undefined && r.result==="命中" && !r.damage) &&
             <button type="button" onClick={()=>setRows(old=>shareDamage(old,row.damage))}>填入其余空白命中</button>}
           <details className="ff-parts"><summary>伤害构成</summary>
@@ -277,9 +282,9 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
     })}
     {pick && <button type="button" className="ff-add" onClick={()=>pick(source.cid,attack,addSegment)}>＋ 从地图追加目标</button>}
     </section>
-    {!collapsed && <ResponseList {...{possible,all,book,setReply}}/>}
+    {possible.length>0 && !collapsed && <ResponseList {...{possible,all,book,setReply}}/>}
     </div>
-    <div className="manual-target"><span>{rows.filter(r=>!r.result).length} 待判定 · {active.filter(r=>r.result && (!r.damage || r.bonus?.amount==="")).length} 待填伤害 · 共 {active.reduce((sum,r)=>sum+rowDamage(r),0)} 伤害</span>
+    <div className="manual-target"><span>{rows.filter(r=>!r.result).length} 待判定 · {active.filter(r=>r.result && !r.damage).length} 空白按 0 · 共 {active.reduce((sum,r)=>sum+rowDamage(r),0)} 伤害</span>
       <button type="button" onClick={onClose}>取消</button>
       <button className="md-btn" disabled={!active.length || active.some(r=>!r.result)}>确认并记录</button></div>
   </form>;

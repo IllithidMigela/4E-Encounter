@@ -135,11 +135,11 @@ export default function TurnPanel({ round, turnOrder, turnIndex, combatants, log
           name: e.turnName ?? c?.name ?? e.turnCid,
           init: c ? (c.initResult ?? c.init) : null,
           kind: c?.kind ?? "monster",
-          hp: "",
+          hp: c?.rosterHidden ? "—" : "",
           entries: [],
         };
         // 取该回合内第一条带 hp 快照的（通常是「轮到」标记）
-        if (e.hp) g.hp = e.hp;
+        if (!c?.rosterHidden && e.hp) g.hp = e.hp;
         byKey.set(key, g);
         order.push(key);
       } else if (!g.hp && e.hp) {
