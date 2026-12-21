@@ -1,3 +1,4 @@
+import { parseD4eJson } from "../characterParse";
 // 车卡视图：内嵌最新版车卡器（4E-NEXT 同步副本 src/4ebuild）的完整交互建卡/改卡界面。
 // - 多卡管理与角色卡界面共用 App 的角色池；新建/编辑/重命名/删除/导入均直接写回角色池
 // - 编辑/渲染模式、单/双栏布局切换（偏好存 kcc-layout，与独立车卡器一致）
@@ -23,7 +24,7 @@ interface Props {
   /** 唯一角色数据源；角色卡界面与这里的存档列表都读取它 */
   charPool: CombatantStats[];
   /** 新建或保存角色卡（按稳定 id 更新） */
-  onSaveCard: (id: string, char: Character) => void;
+  onSaveCard: (id: string, char: Character, replacing?: boolean) => Promise<void>;
   /** 删除角色卡（已放入遭遇的棋子不受影响） */
   onDeleteCard: (name: string) => void;
   /** 改卡种子：角色池角色的原始数据（rawChar），消费后由 App 侧清空 */
@@ -61,6 +62,8 @@ export default function CarBuildView(props: Props) {
     const target = cards.find((card) => card.id === saved) ?? cards[0];
     return target?.char ?? defaultCharacter();
   });
+  const replaceInput = useRef<HTMLInputElement>(null);
+  const [revision, setRevision] = useState(0);
   const [cardOpen, setCardOpen] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState("");
@@ -117,10 +120,12 @@ export default function CarBuildView(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.seed]);
 
+  const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // 自动保存：编辑后直接写回角色池，角色卡界面与车卡存档即时保持一致。
   useEffect(() => {
     if (!activeId || !cardsRef.current.some((card) => card.id === activeId)) return;
     const timer = setTimeout(() => props.onSaveCard(activeId, char), 400);
+    saveTimer.current = timer;
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [char, activeId]);
@@ -203,6 +208,32 @@ export default function CarBuildView(props: Props) {
     setRenamingId(null);
   }
 
+  async function replaceCard(file: File) {
+    const id = activeId;
+    try {
+      const result = parseD4eJson(await file.text(), true);
+      if (!result.ok || !result.char) return window.alert(result.error ?? "角色卡无效。");
+      if (activeIdRef.current !== id || !replaceInput.current) return;
+      const next = result.char as unknown as Character;
+      const current = charRef.current;
+      if (cardsRef.current.some(card => card.id !== id && card.name === next.name)) {
+        return window.alert("角色池中已有另一张同名角色卡，请先修改名称。");
+      }
+      if (!window.confirm(
+        `用「${next.name}」Lv${next.level} 替换「${current.name}」Lv${current.level}？\n当前卡的内容和立绘将被覆盖，玩家名和队伍归属会保留。`
+      )) return;
+      clearTimeout(saveTimer.current);
+      await props.onSaveCard(id, next, true);
+      if (activeIdRef.current !== id || !replaceInput.current) return;
+      charRef.current = next;
+      setChar(next);
+      setRevision(n => n + 1);
+      setMode("edit");
+    } catch {
+      window.alert("替换失败，请检查角色卡 JSON 文件。");
+    }
+  }
+
   // 导出存档：单文件 JSON（与独立车卡器格式互通）。
   // 立绘字节平时在 IndexedDB，导出前回填 data URL，保证单文件仍自带立绘。
   async function exportSave() {
@@ -238,6 +269,16 @@ export default function CarBuildView(props: Props) {
           建卡 / 改卡（当前：{activeCard ? activeCard.name : "无卡"} · Lv{char.level}）
         </span>
         <div className="es-carbuild-tools">
+          <input hidden ref={replaceInput} type="file" accept=".json,application/json"
+            onChange={e => {
+              const file = e.currentTarget.files?.[0];
+              e.currentTarget.value = "";
+              if (file) void replaceCard(file);
+            }} />
+          <button className="md-btn" disabled={!activeCard} onClick={() => replaceInput.current?.click()}
+            title="用角色卡 JSON 替换当前角色卡">
+            <span className="material-symbols-outlined">swap_horiz</span> 替换
+          </button>
           <button className="md-btn" onClick={() => setCardOpen(true)} title="管理多张人物卡（与角色池共用同一份数据）">
             <span className="material-symbols-outlined">folder</span> 存档
           </button>
@@ -261,7 +302,7 @@ export default function CarBuildView(props: Props) {
 
       {/* 车卡器主体：作用域容器 .es-4e；内部复用其 .content/.view-anim 布局（居中 960px + 视图切换动画） */}
       <div className="es-4e es-carbuild-body">
-        <ThemeScope>
+        <ThemeScope key={revision}>
           <div className="content">
             <div className="view-anim" key={mode + layout}>
               <CharacterSheet layout={layout} mode={mode} char={char} setChar={setChar} />

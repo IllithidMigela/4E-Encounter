@@ -40,13 +40,22 @@ export interface BuildCharContext {
 }
 
 /** 解析 .d4e.json 存档，返回角色对象（兼容结构校验） */
-export function parseD4eJson(json: string): { ok: boolean; char?: RawD4e; error?: string } {
+export function parseD4eJson(json: string, replacing = false): { ok: boolean; char?: RawD4e; error?: string } {
   try {
     const data = JSON.parse(json);
     // 旧版车卡器导出 app="dnd4e-kcc"，4E-NEXT（0.3+）导出 app="4enext"；角色数据都在 pages.character
     const isCard = data && (data.app === "dnd4e-kcc" || data.app === "4enext") && data.pages?.character;
     if (!isCard) {
       return { ok: false, error: "文件格式不正确（请使用车卡器导出的角色卡 JSON）。" };
+    }
+    if (replacing && (typeof isCard.name !== "string" || !isCard.name.trim() ||
+        !Number.isInteger(isCard.level) || isCard.level < 1 || isCard.level > 30)) {
+      return { ok: false, error: "角色卡缺少有效的姓名或等级，未替换当前角色。" };
+    }
+    if (replacing) {
+      // 文件中的本地图片键不属于当前角色，立绘只从文件携带的图片恢复。
+      delete isCard.portraitOriginalKey;
+      delete isCard.portraitCroppedKey;
     }
     // 旧版卡缺少后来新增的 combatMods / defenseMods / customBonuses 等字段，先迁移再进入战斗推导。
     return { ok: true, char: migrateCharacter(data.pages.character) as unknown as RawD4e };

@@ -218,3 +218,19 @@ describe("buildCharacterCombatant 混职职业口径", () => {
     expect(stats.will).toBe(11); // 玩家选择加到意志，而非默认强韧
   });
 });
+
+describe("替换当前角色卡", () => {
+  it.each(["4enext", "dnd4e-kcc"])("识别 %s 导出卡，忽略其他存档的立绘键", app => {
+    const character = { ...defaultCharacter(), name: "新角色", level: 10, portraitOriginalKey: "旧引用" };
+    const result = parseD4eJson(JSON.stringify({ app, pages: { character } }), true);
+    expect(result.char).toMatchObject({ name: "新角色", level: 10 });
+    expect(result.char).not.toHaveProperty("portraitOriginalKey");
+  });
+
+  it("拒绝空卡、无效等级和非角色存档", () => {
+    for (const character of [{}, {name:" ",level:5}, {name:"角色",level:0}, {name:"角色",level:31}]) {
+      expect(parseD4eJson(JSON.stringify({app:"4enext",pages:{character}}), true).ok).toBe(false);
+    }
+    expect(parseD4eJson("{}", true).ok).toBe(false);
+  });
+});

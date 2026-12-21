@@ -1629,20 +1629,28 @@ export default function App() {
   // 同一张卡连续保存时只应用最后一次异步立绘迁移结果。
   const charSaveSeqRef = useRef(new Map<string, number>());
   const saveCharCard = useCallback(
-    async (id: string, char: Character) => {
-      const old = charPoolRef.current.find((p) => p.id === id) ?? charPoolRef.current.find((p) => p.name === char.name);
+    async (id: string, char: Character, replacing = false) => {
+      const old = charPoolRef.current.find(p => (p.id ?? p.name) === id)
+        ?? (!replacing ? charPoolRef.current.find(p => p.name === char.name) : undefined);
+      if (replacing && !old) throw new Error("找不到要替换的角色卡");
       const stableId = old?.id ?? (id || uid());
       const seq = (charSaveSeqRef.current.get(stableId) ?? 0) + 1;
       charSaveSeqRef.current.set(stableId, seq);
       // 编辑器回存时通常不再携带图片字节，继承旧引用键，避免立绘丢失
       const inherited: Record<string, unknown> = {};
-      if (old?.rawChar) {
+      if (!replacing && old?.rawChar) {
         if (typeof old.rawChar.portraitOriginalKey === "string") inherited.portraitOriginalKey = old.rawChar.portraitOriginalKey;
         if (typeof old.rawChar.portraitCroppedKey === "string") inherited.portraitCroppedKey = old.rawChar.portraitCroppedKey;
       }
-      const raw = await stripRawPortraits({ ...inherited, ...(char as unknown as Record<string, unknown>) }, stableId);
-      if (charSaveSeqRef.current.get(stableId) !== seq) return;
-      const stats = buildCharacterCombatant(raw as RawD4e, buildCtx());
+      const source: Record<string, unknown> = { ...inherited, ...char };
+      // 先验证新卡能够生成战斗数据，再写入当前角色的立绘。
+      const replacementStats = replacing ? buildCharacterCombatant(source as RawD4e, buildCtx()) : null;
+      const raw = await stripRawPortraits(source, stableId);
+      if (charSaveSeqRef.current.get(stableId) !== seq) {
+        if (replacing) throw new Error("角色卡已更改");
+        return;
+      }
+      const stats = replacementStats ?? buildCharacterCombatant(raw as RawD4e, buildCtx());
       const entry: CombatantStats = {
         ...stats,
         id: stableId,
@@ -1655,6 +1663,19 @@ export default function App() {
         const idx = byId >= 0 ? byId : prev.findIndex((p) => p.name === (old?.name ?? entry.name));
         return idx >= 0 ? prev.map((p, i) => (i === idx ? entry : p)) : [...prev, entry];
       });
+      if (replacing && old) {
+        setParties(prev => {
+          const next = prev.map(party => ({
+            ...party,
+            members: party.members.map(member =>
+              member.source === "pc" && (member.stats.id ? member.stats.id === stableId : member.name === old.name)
+                ? { ...member, name: entry.name, stats: entry }
+                : member),
+          }));
+          saveParties(next);
+          return next;
+        });
+      }
       refreshCombatantsByName(entry.name, entry, old?.name);
     },
     [buildCtx, refreshCombatantsByName],
