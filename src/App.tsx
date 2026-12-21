@@ -5522,7 +5522,7 @@ export default function App() {
     map: {
       cols: mapCols,
       rows: mapRows,
-      // 背景图仅本地缓存：快照只存缓存键与对齐参数；图片字节存 IndexedDB，不随 .enc.json 导出
+      // 存档只记录背景图缓存键和对齐参数，导出文件时再回填图片
       ...(mapBgKey ? { bgKey: mapBgKey, bgAlign: mapBgAlign } : {}),
     },
     obstacles: [...obstacles],
@@ -5548,20 +5548,25 @@ export default function App() {
     zones: zones.map((z) => ({ ...z, cells: [...z.cells] })),
   }), [combatants, mapCols, mapRows, obstacles, difficult, fog, water, chasm, traps, mapTexts, cellColors, colorNotes, objects, parties, turnIndex, turnOrder, round, phase, mapBgKey, mapBgAlign, branches, flowNodes, zones, log]);
 
-  const saveEncounter = useCallback(async () => {
-    // 立绘字节在 IndexedDB：导出前回填，保证 .enc.json 在别的设备上仍带立绘
-    const data = await hydrateSnapshotPortraits(buildSnapshot());
-    // 地图背景图字节同样内嵌导出：否则换设备读档会只剩图层与对齐参数，图片丢失
-    if (mapBg) data.map = { ...data.map, bgData: mapBg };
-    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "遭遇-" + new Date().toISOString().slice(0, 10) + ".enc.json";
-    a.click();
-    URL.revokeObjectURL(url);
-    pushLog(`遭遇已保存（${combatants.length} 名参战者）。`, "normal");
-  }, [buildSnapshot, combatants.length, pushLog, mapBg]);
+  const saveEncounter = useCallback(async (meta: EncounterMeta) => {
+    try {
+      const snapshot = await hydrateSnapshotPortraits(meta.snapshot);
+      const { bgKey, bgData } = snapshot.map;
+      const image = bgData || (bgKey ? await cacheGetImage(bgKey) : null);
+      if (bgKey && !image && !window.confirm(`无法读取「${meta.name}」的背景图。仍要导出不含背景图的遭遇吗？`)) return;
+      const data = image ? { ...snapshot, map: { ...snapshot.map, bgData: image } } : snapshot;
+      const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = (meta.name.trim() || "遭遇").replace(/[\\/:*?"<>|]/g, "_") + ".enc.json";
+      link.click();
+      URL.revokeObjectURL(url);
+      pushLog(`已导出遭遇「${meta.name}」。`, "normal");
+    } catch {
+      window.alert(`导出「${meta.name}」失败，请检查存档是否完整。`);
+    }
+  }, [pushLog]);
 
   /** 遭遇数据（.enc.json / 存档库快照）的结构 */
   interface ParsedEncounter {

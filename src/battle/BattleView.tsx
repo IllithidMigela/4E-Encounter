@@ -28,7 +28,7 @@ export interface BattleViewProps {
   /** 遭遇阶段：manage=管理遭遇(存档库卡片总览) / run=进行遭遇(完整地图) */
   stage: "manage" | "run";
   onCreateMap: () => void;
-  onExportEncounter: () => void;
+  onExportEncounter: (meta: EncounterMeta) => void;
   onImportEncounter: () => void;
   /** 地图背景图（导入地图）：触发隐藏文件框 / 背景图 data URL / 对齐参数 / 对齐面板开关与回调 */
   onImportMapBg: () => void;
@@ -747,9 +747,6 @@ export default function BattleView(props: BattleViewProps) {
                 <span className="material-symbols-outlined">map</span> 导入地图
               </button>
               <span className="es-top-sep" />
-              <button className="md-btn" onClick={onExportEncounter} title="导出当前遭遇为 .enc.json 文件">
-                <span className="material-symbols-outlined">download</span> 导出遭遇
-              </button>
               <button className="md-btn" onClick={onImportEncounter} title="导入 .enc.json 遭遇文件">
                 <span className="material-symbols-outlined">upload_file</span> 导入遭遇
               </button>
@@ -757,6 +754,7 @@ export default function BattleView(props: BattleViewProps) {
             <ManageCards
               lib={encLib}
               onOpen={onOpenEncounter}
+              onExport={onExportEncounter}
               onDelete={onDeleteEncounter}
               onCreateMap={onCreateMap}
             />

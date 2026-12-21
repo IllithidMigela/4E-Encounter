@@ -8,6 +8,7 @@ interface Props {
   lib: EncounterMeta[];
   /** 点击卡片：加载该遭遇并进入进行阶段 */
   onOpen: (meta: EncounterMeta) => void;
+  onExport: (meta: EncounterMeta) => void;
   onDelete: (id: string) => void;
   onCreateMap: () => void;
 }
@@ -16,7 +17,7 @@ interface Props {
 const CARD_W = 220;
 const CARD_H = 150;
 
-export default function ManageCards({ lib, onOpen, onDelete, onCreateMap }: Props) {
+export default function ManageCards({ lib, onOpen, onExport, onDelete, onCreateMap }: Props) {
   // 单条占用只随存档库变化重算（快照 JSON 可能较大，避免每次渲染都序列化）
   const sizes = useMemo(() => {
     const map = new Map<string, number>();
@@ -62,6 +63,10 @@ export default function ManageCards({ lib, onOpen, onDelete, onCreateMap }: Prop
                 />
               </div>
               <div className="es-card-info">
+                <button className="md-btn es-card-export" title="导出遭遇" aria-label={`导出遭遇「${meta.name}」`}
+                  onClick={ev => { ev.stopPropagation(); onExport(meta); }}>
+                  <span className="material-symbols-outlined">download</span>
+                </button>
                 <div className="es-card-name">{meta.name}</div>
                 <div className="es-card-date">{new Date(meta.savedAt).toLocaleString()}</div>
                 <div className="es-card-size">占用 {formatBytes(size)}</div>

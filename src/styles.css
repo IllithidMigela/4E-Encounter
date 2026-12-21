@@ -689,7 +689,19 @@ body {
 }
 
 .es-card-info {
-  padding: 8px 10px;
+  position: relative;
+  padding: 8px 44px 8px 10px;
+}
+.es-card-info .es-card-export {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  width: 30px;
+  height: 30px;
+  min-width: 0;
+  padding: 0;
+  justify-content: center;
+  border-radius: 50%;
 }
 
 .es-card-name {
