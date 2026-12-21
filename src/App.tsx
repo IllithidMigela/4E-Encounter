@@ -1821,7 +1821,7 @@ export default function App() {
   const occupantAt = useCallback(
     (x: number, y: number): Combatant | null => {
       for (const c of combatants) {
-        if (!c.pos) continue;
+        if (!c.pos || isDead(c)) continue;
         if (x >= c.pos.x && x < c.pos.x + c.size && y >= c.pos.y && y < c.pos.y + c.size) return c;
       }
       return null;
@@ -3174,6 +3174,11 @@ export default function App() {
       if (pendingOA || moveSessionRef.current) return; // 裁决/逐格移动中，屏蔽重复移动入口
       const mover = combatants.find((c) => c.cid === cid);
       if (!mover || !mover.pos) return;
+      if (isDead(mover)) {
+        if (end.x < 0 || end.y < 0 || end.x + mover.size > mapCols || end.y + mover.size > mapRows) return;
+        setCombatantPos(cid, end, mover.size);
+        return;
+      }
       const gate = canMove(mover);
       if (!gate.ok && !settings.manualMode) {
         pushTurnLog(`${mover.name} ${gate.reason}。`, "warn", "action", cid, { act: "move" });
@@ -3190,7 +3195,7 @@ export default function App() {
       if (mover.movementModes?.fly !== true) for (const k of chasm) blocked.add(k);
       const byCid = new Map(combatants.map((c) => [c.cid, c]));
       for (const c of combatants) {
-        if (!c.pos || c.cid === cid) continue;
+        if (!c.pos || isDead(c) || c.cid === cid) continue;
         // P1-2：4E 允许穿过盟友空间（不能停在其上）；敌人仍阻挡
         if (sameTeam(c, mover, byCid)) continue;
         for (let ox = c.pos.x; ox < c.pos.x + c.size; ox++) {
@@ -3220,7 +3225,7 @@ export default function App() {
       setMovePreview(null);
       setSelectedId(cid);
     },
-    [combatants, obstacles, chasm, water, difficult, mapCols, mapRows, occupantAt, pushTurnLog, pushLog, settings, beginMove, pendingOA],
+    [combatants, obstacles, chasm, water, difficult, mapCols, mapRows, occupantAt, pushTurnLog, pushLog, settings, beginMove, pendingOA, setCombatantPos],
   );
 
   // ---------- 先攻 / 回合 ----------
@@ -3936,7 +3941,7 @@ export default function App() {
       const spec = effectMove.attack.effectSpecs?.find((s) => s.kind === "push" || s.kind === "pull" || s.kind === "slide");
       const maxDist = spec?.value && spec.value > 0 ? spec.value : 1;
       // 阶段 0 重构：单步可达判定 + 目标格由纯函数算出（battle/turn.forcedStep）
-      const { reach, to } = forcedStep(mover, { dx, dy }, maxDist, mapCols, mapRows, obstacles, combatants, combatants.find(c => c.cid === effectMove.attackerId));
+      const { reach, to } = forcedStep(mover, { dx, dy }, maxDist, mapCols, mapRows, obstacles, combatants.filter(c => !isDead(c)), combatants.find(c => c.cid === effectMove.attackerId));
       if (reach < 1) {
         pushLog("该方向无法移动（界外 / 障碍 / 棋子占据 / 来源无效果线）。", "warn");
         return;
@@ -6348,7 +6353,7 @@ export default function App() {
           const removing=apply===undefined?has:!apply;
           if(!removing){
             // 不允许把格边墙画进棋子当前占地内部（否则该棋子会被判定为跨墙占格而无法行动）
-            if(combatants.some(c=>c.pos&&insideEdge(new Set([key]),c.pos.x,c.pos.y,c.size))){
+            if(combatants.some(c=>c.pos&&!isDead(c)&&insideEdge(new Set([key]),c.pos.x,c.pos.y,c.size))){
               pushLog("墙体不能穿过棋子的占格。","warn");
               return false;
             }

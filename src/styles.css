@@ -11133,3 +11133,16 @@ body.es-no-grid .es-cell {
   flex:none; cursor:pointer; background:transparent; color:inherit; font-size:11px;
   border:1px solid var(--md-sys-color-outline-variant);border-radius:6px;padding:2px 5px;
 }
+
+/* 尸体位于活棋子下方，留出四角供重叠时拖动。 */
+.es-corpse {
+  position: absolute; z-index: 2; box-sizing: border-box;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  color: #fff4df; background: #3b2526dc; border: 2px dashed #e7b6a1;
+  border-radius: 12%; font-size: 10px; line-height: 1.1; text-align: center;
+  cursor: grab; touch-action: none; user-select: none; overflow: hidden;
+}
+.es-corpse span { font: 20px/1 "Segoe UI Symbol", sans-serif; }
+.es-corpse.stacked { flex-direction: row; border-width: 1px; }
+.es-corpse.stacked span { font-size: 13px; }
+.es-corpse:active { cursor: grabbing; outline: 2px solid #fff; }

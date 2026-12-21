@@ -785,7 +785,7 @@ export function planCharge(actor:Combatant,target:Combatant,all:Combatant[],cols
   if(!actor.movementModes?.fly)for(const cell of chasm)blocked.add(cell);
   const byId=new Map(all.map(c=>[c.cid,c]));
   for(const c of all){
-    if(!c.pos || c.cid===actor.cid)continue;
+    if(!c.pos || isDead(c) || c.cid===actor.cid)continue;
     const enemy=!sameTeam(actor,c,byId);
     for(let x=c.pos.x;x<c.pos.x+c.size;x++)for(let y=c.pos.y;y<c.pos.y+c.size;y++){
       const key=x+","+y;
@@ -808,7 +808,7 @@ export function rushShift(actor:Combatant,victim:Combatant,to:Point,all:Combatan
       tokenDistance(p,actor.size,to,victim.size)===0 ||
       !validatePath([actor.pos,p],walls,cols,rows,actor.size,walls).ok ||
       !validatePath([p],terrain,cols,rows,actor.size,walls).ok)continue;
-    if(!all.some(c=>c.cid!==actor.cid && c.cid!==victim.cid && c.pos && !tokenDistance(p,actor.size,c.pos,c.size)))return p;
+    if(!all.some(c=>!isDead(c) && c.cid!==actor.cid && c.cid!==victim.cid && c.pos && !tokenDistance(p,actor.size,c.pos,c.size)))return p;
   }
 }
 
@@ -968,7 +968,7 @@ export function blastSquare(
 /** 找出其任一占用格落在 cells 中的参战者（可排除某 cid） */
 export function affectedIn(combatants: Combatant[], cells: Set<string>, excludeCid?: string): Combatant[] {
   return combatants.filter((c) => {
-    if (!c.pos || c.cid === excludeCid) return false;
+    if (!c.pos || isDead(c) || c.cid === excludeCid) return false;
     for (let dy = 0; dy < c.size; dy++) {
       for (let dx = 0; dx < c.size; dx++) {
         if (cells.has(c.pos.x + dx + "," + (c.pos.y + dy))) return true;

@@ -16,7 +16,7 @@ import { mapBadges,mapLinks } from "./battle/mapStatus";
 import {areaCells} from "./battle/manualAreas";
 import type { AttackOption, BattleActionKind, Combatant, ConditionKey, DamageType, FogLevel, MovePreview, ObjectTarget, OngoingDamage, TerrainTool, Zone, ZoneBuild } from "./types";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
-import { planCharge, buildPath, validatePath, parseRange, centerOf, burstCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
+import { isDead, planCharge, buildPath, validatePath, parseRange, centerOf, burstCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
 import { toCanvas } from "html-to-image"; // 地图复制为 PNG：捕获 es-map 网格 div（临时去除 transform 后按真实尺寸渲染）
 import { RuleTip } from "./rules"; // 批 4b-2：状态名 hover 联动万律
 import TokenArtImage, { TokenArtDialog } from "./battle/TokenArt";
@@ -206,7 +206,9 @@ function indexToLabel(i: number): string {
   return s;
 }
 
-export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOpenMapBg, calib, onCalibRect, onCancelCalib, combatants, selectedId, movePreview, pendingName, obstacles, difficult, fog, water, chasm, traps, mapTexts, onMapTexts, cellColors, objects, sceneTool, onCancelSceneTool, onCancelPendingPlace, aim, hoverAim, aimOrigin, aimSel, aimArea, auraView, zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild, forcedMove, currentCid, showHpBar, terrainOpacity, onConfirmAim, onCellClick, onSceneStrokeStart, onSceneStrokeEnd, onConfirmMove, onCancelMove, onCancelAim, onRemoveAimSel, onForcedMoveDir, onMoveTokenTo, onToggleCondition, bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon, bindMaster, onSetMaster, onClearMaster, onAction, onSelectCombatant, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onOpenRules, onRotateMap, onRotateMapCCW }: Props) {
+export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOpenMapBg, calib, onCalibRect, onCancelCalib, combatants: allTokens, selectedId, movePreview, pendingName, obstacles, difficult, fog, water, chasm, traps, mapTexts, onMapTexts, cellColors, objects, sceneTool, onCancelSceneTool, onCancelPendingPlace, aim, hoverAim, aimOrigin, aimSel, aimArea, auraView, zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild, forcedMove, currentCid, showHpBar, terrainOpacity, onConfirmAim, onCellClick, onSceneStrokeStart, onSceneStrokeEnd, onConfirmMove, onCancelMove, onCancelAim, onRemoveAimSel, onForcedMoveDir, onMoveTokenTo, onToggleCondition, bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon, bindMaster, onSetMaster, onClearMaster, onAction, onSelectCombatant, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onOpenRules, onRotateMap, onRotateMapCCW }: Props) {
+  const combatants = useMemo(() => allTokens.filter(c => !isDead(c)), [allTokens]);
+  const corpseDrag = useRef<{cid:string; start:Point; pointer:number} | null>(null);
   const mapRef = useRef<HTMLDivElement>(null); // 地图网格（transform: scale 缩放视觉；坐标换算按 CELL*zoom 反解）
   const wrapRef = useRef<HTMLDivElement>(null); // 地图滚动容器：Excel 式原生滚动（滚轮纵向 + Shift 横向），Ctrl+滚轮缩放
   const [textLinking, setTextLinking] = useState(false); // 文本框角点指向模式：提示交给统一提示层，避免被浮窗挡住
@@ -1485,6 +1487,37 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
         {isLineTool(sceneTool) ? <EffectLineLayer fog={fog} mode={sceneTool} combatants={combatants} key={(sceneTool === "freeLine" ? "free" : "grid") + cols + ":" + rows} walls={obstacles} cols={cols} rows={rows} cell={CELL} /> : null}
 
 
+        {allTokens.map(c => {
+          if (!c.pos || !isDead(c)) return null;
+          const stack = allTokens.filter(t => isDead(t) && t.pos?.x === c.pos?.x && t.pos?.y === c.pos?.y);
+          const height = c.size * CELL / stack.length;
+          return <div key={c.cid} className={"es-corpse" + (stack.length > 1 ? " stacked" : "")} title={c.name + " · 已死亡，可拖动，不占格"}
+            style={{ left:c.pos.x*CELL, top:c.pos.y*CELL + stack.indexOf(c)*height, width:c.size*CELL, height,
+              pointerEvents: sceneTool || aim || zoneBuild || pendingName || calib || forcedMove || bindMaster || bindTarget || editor ? "none" : undefined }}
+            onPointerDown={e => {
+              if (e.button !== 0) return;
+              const start = cellFromEvent(e.clientX,e.clientY);
+              if (!start) return;
+              e.stopPropagation();
+              e.currentTarget.setPointerCapture(e.pointerId);
+              corpseDrag.current = {cid:c.cid,start,pointer:e.pointerId};
+            }}
+            onPointerUp={e => {
+              const drag = corpseDrag.current;
+              if (!drag || drag.cid !== c.cid || drag.pointer !== e.pointerId || !c.pos) return;
+              e.stopPropagation();
+              corpseDrag.current = null;
+              const to = cellFromEvent(e.clientX,e.clientY);
+              if (!to) return;
+              const x = c.pos.x + to.x - drag.start.x, y = c.pos.y + to.y - drag.start.y;
+              if (x !== c.pos.x || y !== c.pos.y) onMoveTokenTo(c.cid,{x,y});
+              else onSelectCombatant(c.cid);
+            }}
+            onPointerCancel={() => {corpseDrag.current = null}}
+            onClick={e=>e.stopPropagation()}>
+            <span aria-hidden="true">☠</span>{stack.length > 1 ? c.name.replace("骑士 ", "") : c.name}
+          </div>;
+        })}
         {combatants.map((c) =>
           c.pos ? (
             <div
