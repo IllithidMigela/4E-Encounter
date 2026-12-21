@@ -57,6 +57,14 @@ export default function ManualDesk({aimPower,all,current,initialActor,close,star
   const title=attack?.name??(power||text.trim());
   const hints=manualHints(all,current,round);
   const active=all.find(c=>c.cid===current);
+  const pending=!!active && (tasks(active,round).length>0 ||
+    active.conditions.some(k=>active.condUntil?.[k]?.saveOn && !done(active,round,"save:"+k)));
+  const advanced=useRef(false);
+  useEffect(()=>{
+    if(!advance || !active || pending || advanced.current)return;
+    advanced.current=true;
+    advance();
+  },[advance,active,pending]);
   return <dialog className="manual-desk" ref={ref} onCancel={close}>
     <header><b>{advance?"回合待办 · "+active?.name:"效果与待办"}</b><button onClick={close}>{advance?"返回本回合":"关闭"}</button></header>
     {active && <TurnTasks actor={active} round={round} apply={apply}/>}
@@ -92,14 +100,26 @@ export default function ManualDesk({aimPower,all,current,initialActor,close,star
       const selected=saves.filter(k=>checks[c.cid]?.includes(k));
       const notes=c.effects??[];
       const marker=markerOf(c,all);
-      if(!saves.length && !notes.some(e=>e.manualTimer) && !c.conditions.includes("marked"))return null;
+      if(!saves.length && !notes.length && !c.conditions.includes("marked"))return null;
       return <section key={c.cid}><b>{name(c)}</b>
         {c.conditions.includes("marked") && <div>标记者 · {marker?name(marker):"请核对来源"}　{c.condUntil?.marked?.dur}
           <button onClick={()=>resolve(c,["marked"],-2,true)}>解除标记</button></div>}
-        {notes.map((e,i)=>e.manualTimer && <div key={i}>{e.label} · {e.source} · {e.duration} <button onClick={()=>resolve(c,[],i,true)}>解除</button></div>)}
-        {!!saves.length && <div>同次豁免
+        {notes.map((e,i)=> <div key={i}>{e.label} · {e.source} · {e.duration} <button onClick={()=>resolve(c,[],i,true)}>解除</button></div>)}
+        {!!saves.length && <div className="ff-saves">
+          {Array.from(new Set(saves.map(k=>c.condUntil?.[k]?.saveGroup))).map(group=>{
+            const keys=saves.filter(k=>c.condUntil?.[k]?.saveGroup===group);
+            return <div key={group??"unknown"}><small>{group??"未指定来源"}</small>
+              {keys.map(k=><div key={k}><strong>{CONDITION_LABEL[k]}</strong>
+                <button onClick={()=>resolve(c,[k],-1,true)}>成功</button>
+                <button onClick={()=>resolve(c,[k],-1,false)}>失败</button>
+              </div>)}
+              {keys.length>1 && <button onClick={()=>setChecks({...checks,[c.cid]:keys})}>勾选这组</button>}
+            </div>;
+          })}
+          {saves.length>1 && <div>合并豁免　
           {saves.map(k=><label key={k}><input type="checkbox" checked={selected.includes(k)} onChange={e=>setChecks({...checks,[c.cid]:e.target.checked?[...selected,k]:selected.filter(x=>x!==k)})}/>{CONDITION_LABEL[k]}</label>)}
           {[true,false].map(ok=><button key={String(ok)} disabled={!selected.length} onClick={()=>{resolve(c,selected,-1,ok);setChecks({...checks,[c.cid]:[]})}}>{ok?"成功":"失败"}</button>)}
+          </div>}
         </div>}
       </section>;
     })}

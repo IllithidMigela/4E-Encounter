@@ -33,6 +33,7 @@ export const CONDITION_RULES: Record<ConditionKey, ConditionRule> = {
   dominated: { cannotAct: true, dmAct: true },
   dying: { grantsCA: true },
   helpless: { cannotAct: true, grantsCA: true },
+  grabbed: { cannotMove: true },
   immobilized: { cannotMove: true },
   marked: {},
   petrified: { cannotAct: true, grantsCA: true },

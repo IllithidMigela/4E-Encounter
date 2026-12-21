@@ -96,7 +96,7 @@ export function effectiveMoveLimit(c: Pick<Combatant, "conditions" | "speed" | "
   if (isRunning(c)) s += 2; // 奔跑（批 3-3b）：速度 +2
   if (c.conditions.includes("slowed")) s = Math.min(s, 2); // 迟缓：速度变为 2（更低则不变）
   if (c.conditions.includes("prone")) s = Math.max(1, Math.floor(s / 2)); // 倒地：只能爬行，速度减半
-  if (c.conditions.includes("immobilized") || c.conditions.includes("restrained")) return 0; // 定身/束缚：无法移动
+  if (c.conditions.includes("grabbed") || c.conditions.includes("immobilized") || c.conditions.includes("restrained")) return 0; // 定身/束缚：无法移动
   return s;
 }
 

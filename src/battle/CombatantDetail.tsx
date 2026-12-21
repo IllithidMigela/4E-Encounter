@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ActiveEffect, Combatant, ConditionKey, DamageType } from "../types";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "../types";
+import { StatusSource,timedBuff } from "./StatusSource";
 import { condUntilOf as condUntilOfShared, fmtMod } from "../engine";
 
 /** 可手动添加的状态：排除由生命值推导的重伤/濒死 */
@@ -19,9 +20,11 @@ function condExpiry(c: Combatant, k: ConditionKey): string {
   const u = c.condUntil?.[k];
   if (!u) return "";
   // 来源：被谁标记/被谁施加状态（如「被矮人氏族守卫标记」）
-  const src = u.source ? `（被${u.source}标记）` : "";
+  const src = "";
   if (u.dur) return `${src} · ${u.dur}`;
-  const who = u.source ? "" : "该灵气持有者";
+  if(u.manualRemoval)return " · 手动解除";
+  if(u.saveOn)return " · 豁免终止";
+  const who = u.source ? "来源" : "目标";
   return `${src} · 直到${who}下回合${u.at === "start" ? "开始" : "结束"}解除`;
 }
 
@@ -79,6 +82,8 @@ function DurSelect({ value, onChange, placeholder }: { value: string; onChange: 
 }
 
 interface Props {
+  all?: Combatant[];
+  current?: string;
   c: Combatant;
   onClose: () => void;
   onApplyDamageTo: (cid: string, n: number) => void;
@@ -88,7 +93,7 @@ interface Props {
   onToggleCondition: (cid: string, k: ConditionKey) => void;
 }
 
-export default function CombatantDetail({ c, onClose, onApplyDamageTo, onApplyHealTo, onPatchCid, onToggleCondition }: Props) {
+export default function CombatantDetail({ c, all=[c],current="", onClose, onApplyDamageTo, onApplyHealTo, onPatchCid, onToggleCondition }: Props) {
   const resist = c.resistances && Object.keys(c.resistances).length > 0;
   const vuln = c.vulnerabilities && Object.keys(c.vulnerabilities).length > 0;
 
@@ -174,7 +179,9 @@ export default function CombatantDetail({ c, onClose, onApplyDamageTo, onApplyHe
   };
 
   /** 把时长文本映射为状态下限条目：统一走 engine.condUntilOf（at 按是否含「开始」推导，dur 保存原文用于展示） */
-  const condUntilOf = (dur: string) => condUntilOfShared(dur);
+  const condUntilOf = (dur: string) => dur==="豁免终止" ? condUntilOfShared(dur,undefined,"end") :
+    dur && !dur.includes("下回合") ? {at:"end" as const,manualRemoval:true,dur} :
+    dur ? {...condUntilOfShared(dur)!,phase:(dur.includes("结束") && current===c.cid?2:1) as 1|2} : undefined;
 
   /** 把选中的状态一次性加入（可带共享时长） */
   const applyCondSel = () => {
@@ -207,7 +214,7 @@ export default function CombatantDetail({ c, onClose, onApplyDamageTo, onApplyHe
   const addSelectedEffects = () => {
     if (selEffs.length === 0) return;
     const dur = effDur.trim() || undefined;
-    const tail: ActiveEffect[] = selEffs.map((label) => (dur ? { kind: "buff", label, duration: dur } : { kind: "buff", label }));
+    const tail: ActiveEffect[] = selEffs.map(label=>timedBuff(label,dur??"",c.cid,current));
     onPatchCid(c.cid, { effects: [...(c.effects ?? []), ...tail] });
     setSelEffs([]);
   };
@@ -216,7 +223,7 @@ export default function CombatantDetail({ c, onClose, onApplyDamageTo, onApplyHe
     const label = effText.trim();
     if (!label) return;
     const dur = effDur.trim();
-    const e: ActiveEffect = dur ? { kind: "buff", label, duration: dur } : { kind: "buff", label };
+    const e: ActiveEffect = timedBuff(label,dur,c.cid,current);
     onPatchCid(c.cid, { effects: [...(c.effects ?? []), e] });
     setEffText("");
     setEffDur("");
@@ -366,7 +373,8 @@ export default function CombatantDetail({ c, onClose, onApplyDamageTo, onApplyHe
             <div className="es-detail-line">
               动作预算：标准 {budgetOk("standard") ? "✓" : "✗"} · 移动 {budgetOk("move") ? "✓" : "✗"} · 次要 {budgetOk("minor") ? "✓" : "✗"}
             </div>
-            {adding && (
+            <StatusSource target={c} all={all} patch={onPatchCid}/>
+              {adding && (
               <div className="es-detail-line">
                 再生：{c.regeneration != null && c.regeneration !== 0 ? `每回合 ${c.regeneration > 0 ? "+" : ""}${c.regeneration} 生命` : <span className="es-detail-empty">无</span>}
                 <span className="es-detail-edit">

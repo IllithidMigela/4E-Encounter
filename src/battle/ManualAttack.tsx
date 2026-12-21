@@ -64,7 +64,7 @@ export function manualResult(c:Combatant, row:Entry, source:string, current:stri
     const owner = duration.startsWith("source") ? source : c.cid;
     const at = duration.endsWith("Start") ? "start" : "end";
     if (duration==="keep") next.condUntil[k]={at,manualRemoval:true,dur:durations.keep};
-    else next.condUntil[k] = duration==="save" ? {at:"end", saveOn:"end"} :
+    else next.condUntil[k] = duration==="save" ? {at:"end", saveOn:"end",saveGroup:origin} :
       {at, source:owner, phase:at==="end" && current===owner ? 2 : 1, dur:durations[duration]};
     if(k==="marked")next.condUntil.marked={at,...next.condUntil.marked,markerId:source,manualRemoval:duration==="keep",dur:durations[duration]};
     next.condUntil[k]!.appliedBy=source;
@@ -245,7 +245,7 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
           {!isObjectCid(row.cid) && row.result!=="未命中" && ALL_CONDITIONS.filter(k=>k!=="bloodied" && k!=="dying" && !statuses.some(s=>s.condition===k) &&
             (attack.effectText?.includes(CONDITION_LABEL[k]) || attack.effectSpecs?.some(s=>s.kind==="condition" && s.condition===k))).map(k=>
             <button key={k} type="button" onClick={()=>{
-              const value:Status={condition:k,duration:/豁免终止/.test(attack.effectText)?"save":"sourceEnd"};
+              const value:Status={condition:k,duration:k==="grabbed"?"keep":/豁免终止/.test(attack.effectText)?"save":"sourceEnd"};
               update(row.condition?{extra:[...row.extra??[],value]}:value);
             }}>＋ {CONDITION_LABEL[k]}</button>)}
           {!isObjectCid(row.cid) && statuses.map((s,j)=>{
@@ -260,8 +260,7 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
           </select>}
           {j>0 && <button type="button" aria-label="移除此状态" onClick={()=>update({extra:row.extra?.filter((_,n)=>n!==j-1)})}>×</button>}
           </span>})}
-          {!isObjectCid(row.cid) && row.note===undefined && row.result!=="未命中" && attack.effectText?.includes("擒抱") &&
-            <button type="button" onClick={()=>update({note:"擒抱",timer:"keep"})}>＋擒抱</button>}
+
           {row.note===undefined && attack.effectText && row.result==="仅效果" &&
             <button type="button" onClick={()=>update(suggestedNote(attack))}>{suggestedNote(attack).mods?"挂载防御加值":"挂载威能原文"}</button>}
           {!isObjectCid(row.cid) && (row.note===undefined ?

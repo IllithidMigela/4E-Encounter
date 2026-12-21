@@ -421,6 +421,7 @@ export type ConditionKey =
   | "dominated"
   | "dying"
   | "helpless"
+  | "grabbed"
   | "immobilized"
   | "marked"
   | "petrified"
@@ -440,6 +441,7 @@ export const CONDITION_LABEL: Record<ConditionKey, string> = {
   dominated: "支配",
   dying: "濒死",
   helpless: "无助",
+  grabbed: "擒抱",
   immobilized: "定身",
   marked: "被标记",
   petrified: "石化",
@@ -606,7 +608,7 @@ export interface Combatant extends CombatantStats {
    * at=start：下回合开始清除；at=end：下回合结束清除（phase=1 本回合设置的待转，phase=2 下回合结束清除）。
    * source=undefined 以自身回合边界为准；source=cid 以该灵气持有者的下回合边界为准（「直到该X下回合开始」）。
    * saveOn：豁免终止（end=回合结束掷豁免，start=回合开始掷豁免）；带 saveOn 的条目不由时间边界自动清除。 */
-  condUntil?: Partial<Record<ConditionKey, { at: "start" | "end"; source?: string; markerId?:string; appliedBy?:string; manualRemoval?:boolean; phase?: 1 | 2; dur?: string; saveOn?: "end" | "start" }>>;
+  condUntil?: Partial<Record<ConditionKey, { at: "start" | "end"; source?: string; markerId?:string; appliedBy?:string; saveGroup?:string; manualRemoval?:boolean; phase?: 1 | 2; dur?: string; saveOn?: "end" | "start" }>>;
   /** 绑定的召出者 cid（召唤兽专属，批 4-4a-2）：先攻随召出者；召出者死亡/解除召唤时自动移除，自身死亡保留死亡棋子 */
   summonerCid?: string;
   /** 绑定的主人 cid（依赖外部单位的能力锚点，批 6f：恐怖守护者等）：

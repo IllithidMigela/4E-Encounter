@@ -11152,4 +11152,8 @@ body.es-no-grid .es-cell {
 .es-corpse span { font: 20px/1 "Segoe UI Symbol", sans-serif; }
 .es-corpse.stacked { flex-direction: row; border-width: 1px; }
 .es-corpse.stacked span { font-size: 13px; }
+.ff-saves { display:grid; gap:8px; margin-block:6px; }
+.ff-saves > div { border-left:3px solid #809acc; padding:6px 10px; background:#edf2fb; color:#233657; }
+.ff-saves strong { display:inline-block; min-width:6em; }
+.ff-saves :is(button,label) { margin:3px; }
 .es-corpse:active { cursor: grabbing; outline: 2px solid #fff; }

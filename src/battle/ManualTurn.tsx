@@ -1,7 +1,7 @@
 import {dealDamage,heal,freqKindOf,isDead} from "../engine";
 import {DAMAGE_TYPE_LABEL, type Combatant,type DamageType,type OngoingDamage} from "../types";
 
-export type Task={id:string;label:string;at:"start"|"end";kind:"damage"|"regen"|"save"|"charge"|"death";amount?:number;key?:string;od?:OngoingDamage};
+export type Task={id:string;label:string;at:"start"|"end";kind:"damage"|"regen"|"save"|"effectSave"|"charge"|"death";amount?:number;key?:string;od?:OngoingDamage};
 export const saveId=(od:OngoingDamage)=>JSON.stringify(["save",od.type,od.value,od.saveOn]);
 export function done(c:Combatant,round:number,id:string){
   return c.manualTurn?.round===round && c.manualTurn.done.includes(id);
@@ -22,6 +22,11 @@ export function tasks(c:Combatant,round:number){
     if(freqKindOf(a.freq)!=="recharge" || !c.powerUses?.[a.key])continue;
     rows.push({id:"charge:"+a.key,kind:"charge",label:a.name+" · "+a.freq?.replace(/\{\{[^}]*?([a-z]+)\}\}/g,(_,n)=>({five:"5",six:"6",four:"4",three:"3",two:"2",one:"1"} as Record<string,string>)[n]??n),at:"start",key:a.key});
   }
+  for(const effect of c.effects??[]){
+    if(effect.duration!=="豁免终止" || effect.kind!=="buff")continue;
+    const id=JSON.stringify(["effectSave",effect.label,effect.source,effect.manualTimer?.source]);
+    if(!rows.some(t=>t.id===id))rows.push({id,kind:"effectSave",label:effect.label+" · 豁免",at:"end"});
+  }
   if(c.kind==="pc" && c.hp<=0 && !isDead(c))rows.push({id:"death",label:"死亡豁免 · 已失败 "+(c.deathSaveFails??0)+" 次",at:"end",kind:"death"});
   const opening=c.manualTurn?.round===round?c.manualTurn.opening:undefined;
   return rows.filter(t=>!done(c,round,t.id) && (t.at==="end" || !opening || opening.includes(t.id)));
@@ -40,6 +45,9 @@ export function settleTask(c:Combatant,round:number,t:Task,result:string){
   }
   if(t.kind==="charge" && result==="充能成功" && t.key)next.powerUses={...c.powerUses,[t.key]:0};
   if(t.kind==="save" && result==="成功")next.ongoingDamage=c.ongoingDamage?.filter(o=>saveId(o)!==t.id);
+  if(t.kind==="effectSave" && result==="成功")next.effects=c.effects?.filter(e=>
+    e.duration!=="豁免终止" || e.kind!=="buff" ||
+    JSON.stringify(["effectSave",e.label,e.source,e.manualTimer?.source])!==t.id);
   if(t.kind==="death" && result==="失败"){
     next.deathSaveFails=(c.deathSaveFails??0)+1;
     if(next.deathSaveFails>=3)next.hp=-c.bloodied-1;

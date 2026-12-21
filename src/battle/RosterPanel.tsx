@@ -9,6 +9,7 @@ import type { ActiveEffect, Combatant, ConditionKey, DamageType } from "../types
 import type { PlayerView } from "./playerRoster";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "../types";
 import { fmtMod } from "../engine";
+import { StatusSource } from "./StatusSource";
 import CombatantDetail from "./CombatantDetail";
 
 interface Props {
@@ -487,6 +488,7 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
               </button>
             ))}
           </div>
+          <StatusSource target={condTarget} all={combatants} patch={onPatchCid}/>
           <button className="es-roster-pop-close" onClick={() => setCondEdit(null)}>关闭 ✕</button>
         </div>
       )}
@@ -532,7 +534,7 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
       {detailCid && (() => {
         const c = combatants.find((x) => x.cid === detailCid);
         return c ? (
-          <CombatantDetail
+          <CombatantDetail all={combatants} current={turnOrder[turnIndex]}
             c={c}
             onClose={() => setDetailCid(null)}
             onApplyDamageTo={onApplyDamageTo}

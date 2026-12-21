@@ -1617,11 +1617,15 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
                   <i style={{ width: `${Math.max(0, Math.min(100, (c.hp / c.maxHp) * 100))}%` }} />
                 </span>
               )}
-              <span className="es-token-cond-row" style={c.pos.y===0?{top:0}:undefined}>
-                {mapBadges(c).map(({text,tone},i)=><span key={i} className={"es-token-cond es-token-cond--"+tone}>
-                  {tone==="harm"?condShort(text):text}
-                </span>)}
-              </span>
+              {[false,true].map(lower=>{
+                const badges=mapBadges(c).filter(b=>lower===["harm","hold","damage","mark"].includes(b.tone));
+                return badges.length>0 && <span key={String(lower)} className="es-token-cond-row"
+                  style={lower?{top:"auto",bottom:c.pos!.y+c.size>=rows?0:-16}:c.pos!.y===0?{top:0}:undefined}>
+                  {badges.map(({text,tone},i)=><span key={i} className={"es-token-cond es-token-cond--"+tone}>
+                    {tone==="harm"?condShort(text):text}
+                  </span>)}
+                </span>;
+              })}
             </div>
           ) : null,
         )}
@@ -2333,6 +2337,7 @@ function condShort(k: string): string {
     dominated: "支",
     dying: "濒",
     helpless: "助",
+    grabbed: "擒",
     immobilized: "定",
     marked: "标",
     petrified: "石",
