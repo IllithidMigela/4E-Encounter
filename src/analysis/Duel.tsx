@@ -1,3 +1,60 @@
+import TokenArtImage from "../battle/TokenArt";
+import {createPortal} from "react-dom";
+
+const trollCard = `<div class="creature">
+<div class="bg-title font-size-h4"><span>巨魔</span><span>6级 蛮战</span></div>
+<div class="bg-title"><span>大型自然类人生物</span><span>示例怪物</span></div>
+<div><span>''生命值''50</span><span>''先攻''+3</span></div>
+<div><span>''AC''20　''强韧''19　''反射''18　''意志''17</span></div>
+<div><span>''速度''6</span><span>''感知''+5</span></div>
+<div class="bg-category">标准动作</div>
+<div class="bold bg-power">爪击 ✦ 随意</div>
+<div class="description">''攻击''：近战 1（一个生物），+11 对 AC。<br>''命中''：2d6+5 点伤害。</div>
+<div class="bold bg-power">连续爪击 ✦ 遭遇</div>
+<div class="description">''效果''：对同一个目标使用两次爪击。分别进行攻击检定。</div>
+<div class="bg-power">力量 20 (+8)　敏捷 10 (+3)　感知 14 (+5)</div>
+<div class="bg-power">体质 18 (+7)　智力 6 (+1)　魅力 8 (+2)</div>
+<div class="description">''阵营''：无阵营　''语言''：巨人语</div>
+</div>`;
+
+function Face({unit}:{unit:C}){
+ const i=demo.indexOf(unit);
+ return <span className="du-face" aria-hidden="true">
+ {i<0?<>{unit.name.slice(0,1)}<TokenArtImage combatant={unit}/></>:<svg viewBox="0 0 40 40">
+ <rect width="40" height="40" fill={["#345443","#374e75","#52304d","#28557d"][i]}/>
+ <path fill="#191f30" d="M1 40Q7 24 20 26Q33 24 39 40"/>
+ <path fill={i?"#e1a677":"#89b06a"} d="M8 13L1 10 9 23 13 30 20 33 27 30 31 23 39 10 32 13Q20 -3 8 13"/>
+ <path fill={["#192f2b","#b3c7db","#87395c","#79bee5"][i]} d={[
+ "M5 15L10 3 15 8 20 1 23 8 32 4 35 16 20 12Z",
+ "M6 25V10L20 2 34 10V25L29 20V15L22 18 20 26 18 18 11 15V20Z",
+ "M2 34L6 12 20 1 34 12 38 34 30 29 28 16 19 11 11 17 10 29Z",
+ "M1 16L10 11 25 1 29 12 39 16Z"][i]}/>
+ <path stroke="#202636" strokeWidth="3" d="M11 18l6 1m6 0 6-1"/>
+ <path fill={i===2?"#322034":"#fff2cc"} d={i===2?"M10 22H30L20 33Z":i===0?"M11 22L17 29H23L29 22 28 31H12Z":i===3?"M10 22L20 26 30 22 20 39Z":"M15 26H25V28H15Z"}/>
+ </svg>}
+ </span>
+}
+
+function PowerPreview({power:p,owner}:{power:A,owner:C}){
+ const [rect,show]=useState<DOMRect|null>(null);
+ const text=[p.trigger&&"触发："+p.trigger,p.effectText,p.hit&&"命中："+p.hit,p.second,p.miss&&"未命中："+p.miss,p.effect,p.sustain]
+ .filter((s,i,arr)=>s&&arr.indexOf(s)===i&&(i===1||!p.effectText?.includes(String(s))));
+ return <div className="du-link" tabIndex={0}
+ onMouseEnter={e=>show(e.currentTarget.getBoundingClientRect())} onMouseLeave={()=>show(null)}
+ onFocus={e=>show(e.currentTarget.getBoundingClientRect())} onBlur={()=>show(null)}
+ onKeyDown={e=>{if(e.key==="Escape")show(null)}}>
+ {p.name}
+ {rect&&createPortal(<div role="tooltip" className="du-tip" style={{
+ left:Math.max(8,Math.min(rect.left,window.innerWidth-376)),
+ ...(rect.top>window.innerHeight/2?{bottom:window.innerHeight-rect.top+6}:{top:rect.bottom+6})
+ }}>
+ <strong>{p.name}　{p.freq}</strong>
+ <div>{owner.name} · {p.range}　{p.target}</div>
+ {p.attack!=null&&<div>攻击 {p.attack>=0?"+":""}{p.attack} 对 {p.defense.toUpperCase()}　{p.damageExpr}</div>}
+ {[...new Set(text)].map(s=><div key={s}>{s}</div>)}
+ </div>,document.body)}
+ </div>
+}
 import {parseDiceExpr} from "../dice";
 import {computeDamage} from "../engine";
 import type {DamageType} from "../types";
@@ -57,7 +114,8 @@ const pct=(p:number)=>+(100*p).toFixed(2)+"%";
 const keys:ConditionKey[]=["prone","restrained","marked","stunned","unconscious"];
 export const demo:C[]=["巨魔","战士","游荡者","法师"].map((name,i)=>{
  const power:A={key:"a",kind:"standard",name:["爪击","盾击","突刺","冰矢"][i],attack:11,defense:"ac",damageExpr:"2d6+5",range:"近战 1",target:"一个生物",effectText:"",effectSpecs:i===1?[{kind:"condition",condition:"prone",raw:"倒地"}]:[]};
- return {cid:name,name,kind:i?"pc":"monster",level:6,hp:i===1?15:50,maxHp:50,tempHp:0,bloodied:25,surgeValue:12,ac:[20,20,19,18][i],fort:19,ref:18,will:17,init:3,speed:6,size:1,pos:null,initResult:null,conditions:[],attacks:[power,{...power,key:"b",name:"连续"+power.name,multiHits:2}] } as C;
+ power.freq="随意"; power.range=i===3?"远程 10":"近战 1"; power.effectText="命中：2d6+5 点伤害。"+(i===1?"目标倒地。":"");
+ return {rawText:i?undefined:trollCard,cid:name,name,kind:i?"pc":"monster",level:6,hp:i===1?15:50,maxHp:50,tempHp:0,bloodied:25,surgeValue:12,ac:[20,20,19,18][i],fort:19,ref:18,will:17,init:3,speed:6,size:1,pos:null,initResult:null,conditions:[],attacks:[power,{...power,key:"b",freq:"遭遇",effectText:"效果：对同一个目标使用两次"+power.name+"。",name:"连续"+power.name,multiHits:2}] } as C;
 });
 
 function simulate(c:C,m:Mod={},sync=false){
@@ -112,12 +170,14 @@ export default function Duel({combatants,encounterName,legacy,onBack}:{combatant
  <button onClick={legacy}>旧版评估</button><button onClick={onBack}>返回遭遇</button></header>
  <nav>{units.map(x=><button key={x.cid} aria-pressed={cid===x.cid} onClick={()=>{pick(x.cid);setEdit("");setOpen("")}}>{x.kind==="pc"?"玩家":"怪物"} · {x.name}</button>)}</nav>
  <div className="du-body">
- <aside><h2>{c.name}　<small>等级 {live.level??"—"}</small></h2>
+ <aside>{c.kind!=="pc"&&c.rawText?<WikiStatBlock c={live} readOnly onRemove={noop} onPatch={noop} onSelectAttack={noop} previewAttack={choose}/>:<>
+ <h2>{c.name}　<small>等级 {live.level??"—"}</small></h2>
  <div className="du-stats">{["AC","强韧","反射","意志"].map((s,i)=><div key={s}>{s}<b>{[live.ac,live.fort,live.ref,live.will][i]}</b></div>)}</div>
  <h4>选择威能</h4>
  {c.attacks.map((p,i)=><button key={i} aria-pressed={!def&&p.key===power?.key} onClick={()=>choose(p)}>{p.name}</button>)}
  {!c.attacks.length&&<p>暂无结构化威能</p>}
- {c.kind==="pc"&&c.rawChar?<TokenGlance key={cid} c={c} onPatchCid={noop} onSelectAttack={(_,p)=>choose(p)}/>:c.rawText?<WikiStatBlock c={c} readOnly onRemove={noop} onPatch={noop} onSelectAttack={noop} previewAttack={choose}/>:<p>生命 {c.hp}/{c.maxHp}　速度 {c.speed}　先攻 {c.init}</p>}
+ {c.kind==="pc"&&c.rawChar?<TokenGlance key={cid} c={c} onPatchCid={noop} onSelectAttack={(_,p)=>choose(p)}/>:c.rawText?null:<p>生命 {c.hp}/{c.maxHp}　速度 {c.speed}　先攻 {c.init}</p>}
+ </>}
  </aside>
  <main>
  <div className="du-tools"><button aria-pressed={!def} onClick={()=>setDef(false)}>进攻</button><button aria-pressed={def} onClick={()=>setDef(true)}>防御</button>
@@ -149,7 +209,7 @@ export default function Duel({combatants,encounterName,legacy,onBack}:{combatant
  return diff?<small style={{color:(def?diff<0:diff>0)?"#087452":"#b03833"}}>{diff>0?"＋":""}{diff}{scale===100?" 点":""}</small>:null;
  }
  return <Fragment key={key}><tr>
- <td><button onClick={()=>setEdit(x.cid)}>{x.name} ⚙</button>{def&&<div>{p.name}</div>}</td>
+ <td><Face key={x.cid} unit={x}/><button onClick={()=>setEdit(x.cid)}>{x.name} ⚙</button>{def&&<PowerPreview power={p} owner={x}/>}</td>
  {q.any===null?<td colSpan={5}>{q.blocked?"无法行动":q.model.issue||"需手动判定"}</td>:<>
  <td><b>{pct(q.any)}</b>{delta(q.any,base.any,100)}{multi&&<small>至少一次</small>}</td>
  <td>{multi?q.hits.length+" 段":neededLabel(q.hits[0]!.need)}</td>
