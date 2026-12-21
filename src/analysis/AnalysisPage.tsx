@@ -104,7 +104,14 @@ function modelMeta(m: AttackModel): string {
   return parts.join(" · ");
 }
 
-export default function AnalysisPage({ encounterName, combatants, library = [], onBack }: AnalysisPageProps) {
+import Duel from "./Duel";
+
+export default function AnalysisPage(props: AnalysisPageProps) {
+  const [legacy,setLegacy] = useState(false);
+  return legacy ? <Legacy {...props} onBack={()=>setLegacy(false)} /> : <Duel {...props} legacy={()=>setLegacy(true)} />;
+}
+
+function Legacy({ encounterName, combatants, library = [], onBack }: AnalysisPageProps) {
   const [tab, setTab] = useState<Tab>("assess");
   const [dir, setDir] = useState<Dir>("m2p");
   const [scenarioId, setScenarioId] = useState("none");
@@ -148,7 +155,7 @@ export default function AnalysisPage({ encounterName, combatants, library = [], 
         <div className="an-page-actions">
           <button className="md-btn" onClick={onBack}>
             <span className="material-symbols-outlined">arrow_back</span>
-            返回遭遇
+            返回新版
           </button>
         </div>
       </header>
@@ -174,7 +181,7 @@ export default function AnalysisPage({ encounterName, combatants, library = [], 
             <span className="material-symbols-outlined">calculate</span>
             <div className="an-empty-title">本场遭遇还没有棋子</div>
             <p>先回到遭遇里布置玩家与怪物棋子，再打开演算查看命中概率、伤害期望与能力。</p>
-            <button className="md-btn" onClick={onBack}>返回遭遇布置</button>
+            <button className="md-btn" onClick={onBack}>返回新版</button>
           </div>
         ) : tab === "assess" ? (
           <AssessmentTab pcs={pcs} monsters={monsters} library={library} />

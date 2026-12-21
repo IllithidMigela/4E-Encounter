@@ -220,7 +220,7 @@ function patchOf(ch: Character): Partial<Combatant> {
   };
 }
 
-function TokenGlance({ c, onPatchCid, onSelectAttack }: { c: Combatant; onPatchCid: (cid: string, patch: Partial<Combatant>) => void; onSelectAttack: (cid: string, attack: AttackOption) => void }) {
+export function TokenGlance({ c, onPatchCid, onSelectAttack }: { c: Combatant; onPatchCid: (cid: string, patch: Partial<Combatant>) => void; onSelectAttack: (cid: string, attack: AttackOption) => void }) {
   const [char, setCharState] = useState<Character>(() => syncFromBattle(migrateCharacter(c.rawChar as Partial<Character>), c));
   const dirtyRef = useRef(false); // 有未落盘的速览编辑（首次挂载 / 引擎回流不算脏）
   const charRef = useRef(char);

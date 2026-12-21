@@ -1,0 +1,169 @@
+import {parseDiceExpr} from "../dice";
+import {computeDamage} from "../engine";
+import type {DamageType} from "../types";
+
+export function distribution(q:ReturnType<typeof evaluate>,t:C){
+ if(q.ev==null || q.hits.length>8)return null;
+ let total=[1];
+ for(const [i,s] of q.model.segments.entries()){
+  const dice=parseDiceExpr(s.damage.expr), h=q.hits[i]!;
+  if(!dice || dice.diceCount>20 || dice.diceSides>100 || s.damage.max>200 || s.damage.crit>200)return null;
+  let rolls=[1];
+  for(let n=0;n<dice.diceCount;n++){
+   const next=Array(rolls.length+dice.diceSides).fill(0);
+   rolls.forEach((v,j)=>{for(let k=1;k<=dice.diceSides;k++)next[j+k]+=v/dice.diceSides});
+   rolls=next;
+  }
+  const next:number[]=[];
+  function add(raw:number,p:number,half=false){
+   if(!p)return;
+   const value=raw>0?computeDamage(t,raw,{type:s.damageType as DamageType,halfAfterMods:half}).actual:0;
+   total.forEach((v,n)=>{next[n+value]=(next[n+value]||0)+v*p});
+  }
+  add(s.damage.crit,h.pCrit);
+  if(!s.halfOnMiss)add(0,h.pMiss);
+  rolls.forEach((v,j)=>{
+   add(j+dice.bonus,v*h.pNormal);
+   if(s.halfOnMiss)add(j+dice.bonus,v*h.pMiss,true);
+  });
+  total=next;
+ }
+ return total;
+}
+
+function Chart({q,t}:{q:ReturnType<typeof evaluate>,t:C}){
+ const bins=distribution(q,t);
+ if(!bins)return null;
+ const hp=t.hp+(t.tempHp||0);
+ return <div>伤害分布　{hp>0&&<>击倒概率 {pct(bins.slice(hp).reduce((v,p)=>v+p,0))}（含临时生命共 {hp}）</>}
+ <div style={{maxHeight:210,overflow:"auto"}}>{bins.map((v,n)=><div key={n} style={{display:"grid",gridTemplateColumns:"55px 1fr 70px",alignItems:"center",gap:8,lineHeight:1.8}}>
+ {n} 点<div style={{background:"#e4ebf4"}}><div style={{background:n>=hp?"#be4a34":"#3475bd",width:v*100+"%",height:9}}/></div>{pct(v)}
+ </div>)}</div></div>
+}
+import {useState, Fragment} from "react";
+import type {Combatant as C, AttackOption as A, ConditionKey} from "../types";
+import {CONDITION_LABEL} from "../types";
+import {teamOf,defModOf} from "../engine";
+import {attackPenaltyFromConditions,cannotActCode} from "../core/rules/conditions";
+import {TokenGlance} from "../battle/TokenSidePanel";
+import WikiStatBlock from "../WikiStatBlock";
+import {buildAttackModel,hitChance,expectedDamage,neededLabel,defenseOf} from "./calc";
+import {adjustMonsterLevel} from "./assess";
+import "./duel.css";
+
+type Mod={atk?:number,def?:number,lv?:number,conditions?:ConditionKey[],marker?:string};
+const noop=()=>{};
+const pct=(p:number)=>+(100*p).toFixed(2)+"%";
+const keys:ConditionKey[]=["prone","restrained","marked","stunned","unconscious"];
+export const demo:C[]=["巨魔","战士","游荡者","法师"].map((name,i)=>{
+ const power:A={key:"a",kind:"standard",name:["爪击","盾击","突刺","冰矢"][i],attack:11,defense:"ac",damageExpr:"2d6+5",range:"近战 1",target:"一个生物",effectText:"",effectSpecs:i===1?[{kind:"condition",condition:"prone",raw:"倒地"}]:[]};
+ return {cid:name,name,kind:i?"pc":"monster",level:6,hp:i===1?15:50,maxHp:50,tempHp:0,bloodied:25,surgeValue:12,ac:[20,20,19,18][i],fort:19,ref:18,will:17,init:3,speed:6,size:1,pos:null,initResult:null,conditions:[],attacks:[power,{...power,key:"b",name:"连续"+power.name,multiHits:2}] } as C;
+});
+
+function simulate(c:C,m:Mod={},sync=false){
+ const next=adjustMonsterLevel(c,m.lv||0);
+ const d=(k:A["defense"])=>next[k]+(m.def||0)+(sync?defModOf(c,k):0);
+ return {...next,conditions:m.conditions??(sync?c.conditions:[]),ac:d("ac"),fort:d("fort"),ref:d("ref"),will:d("will")};
+}
+export function evaluate(a:C,t:C,p:A,m:Mod={}){
+ const power=a.attacks.find(x=>x.key===p.key)??p;
+ const model=buildAttackModel(power,a.attacks);
+ const mod=(m.atk||0)-attackPenaltyFromConditions({conditions:a.conditions,targetId:t.cid,markedBy:m.marker});
+ const hits=model.segments.map(s=>s.attackBonus==null?null:hitChance(s.attackBonus,defenseOf(t,s.defense),{mod}));
+ const damage=expectedDamage(a.attacks,model,t,{mod});
+ const blocked=cannotActCode(a.conditions);
+ const ok=!blocked&&!model.issue&&hits.every(Boolean)&&hits.length>0;
+ const any=ok?1-hits.reduce((v,h)=>v*h!.pMiss,1):null;
+ const all=ok?hits.reduce((v,h)=>v*h!.pHit,1):null;
+ return {blocked,model,hits,mod,any,all,damage,ev:ok&&damage.computable?damage.expected:null};
+}
+export default function Duel({combatants,encounterName,legacy,onBack}:{combatants:C[],encounterName:string,legacy:()=>void,onBack:()=>void}){
+ const units=combatants.length?combatants:demo;
+ const [id,pick]=useState("");
+ const [def,setDef]=useState(false);
+ const [sync,setSync]=useState(false);
+ const [mods,setMods]=useState<Record<string,Mod>>({});
+ const [powers,setPowers]=useState<Record<string,A>>({});
+ const [lists,setLists]=useState<Record<string,string[]>>({});
+ const [edit,setEdit]=useState("");
+ const [open,setOpen]=useState(combatants.length?"":"战士");
+ const byId=new Map(units.map(c=>[c.cid,c]));
+ const enemies=(c:C)=>units.filter(x=>teamOf(c,byId)!==teamOf(x,byId));
+ const c=byId.get(id)??units[0], foes=enemies(c), cid=c.cid;
+ const current=(x:C)=>simulate(x,mods[x.cid],sync);
+ const live=current(c);
+ const power=powers[cid]??c.attacks.find(p=>p.attack!=null)??c.attacks[0];
+ function choose(p:A){setPowers({...powers,[cid]:p});setDef(false);setOpen("")}
+ const options=foes.flatMap(x=>x.attacks.map((p,i)=>({x,p,key:JSON.stringify([x.cid,i])})));
+ const list=lists[cid]??[];
+ const change=(v:string[])=>setLists({...lists,[cid]:v});
+ const rows=def?options.filter(o=>list.includes(o.key)):power?foes.map(x=>({x,p:power,key:x.cid})):[];
+ const subject=byId.get(edit)??c, sid=subject.cid, m=mods[sid]??{};
+ const patch=(v:Mod)=>setMods({...mods,[sid]:{...m,...v}});
+ const conditions=current(subject).conditions;
+ const sources=enemies(subject).flatMap(x=>x.attacks.flatMap(p=>(p.effectSpecs??[]).flatMap(s=>s.condition&&keys.includes(s.condition)&&(s.kind==="condition"||s.kind==="auraCondition")?[{x,p,k:s.condition}]:[])));
+ function toggle(k:ConditionKey,source?:string){
+ const remove=conditions.includes(k)&&(k!=="marked"||m.marker===source);
+ patch({conditions:remove?conditions.filter(v=>v!==k):[...new Set([...conditions,k])],...(k==="marked"?{marker:remove?undefined:source}:{})});
+ }
+ function reset(v:boolean){setSync(v);setMods({});setEdit("")}
+ return <div className="an-page duel">
+ <header><strong>演算</strong><span>{combatants.length?encounterName:"示例遭遇 · 布置棋子后自动替换"}</span>
+ <button onClick={legacy}>旧版评估</button><button onClick={onBack}>返回遭遇</button></header>
+ <nav>{units.map(x=><button key={x.cid} aria-pressed={cid===x.cid} onClick={()=>{pick(x.cid);setEdit("");setOpen("")}}>{x.kind==="pc"?"玩家":"怪物"} · {x.name}</button>)}</nav>
+ <div className="du-body">
+ <aside><h2>{c.name}　<small>等级 {live.level??"—"}</small></h2>
+ <div className="du-stats">{["AC","强韧","反射","意志"].map((s,i)=><div key={s}>{s}<b>{[live.ac,live.fort,live.ref,live.will][i]}</b></div>)}</div>
+ <h4>选择威能</h4>
+ {c.attacks.map((p,i)=><button key={i} aria-pressed={!def&&p.key===power?.key} onClick={()=>choose(p)}>{p.name}</button>)}
+ {!c.attacks.length&&<p>暂无结构化威能</p>}
+ {c.kind==="pc"&&c.rawChar?<TokenGlance key={cid} c={c} onPatchCid={noop} onSelectAttack={(_,p)=>choose(p)}/>:c.rawText?<WikiStatBlock c={c} readOnly onRemove={noop} onPatch={noop} onSelectAttack={noop} previewAttack={choose}/>:<p>生命 {c.hp}/{c.maxHp}　速度 {c.speed}　先攻 {c.init}</p>}
+ </aside>
+ <main>
+ <div className="du-tools"><button aria-pressed={!def} onClick={()=>setDef(false)}>进攻</button><button aria-pressed={def} onClick={()=>setDef(true)}>防御</button>
+ <span/><button title="清除模拟修正，读取战场状态和防御修正" aria-pressed={sync} onClick={()=>reset(true)}>同步当前战场</button><button onClick={()=>reset(false)}>恢复原始</button></div>
+ <section>
+ <div className="du-tools"><b>模拟效果 · {subject.name}</b><span/>
+ {sid!==cid&&<button onClick={()=>setEdit("")}>返回 {c.name}</button>}<button onClick={()=>setMods({...mods,[sid]:{}})}>清除此棋子</button></div>
+ {sources.map(({x,p,k},i)=><button key={i} aria-pressed={conditions.includes(k)&&(k!=="marked"||m.marker===x.cid)} onClick={()=>toggle(k,x.cid)}>{CONDITION_LABEL[k]} · {x.name} / {p.name}</button>)}
+ {!sources.length&&<small>未识别到可计算的敌方状态，可手动添加。</small>}
+ <details key={sid}><summary>＋ 添加效果与数值修正</summary>
+ {keys.filter(k=>k!=="marked").map(k=><button key={k} aria-pressed={conditions.includes(k)} onClick={()=>toggle(k)}>{CONDITION_LABEL[k]}</button>)}
+ {enemies(subject).map(x=><button key={x.cid} aria-pressed={conditions.includes("marked")&&m.marker===x.cid} onClick={()=>toggle("marked",x.cid)}>被 {x.name} 标记</button>)}
+ <div>{(["atk","def","lv"] as const).map((k,i)=>k==="lv"&&(subject.kind==="pc"||!subject.level)?null:<label key={k}>{["攻击 ±","四防 ±","等级 ±"][i]} <input type="number" value={m[k]??0} onChange={e=>patch({[k]:Number(e.target.value)})}/></label>)}</div>
+ </details>
+ <small>已模拟　{conditions.filter(k=>keys.includes(k)).map(k=>CONDITION_LABEL[k]).join("、")||"无状态"}　攻击 {m.atk||0}　四防 {m.def||0}　等级 {current(subject).level??"—"}</small>
+ </section>
+ <section>
+ <h2>{def?"敌方威能对比":power?.name??"请选择威能"}</h2>
+ {def?<select value="" onChange={e=>change([...list,e.target.value])}><option value="" disabled>＋ 添加敌方威能</option>{options.map(o=><option key={o.key} disabled={list.includes(o.key)} value={o.key}>{o.x.name} · {o.p.name}</option>)}</select>:<p>{power?.range}　{power?.target}　{power?.effectText}</p>}
+ {!rows.length?<p>{!foes.length?"请在遭遇中布置敌方棋子。":def?"从上方选择威能，可添加多项。":"请从左侧选择威能。"}</p>:
+ <div style={{overflowX:"auto"}}><table><thead><tr>{[def?"攻击者 / 威能":"目标","命中率","需掷","普通命中伤害","期望伤害","重击",""].map(s=><th key={s}>{s}</th>)}</tr></thead>
+ <tbody>{rows.map(({x,p,key})=>{
+ const [a,t]=def?[x,c]:[c,x];
+ const q=evaluate(current(a),current(t),p,mods[a.cid]),base=evaluate(simulate(a),simulate(t),p);
+ const multi=q.hits.length>1, d=q.model.segments[0]?.damage;
+ function delta(n:number|null,b:number|null,scale=1){
+ if(n==null||b==null)return null;
+ const diff=+((n-b)*scale).toFixed(2);
+ return diff?<small style={{color:(def?diff<0:diff>0)?"#087452":"#b03833"}}>{diff>0?"＋":""}{diff}{scale===100?" 点":""}</small>:null;
+ }
+ return <Fragment key={key}><tr>
+ <td><button onClick={()=>setEdit(x.cid)}>{x.name} ⚙</button>{def&&<div>{p.name}</div>}</td>
+ {q.any===null?<td colSpan={5}>{q.blocked?"无法行动":q.model.issue||"需手动判定"}</td>:<>
+ <td><b>{pct(q.any)}</b>{delta(q.any,base.any,100)}{multi&&<small>至少一次</small>}</td>
+ <td>{multi?q.hits.length+" 段":neededLabel(q.hits[0]!.need)}</td>
+ <td>{multi?"见分段":d?.parsed?d.avg+"（"+d.min+"～"+d.max+"）":"—"}</td>
+ <td><b>{q.ev?.toFixed(2)??"—"}</b>{delta(q.ev,base.ev)}</td>
+ <td>{multi?"见分段":q.damage.computable?q.damage.critOnHit:"—"}</td></>}
+ <td><button onClick={()=>setOpen(open===key?"":key)}>{open===key?"收起":"详情"}</button>{def&&<button onClick={()=>change(list.filter(k=>k!==key))}>移除</button>}</td></tr>
+ {open===key&&<tr><td colSpan={7} className="du-detail">
+ {multi&&q.all!=null&&<b>全部命中 {pct(q.all)}　全部未中 {pct(1-q.any!)}</b>}
+ {q.model.segments.map((s,i)=><p key={i}>{i+1} · {s.label||p.name}　攻击 {s.attackBonus??"?"}（修正 {q.mod}）对 {s.defense.toUpperCase()} {current(t)[s.defense]}　{q.hits[i]&&!q.blocked&&neededLabel(q.hits[i]!.need)+" / "+pct(q.hits[i]!.pHit)}　{s.damage.parsed&&s.damage.expr+" · 均伤 "+s.damage.avg+" · 重击 "+s.damage.crit}</p>)}
+ {p.effectText}<Chart q={q} t={current(t)}/></td></tr>}
+ </Fragment>})}</tbody></table></div>}
+ <small>点击棋子名调整效果。变化量对比原始状态，绿色对当前棋子有利。普通命中列为减伤前数值，期望含重击与目标减伤。</small>
+ </section>
+ <small>原型 · 仅模拟倒地、束缚、标记、震慑、失去意识和数值修正。同步读取这些状态与防御修正，标记来源需手选。暂不计地图、触发条件及其他效果。</small>
+ </main></div></div>
+}
