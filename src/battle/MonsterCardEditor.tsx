@@ -22,6 +22,7 @@ export function MonsterCardEditor({c,close,save}:{c:Combatant;close:()=>void;sav
       close();
     } catch(e) {setError(String(e instanceof Error ? e.message : e));}
   }
+  const ability = /^(力量|敏捷|感知|体质|智力|魅力)$/;
   const rows = new Map<number,number[]>();
   fields.forEach((f,i)=>{
     const row=f.start<0 || f.label==="等级与职能" ? -1 : (source??"").lastIndexOf("<div",f.start);
@@ -41,7 +42,7 @@ export function MonsterCardEditor({c,close,save}:{c:Combatant;close:()=>void;sav
         const cls=row===-1?"wst-title":label==="体型与类别"?"wst-subtitle":
           label==="动作分区"?"wst-cat":label==="威能名称"?"wst-power":label==="效果"?"wst-desc":"wst-stat";
         const icon=cls==="wst-power" && source?.slice(row,fields[indices[0]].start).match(/images\/(\w+)/)?.[1];
-        return <div key={row} className={cls}>
+        return <div key={row} className={cls + (ability.test(label) ? " ability-row" : "")}>
           {icon && <span className="material-symbols-outlined wst-ico">{ICON_MAP[icon]??"bolt"}</span>}
           {indices.map(i=>{
             const f=fields[i];
@@ -57,15 +58,14 @@ export function MonsterCardEditor({c,close,save}:{c:Combatant;close:()=>void;sav
               setError("");
             }};
             const title=f.label==="生命值"?"生命上限":f.label;
-            const compact=f.numeric || /^(力量|敏捷|感知|体质|智力|魅力|侦查)$/.test(f.label);
+            const compact=f.numeric || ability.test(f.label) || f.label==="侦查";
             const showLabel=cls==="wst-stat" && !["资料","移动方式"].includes(f.label);
             return <label key={i} title={title} className={compact?"compact":""}>
               {showLabel && <strong>{title}</strong>}
               {f.label==="频率" && "✦"}
               {f.label==="效果" || (f.label==="频率" && f.value.length>12) ?
-                <textarea rows={2} aria-label={title} {...props}/> :
+                <textarea rows={1} aria-label={title} {...props}/> :
                 <input aria-label={title} placeholder={title} size={1}
-                  style={compact?{width:Math.max(3,values[i].length+1)+"ch"}:undefined}
                   {...props}/>}
             </label>;
           })}
