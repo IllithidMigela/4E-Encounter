@@ -20,7 +20,7 @@ interface Props {
   d: GlanceData;
   /** 遭遇模拟器注入：可使用该威能发起攻击（非速览场景缺省）。接收威能词条。 */
   onUsePower?: (p: Entry) => void;
-  battleUsage?: {counts:Record<string,number>;restore:(key:string)=>void};
+  battleUsage?: {counts:Record<string,number>;hover?:(p:Entry|null)=>void;restore:(key:string)=>void};
 }
 
 // 与人物页威能面板同序、同色；随意威能无需追踪消耗
@@ -124,6 +124,7 @@ export function GlancePowers({ char, setChar, d, onUsePower, battleUsage }: Prop
                       className={"gl-chip" + (used ? " used" : "") + (g.track || attackable ? "" : " static")}
                       popClass="gl-pop"
                       portal
+                      onHover={battleUsage?.hover ? active=>battleUsage.hover?.(active && p ? {...p,id:slotId}:null) : undefined}
                       pop={p ? <EntryCard entry={p} /> : undefined}
                       title={attackable ? "使用 "+name : g.track ? (used ? "点击恢复：" + name : "点击标记已使用：" + name) : "随意威能，无需追踪消耗"}
                       onClick={() => onUsePower && p ? use() : g.track && toggle(g.key, i)}
@@ -273,6 +274,7 @@ export function GlanceItems({ char, setChar, d, onUsePower, battleUsage }: Props
                 className={"gl-item-row" + (isUsed ? " used" : "") + (choice===r.key?" active-options":"")}
                 popClass="gl-pop"
                 portal
+                onHover={battleUsage?.hover ? active=>battleUsage.hover?.(active && actions.length===1?actions[0]:null) : undefined}
                 pop={it ? <EntryCard entry={it} /> : undefined}
                 title={actions.length?"选择威能发动，右侧按钮只标记使用":isUsed ? "点击恢复：" + name : "点击标记已使用：" + name}
                 onClick={() => actions.length===1 ? onUsePower?.(actions[0]) : actions.length ? setChoice(choice===r.key?"":r.key) : toggle(r.key)}
@@ -281,6 +283,7 @@ export function GlanceItems({ char, setChar, d, onUsePower, battleUsage }: Props
                 {actions.length>1 && choice!==r.key && <small>选择威能 ▾</small>}
                 {(actions.length===1 || choice===r.key) && actions.map(action=><button type="button" key={action.id} title={action.name+" "+action.actionType}
                   style={{flexShrink:0,border:"1px solid currentColor",background:"transparent",color:"inherit",borderRadius:6,padding:"3px 6px"}}
+                  onMouseEnter={()=>battleUsage?.hover?.(action)} onMouseLeave={()=>{if(actions.length>1)battleUsage?.hover?.(null)}}
                   onClick={e=>{e.stopPropagation();setChoice("");onUsePower?.(action)}}>{action.name.split(" · ").at(-1)}</button>)}
                 <span className="gl-item-slot">{r.slot}</span>
                 <span className="gl-chip-name">{name}</span>

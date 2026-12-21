@@ -27,6 +27,7 @@ interface Props {
   onUseSurge: () => void;
   onRemove: () => void;
   onSetAttacks: (attacks: AttackOption[]) => void;
+  onHoverAttack?: (cid:string, attack:AttackOption|null)=>void;
   onSelectAttack: (cid: string, attack: AttackOption) => void;
   onOpenCharacter: (c: Combatant) => void;
   onOpenRules: (keyword: string) => void;
@@ -47,9 +48,27 @@ const SCENE_RULE_KW: Record<string, string> = {
   dark: "黑暗",
 };
 
-export default function TokenSidePanel({ combatants, c, sceneTool, onPatch, onPatchCid, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onSelectAttack, onOpenCharacter, onOpenRules, emptyText }: Props) {
+export default function TokenSidePanel({ combatants, c, sceneTool, onPatch, onPatchCid, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onHoverAttack, onSelectAttack, onOpenCharacter, onOpenRules, emptyText }: Props) {
   /** 棋子栏顶部改名：内联编辑当前棋子名字（PC 同时同步速览角色名） */
   const [editCid,setEditCid] = useState<string>();
+  const hoverRef=useRef(onHoverAttack);
+  hoverRef.current=onHoverAttack;
+  const hovering=useRef(false);
+  const preview=useCallback((attack:AttackOption|null)=>{
+    if (!c?.cid || (!attack && !hovering.current)) return;
+    hovering.current=!!attack;
+    hoverRef.current?.(c.cid,attack);
+  },[c?.cid]);
+  useEffect(()=>{
+    const clear=()=>preview(null);
+    window.addEventListener("blur",clear);
+    window.addEventListener("pagehide",clear);
+    return ()=>{
+      clear();
+      window.removeEventListener("blur",clear);
+      window.removeEventListener("pagehide",clear);
+    };
+  },[preview]);
   const [renaming, setRenaming] = useState(false);
   const [nameDraft, setNameDraft] = useState("");
   const cancelRenameRef = useRef(false);
@@ -153,7 +172,7 @@ export default function TokenSidePanel({ combatants, c, sceneTool, onPatch, onPa
   );
 
   return (
-    <div className="es-token-side">
+    <div className="es-token-side" onMouseLeave={()=>preview(null)} onClickCapture={()=>preview(null)}>
       {nameBar}
       {editCid===c.cid && <MonsterCardEditor combatants={combatants} c={c} close={()=>setEditCid(undefined)} save={(patch,values)=>onPatchCid(c.cid,patch,values)}/> }
       {c.kind === "pc" && c.rawChar ? (
@@ -163,9 +182,9 @@ export default function TokenSidePanel({ combatants, c, sceneTool, onPatch, onPa
           </button>
           <div style={{display:"flex",gap:6,padding:"4px 8px",flexWrap:"wrap"}}>
             {c.attacks.filter(a=>a.key==="basic-melee" || a.key==="basic-offhand" || a.key==="basic-ranged").map(a=>
-              <button key={a.key} className="md-btn" title={a.effectText} onClick={()=>onSelectAttack(c.cid,a)}>{a.name} · {a.range} · {a.attack!==null && a.attack>=0?"+":""}{a.attack} / {a.damageExpr}</button>)}
+              <button key={a.key} className="md-btn" title={a.effectText} onMouseEnter={()=>preview(a)} onMouseLeave={()=>preview(null)} onClick={()=>onSelectAttack(c.cid,a)}>{a.name} · {a.range} · {a.attack!==null && a.attack>=0?"+":""}{a.attack} / {a.damageExpr}</button>)}
           </div>
-          <TokenGlance key={c.cid} c={c} onPatchCid={onPatchCid} onSelectAttack={onSelectAttack} />
+          <TokenGlance onPreview={preview} key={c.cid} c={c} onPatchCid={onPatchCid} onSelectAttack={onSelectAttack} />
         </>
       ) : (
         <>
@@ -175,7 +194,7 @@ export default function TokenSidePanel({ combatants, c, sceneTool, onPatch, onPa
             </button>
           )}
           {/* 操作/编辑已并入全屏详情页（战斗数据栏「详情」按钮），不再单列动态数据表 */}
-          <SidePanel
+          <SidePanel onPreview={preview}
             c={c}
             onPatch={onPatch}
             onApplyDamage={onApplyDamage}
@@ -221,7 +240,7 @@ function patchOf(ch: Character): Partial<Combatant> {
   };
 }
 
-export function TokenGlance({ c, onPatchCid, onSelectAttack }: { c: Combatant; onPatchCid: (cid: string, patch: Partial<Combatant>) => void; onSelectAttack: (cid: string, attack: AttackOption) => void }) {
+export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPreview?:(attack:AttackOption|null)=>void; c: Combatant; onPatchCid: (cid: string, patch: Partial<Combatant>) => void; onSelectAttack: (cid: string, attack: AttackOption) => void }) {
   const [char, setCharState] = useState<Character>(() => syncFromBattle(migrateCharacter(c.rawChar as Partial<Character>), c));
   const dirtyRef = useRef(false); // 有未落盘的速览编辑（首次挂载 / 引擎回流不算脏）
   const charRef = useRef(char);
@@ -298,7 +317,7 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack }: { c: Combatant; o
   return (
     <div className="es-4e es-token-glance">
       <ThemeScope>
-        <OverviewView layout="single" char={char} setChar={setChar} onUsePower={usePower} battleUsage={{counts:c.powerUses??{},restore:key=>onPatchCid(c.cid,{powerUses:{...c.powerUses,[key]:0}})}} defTempOverride={defTempOverride} />
+        <OverviewView layout="single" char={char} setChar={setChar} onUsePower={usePower} battleUsage={{hover:p=>onPreview?.(p?encounterPower(p,glance,c.attacks,c.char?.equipmentNames):null),counts:c.powerUses??{},restore:key=>onPatchCid(c.cid,{powerUses:{...c.powerUses,[key]:0}})}} defTempOverride={defTempOverride} />
       </ThemeScope>
     </div>
   );

@@ -2,8 +2,8 @@ import { MapTextLayer } from "./battle/MapTextLayer";
 import FreeWallLayer from "./battle/FreeWallLayer";
 import { panAxis } from "./battle/mapPan";
 import { lowWallAt } from "./battle/lowWall";
-import {interveningEnemies as aimEnemies} from "./engine";
-import { coverLines, effectLine, reachableCells } from "./battle/effectLine";
+import { buildAimView } from "./battle/aimView";
+import { reachableCells } from "./battle/effectLine";
 import EffectLineLayer from "./battle/EffectLineLayer";
 // 方形网格地图：CSS Grid + 令牌绝对定位 + 移动预览（效果线 + 终点确认）+ 拖拽移动
 // 拖拽：按住棋子拖到落点 → 生成可编辑路径（每个格子中心有可拖动锚点）→ 点击确认落地
@@ -16,7 +16,7 @@ import { mapBadges,mapLinks } from "./battle/mapStatus";
 import {areaCells} from "./battle/manualAreas";
 import type { AttackOption, BattleActionKind, Combatant, ConditionKey, DamageType, FogLevel, MovePreview, ObjectTarget, OngoingDamage, TerrainTool, Zone, ZoneBuild } from "./types";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
-import { planCharge, cellsInRect, buildPath, validatePath, parseRange, centerOf, burstCells, blastSquare, reachCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
+import { planCharge, buildPath, validatePath, parseRange, centerOf, burstCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
 import { toCanvas } from "html-to-image"; // 地图复制为 PNG：捕获 es-map 网格 div（临时去除 transform 后按真实尺寸渲染）
 import { RuleTip } from "./rules"; // 批 4b-2：状态名 hover 联动万律
 import TokenArtImage, { TokenArtDialog } from "./battle/TokenArt";
@@ -99,6 +99,7 @@ interface Props {
   onCancelSceneTool: () => void;
   /** 放置模式下右键取消放置（清除待放置令牌） */
   onCancelPendingPlace: () => void;
+  hoverAim?: Props["aim"];
   aim: { attackerId: string; attack: AttackOption } | null;
   aimOrigin: Point | null;
   aimSel: string[];
@@ -205,7 +206,7 @@ function indexToLabel(i: number): string {
   return s;
 }
 
-export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOpenMapBg, calib, onCalibRect, onCancelCalib, combatants, selectedId, movePreview, pendingName, obstacles, difficult, fog, water, chasm, traps, mapTexts, onMapTexts, cellColors, objects, sceneTool, onCancelSceneTool, onCancelPendingPlace, aim, aimOrigin, aimSel, aimArea, auraView, zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild, forcedMove, currentCid, showHpBar, terrainOpacity, onConfirmAim, onCellClick, onSceneStrokeStart, onSceneStrokeEnd, onConfirmMove, onCancelMove, onCancelAim, onRemoveAimSel, onForcedMoveDir, onMoveTokenTo, onToggleCondition, bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon, bindMaster, onSetMaster, onClearMaster, onAction, onSelectCombatant, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onOpenRules, onRotateMap, onRotateMapCCW }: Props) {
+export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOpenMapBg, calib, onCalibRect, onCancelCalib, combatants, selectedId, movePreview, pendingName, obstacles, difficult, fog, water, chasm, traps, mapTexts, onMapTexts, cellColors, objects, sceneTool, onCancelSceneTool, onCancelPendingPlace, aim, hoverAim, aimOrigin, aimSel, aimArea, auraView, zones, zoneBuild, invalidZoneCell, onConfirmZoneBuild, onCancelZoneBuild, forcedMove, currentCid, showHpBar, terrainOpacity, onConfirmAim, onCellClick, onSceneStrokeStart, onSceneStrokeEnd, onConfirmMove, onCancelMove, onCancelAim, onRemoveAimSel, onForcedMoveDir, onMoveTokenTo, onToggleCondition, bindTarget, onBindSummoner, onUnbindSummoner, onDismissSummon, bindMaster, onSetMaster, onClearMaster, onAction, onSelectCombatant, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onOpenRules, onRotateMap, onRotateMapCCW }: Props) {
   const mapRef = useRef<HTMLDivElement>(null); // 地图网格（transform: scale 缩放视觉；坐标换算按 CELL*zoom 反解）
   const wrapRef = useRef<HTMLDivElement>(null); // 地图滚动容器：Excel 式原生滚动（滚轮纵向 + Shift 横向），Ctrl+滚轮缩放
   const [zoom, setZoom] = useState(1); // 缩放 0.5~2：网格用 transform: scale 缩放，外层滚动容器按 CELL*zoom 撑开以支持原生滚动
@@ -401,90 +402,9 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
   };
 
   // ---------- 瞄准模式：范围 / 效果线可视化 ----------
-  const aimView = useMemo(() => {
-    if (!aim) return null;
-    const attacker = combatants.find((c) => c.cid === aim.attackerId && c.pos);
-    if (!attacker || !attacker.pos) return null;
-    const pr = parseRange(aim.attack.range);
-    const aCenter = centerOf(attacker.pos, attacker.size);
-    const blocked = new Set(obstacles);
-
-    const out: {
-      cells: Set<string>; // 强高亮：近战范围 / 近程爆发 / 区域爆发
-      ringCells: Set<string>; // 弱提示：射程环
-      lineTo: Point | null; // 效果线终点
-      cover?:ReturnType<typeof coverLines>;
-      trace: ReturnType<typeof effectLine>;
-      lineOk: boolean;
-      from: Point; // 效果线起点（攻击者中心 / 爆发起始格）
-      origin: Point | null; // 近程爆发起始格（单独高亮）
-      blastRect: { x: number; y: number; w: number; h: number } | null;
-      previewPoint: Point | null; // 判定点（悬停格）：近程/区域爆发定位
-      label: string;
-    } = {
-      cells: new Set(),
-      ringCells: new Set(),
-      lineTo: null,
-      trace: null,
-      lineOk: false,
-      from: aCenter,
-      origin: null,
-      blastRect: null,
-      previewPoint: null,
-      label: "",
-    };
-
-    if(aim.attack.key==="es-act-charge"){
-      out.label="冲锋 · 选择目标，逐格靠近至少两格，攻击 +1";
-      const target=hoverCell && combatants.find(t=>t.pos && hoverCell.x>=t.pos.x && hoverCell.x<t.pos.x+t.size &&
-        hoverCell.y>=t.pos.y && hoverCell.y<t.pos.y+t.size);
-      if(target && target.cid!==attacker.cid){
-        const route=planCharge(attacker,target,combatants,cols,rows,blocked,chasm,difficult,water,aim.attack);
-        out.label=route?"冲锋 · "+route.path.length+" 格，耗费 "+route.cost+" 点移动力，攻击 +1":"没有合法冲锋路径";
-        for(const p of route?.path??[])out.cells.add(p.x+","+p.y);
-      }
-    } else if (pr.type === "melee") {
-      out.cells = reachCells(attacker.pos, attacker.size, pr.dist, cols, rows);
-      out.label = `近战范围 ${pr.dist} 格`;
-    } else if (pr.type === "ranged") {
-      out.ringCells = burstCells(aCenter, pr.dist, cols, rows);
-      out.lineTo = hoverCell;
-      if (hoverCell) {
-        const target = combatants.find(c => c.pos && hoverCell.x >= c.pos.x && hoverCell.x < c.pos.x+c.size &&
-          hoverCell.y >= c.pos.y && hoverCell.y < c.pos.y+c.size);
-        const pos=target?.pos ?? hoverCell, size=target?.size ?? 1;
-        if(target)out.cover=coverLines(attacker.pos,attacker.size,pos,size,blocked,aimEnemies(attacker,target,combatants));
-        out.trace=effectLine(attacker.pos,pos,blocked,attacker.size,size);
-        out.lineOk=!!out.trace && tokenDistance(attacker.pos,attacker.size,pos,size)<=pr.dist;
-      }
-      out.label = out.cover && hoverCell ? tokenDistance(attacker.pos,attacker.size,hoverCell,1)+"格 · "+({none:"无掩护",partial:"部分掩护 −2",superior:"超级掩护 −5",total:"无效果线"})[out.cover.cover]+" · "+out.cover.blocked+"/4 受阻" : `远程射程 ${pr.dist} 格（悬停查看效果线）`;
-    } else if (pr.type === "close") {
-      out.previewPoint = pr.areaKind === "blast" ? null : hoverCell; // 冲击只显示覆盖范围
-      if (pr.areaKind === "blast") {
-        out.blastRect = hoverCell ? blastSquare(attacker.pos, attacker.size, pr.dist, hoverCell, cols, rows) : null;
-        if (out.blastRect) out.cells=reachableCells(attacker.pos,attacker.size,cellsInRect(out.blastRect),blocked);
-        out.label = `近程冲击 ${pr.dist}（悬停预览，点击放置）`;
-      } else {
-        // 近程爆发：以使用者整个空间为起始格（大型生物爆发更大，与结算一致）
-        const origin = aimOrigin ?? attacker.pos;
-        out.origin = origin;
-        out.from = origin;
-        out.cells = reachableCells(attacker.pos, attacker.size,closeBurstCells(attacker.pos, attacker.size, pr.dist, cols, rows),blocked);
-        out.label = `近程爆发 ${pr.dist}（以使用者空间为起始格）`;
-      }
-    } else if (pr.type === "area") {
-      out.ringCells = burstCells(aCenter, pr.dist, cols, rows);
-      out.lineTo = hoverCell;
-      out.lineOk = !!hoverCell && tokenDistance(attacker.pos, attacker.size, hoverCell, 1) <= pr.dist && !losBlocked(attacker.pos, hoverCell, blocked, attacker.size);
-      if (hoverCell && out.lineOk) out.trace=effectLine(attacker.pos,hoverCell,blocked,attacker.size);
-      if (hoverCell && out.lineOk) out.cells = reachableCells(hoverCell,1,burstCells(hoverCell, pr.areaSize ?? pr.dist, cols, rows),blocked);
-      out.previewPoint = hoverCell; // 判定点：悬停格整格高亮
-      out.label = `区域爆发 ${pr.areaSize ?? pr.dist}（射程 ${pr.dist}，悬停预览）`;
-    } else {
-      out.label = `无法解析射程：${aim.attack.range}`;
-    }
-    return out;
-  }, [aim, aimOrigin, combatants, hoverCell, obstacles, cols, rows,chasm,difficult,water]);
+  const aimView = useMemo(()=>buildAimView({
+    aim,hoverAim:mapCopying?null:hoverAim,hoverCell,aimOrigin,combatants,obstacles,cols,rows,chasm,difficult,water
+  }),[aim,hoverAim,mapCopying,hoverCell,aimOrigin,combatants,obstacles,cols,rows,chasm,difficult,water]);
 
   // 已点选目标（多目标威能）的占用格集合：地图高亮
   const selCells = useMemo(() => {
@@ -1711,7 +1631,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
         )}
         {aimShapes && (
           <svg className="es-aim-shapes" width={cols * CELL} height={rows * CELL}>
-            {aimShapes.ring && <path className="es-aim-ring-path" fillRule="evenodd" d={aimShapes.ring} />}
+            {aimShapes.ring && <path className={aim ? "es-aim-ring-path" : "es-aim-cell-path"} fillRule="evenodd" d={aimShapes.ring} />}
             {aimShapes.cells && <path className="es-aim-cell-path" fillRule="evenodd" d={aimShapes.cells} />}
             {aimShapes.area && <path className="es-aim-area-path" fillRule="evenodd" d={aimShapes.area} />}
           </svg>

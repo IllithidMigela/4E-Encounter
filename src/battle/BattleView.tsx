@@ -427,7 +427,12 @@ export default function BattleView(props: BattleViewProps) {
   const monsterToken = placeMonster ?? combatants.find((c) => c.cid === lastMonsterCid) ?? null;
   const characterToken = placePc ?? combatants.find((c) => c.cid === lastPcCid) ?? null;
   /** 怪物 / 角色详情面板（按面板设置渲染到左栏或右栏的标签页） */
+  const [hoverAim,setHoverAim]=useState<BattleViewProps["aim"]>(null);
+  const onHoverAttack=useCallback((cid:string,attack:AttackOption|null)=>{
+    setHoverAim(old=>attack ? {attackerId:cid,attack} : old?.attackerId===cid ? null : old);
+  },[]);
   const detailPaneProps = {
+    onHoverAttack,
     combatants,
     onPatch,
     onPatchCid,
@@ -634,6 +639,9 @@ export default function BattleView(props: BattleViewProps) {
         if (cmd.surface === "left") onSetLeftSetupTab(cmd.key);
         else onSetSideTab(cmd.key);
         break;
+      case "hoverAttack":
+        onHoverAttack(cmd.cid,cmd.attack);
+        break;
       case "selectAttack":
         onPickAttack(cmd.cid, cmd.attack);
         break;
@@ -802,7 +810,7 @@ export default function BattleView(props: BattleViewProps) {
               onCancelSceneTool={() => onSetSceneTool(null)}
               onCancelPendingPlace={onCancelPendingPlace}
               sceneTool={sceneTool}
-              aim={aim}
+              aim={aim} hoverAim={hoverAim}
               aimOrigin={aimOrigin}
               aimSel={aimSel}
               aimArea={aimArea}

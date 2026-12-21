@@ -45,6 +45,7 @@ function hitsInteractive(target: EventTarget | null, root: HTMLElement | null): 
 
 export function SmartHover({
   className,
+  onHover,
   popClass = "hp-pop",
   children,
   pop,
@@ -54,6 +55,7 @@ export function SmartHover({
   as,
 }: {
   className?: string;   // 触发元素类（如 .wiki-ref / .cls-option / .cls-choice-power / .compact-row）
+  onHover?: (active:boolean)=>void;
   popClass?: string;    // 弹出层类（如 .wiki-ref-pop）。缺省用统一 .hp-pop
   children: ReactNode;
   pop?: ReactNode;      // 弹出内容；空则不渲染弹出层
@@ -95,7 +97,7 @@ export function SmartHover({
     const vw = window.innerWidth;
     const vh = window.innerHeight;
     // 预计弹出层宽度（样式上限 400px，再受视口宽度约束）
-    const estW = Math.min(400, vw - 120);
+    const estW = onHover ? Math.min(380, vw - 32) : Math.min(400, vw - 120);
     if (portal) {
       // 固定定位：直接按视口坐标摆放；优先下弹，底部放不下且上方有空间则上弹，右侧放不下则右对齐
       const up = vr.bottom + 8 + 280 > vh && vr.top - 8 - 280 > 8;
@@ -123,7 +125,8 @@ export function SmartHover({
     );
   }
 
-  if (sheetMode) {
+  // 桌面版独立棋子栏常比手机断点更窄，有鼠标时仍同时显示威能卡和地图范围。
+  if (sheetMode && !(onHover && window.matchMedia("(hover: hover)").matches)) {
     // 长按弹卡片
     const openSheet = () => {
       longFired.current = true;
@@ -192,7 +195,7 @@ export function SmartHover({
 
   if (portal) {
     return (
-      <Tag {...(tagProps ?? {})} ref={ref} className={className} onMouseEnter={orient} onMouseLeave={() => setPos(null)} onClick={onClick} title={title}>
+      <Tag {...(tagProps ?? {})} ref={ref} className={className} onMouseEnter={()=>{orient();onHover?.(true);}} onMouseLeave={()=>{setPos(null);onHover?.(false);}} onClick={onClick} title={title}>
         {children}
         {pos && createPortal(
           <span className={popClass} style={{ display: "block", position: "fixed", top: pos.top, left: pos.left }}>

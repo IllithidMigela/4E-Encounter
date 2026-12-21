@@ -122,6 +122,7 @@ function parseBlocks(raw: string): Block[] {
 interface Props {
   c: Combatant;
   onPatch: (patch: Partial<Combatant>) => void;
+  onPreview?: (attack:AttackOption|null)=>void;
   onSelectAttack: (cid: string, attack: AttackOption) => void;
   onRemove: () => void;
   /** 只读模式：隐藏全部交互（移除/就地编辑/威能瞄准/充能），仅展示怪卡 */
@@ -129,7 +130,7 @@ interface Props {
   previewAttack?: (a: AttackOption) => void;
 }
 
-export default function WikiStatBlock({ c, onPatch, onSelectAttack, onRemove, previewAttack, readOnly = false }: Props) {
+export default function WikiStatBlock({ c, onPatch, onPreview, onSelectAttack, onRemove, previewAttack, readOnly = false }: Props) {
   const blocks = useMemo(() => parseBlocks(c.rawText ?? ""), [c.rawText]);
   // 当前就地编辑的字段键（ac/fort/ref/will/speed/init），null=无
   const [editing, setEditing] = useState<string | null>(null);
@@ -280,6 +281,7 @@ export default function WikiStatBlock({ c, onPatch, onSelectAttack, onRemove, pr
               <div
                 key={i}
                 className={"wst-power" + (atk && (!readOnly || previewAttack) ? " wst-power--live" : "") + (exhausted ? " wst-power--used" : "")}
+                onMouseEnter={()=>onPreview?.(atk??null)} onMouseLeave={()=>onPreview?.(null)}
                 onClick={previewAttack && atk ? () => previewAttack(atk) : !readOnly && atk && !exhausted ? () => onSelectAttack(c.cid, atk) : undefined}
                 title={!readOnly && atk ? (exhausted ? `已用尽（${flabel}威能）` : `瞄准：${atk.name}`) : undefined}
               >
@@ -305,7 +307,8 @@ export default function WikiStatBlock({ c, onPatch, onSelectAttack, onRemove, pr
             );
           }
           case "desc":
-            return <div className="wst-desc" key={i} dangerouslySetInnerHTML={{ __html: b.html }} />;
+            return <div className="wst-desc" key={i} onMouseEnter={()=>onPreview?.(attackFor.get(i-1)??null)}
+              onMouseLeave={()=>onPreview?.(null)} dangerouslySetInnerHTML={{ __html: b.html }} />;
         }
       })}
     </div>

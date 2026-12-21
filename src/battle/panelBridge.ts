@@ -109,6 +109,7 @@ export type PanelCommand =
   | { type: "openRules"; keyword: string }
   /** 切换某个面板窗口里的标签页（surface 说明是左栏还是右栏发送的） */
   | { type: "selectTab"; surface: "left" | "right"; key: PanelKey }
+  | { type: "hoverAttack"; cid: string; attack: AttackOption | null }
   | { type: "selectAttack"; cid: string; attack: AttackOption }
   /** 只能作用于「当前选中棋子」的动作：主窗口先选中该棋子再执行 */
   | { type: "useSurge"; cid: string }

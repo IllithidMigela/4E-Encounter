@@ -25,7 +25,7 @@ interface Props {
   setChar: Dispatch<SetStateAction<Character>>;
   /** 遭遇模拟器注入：速览威能 chip 的 ⚔ 攻击入口；缺省（车卡器纯速览）不显示攻击按钮 */
   onUsePower?: (p: Entry) => void;
-  battleUsage?: { counts:Record<string,number>;restore:(key:string)=>void };
+  battleUsage?: { counts:Record<string,number>;hover?:(p:Entry|null)=>void;restore:(key:string)=>void };
   /** 遭遇模拟器注入：战斗效果里的防御修正（只显示到「临时加值」，不写回角色卡） */
   defTempOverride?: Partial<Record<DefenseKey, number>>;
 }

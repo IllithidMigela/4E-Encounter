@@ -16,6 +16,7 @@ interface Props {
   onRemove: () => void;
   onSetAttacks: (attacks: AttackOption[]) => void;
   /** 点击威能进入瞄准模式（在地图上点选目标） */
+  onPreview?: (attack:AttackOption|null)=>void;
   onSelectAttack: (cid: string, attack: AttackOption) => void;
   /** 只读模式：隐藏全部交互（生命调整/威能操作/移除/就地编辑），仅展示卡 */
   readOnly?: boolean;
@@ -36,7 +37,7 @@ function groupPowers(attacks: AttackOption[]): { kind: AttackKind; items: Attack
   return KIND_ORDER.filter((k) => g.has(k)).map((k) => ({ kind: k, items: g.get(k)! }));
 }
 
-export default function SidePanel({ c, onPatch, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onSelectAttack, readOnly = false }: Props) {
+export default function SidePanel({ c, onPatch, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onPreview, onSelectAttack, readOnly = false }: Props) {
   const [dmg, setDmg] = useState("");
   const [showRaw, setShowRaw] = useState(false);
   const [editAttack, setEditAttack] = useState<string | null>(null);
@@ -125,7 +126,7 @@ export default function SidePanel({ c, onPatch, onApplyDamage, onApplyHeal, onUs
             const flabel = freqShortLabel(a.freq);
             return (
             <div className={"estk-p" + (exhausted ? " estk-p--used" : "")} key={a.key}>
-              <div className="estk-phead">
+              <div className="estk-phead" onMouseEnter={()=>onPreview?.(a)} onMouseLeave={()=>onPreview?.(null)}>
                 <span className="estk-pname">{a.name}</span>
                 {flabel && <span className={"estk-pfreq" + (fk === "encounter" ? " enc" : fk === "daily" ? " daily" : fk === "recharge" ? " recharge" : "")}>{exhausted ? `${flabel}·已用` : flabel}</span>}
                 {/* 批 3 收尾：解析质量徽标——partial=部分自动、manual=需裁决，hover 提示 */}
@@ -191,7 +192,7 @@ export default function SidePanel({ c, onPatch, onApplyDamage, onApplyHeal, onUs
     <div className="estk">
       {isWiki ? (
         // ===== wiki 属性块：实时数据 + 可操作（数值编辑 / 威能瞄准 / 移除）=====
-        <WikiStatBlock
+        <WikiStatBlock onPreview={onPreview}
           c={c}
           onPatch={onPatch}
           onSelectAttack={onSelectAttack}

@@ -72,6 +72,7 @@ export default function PanelWindow({ kind }: Props) {
       onUseSurge={() => c && send({ type: "useSurge", cid: c.cid })}
       onRemove={() => c && send({ type: "remove", cid: c.cid })}
       onSetAttacks={(attacks) => c && send({ type: "setAttacks", cid: c.cid, attacks })}
+      onHoverAttack={(cid, attack) => send({type:"hoverAttack",cid,attack})}
       onSelectAttack={(cid, attack) => send({ type: "selectAttack", cid, attack })}
       onOpenCharacter={(cc) => send({ type: "openCharacter", c: cc })}
       onOpenRules={(keyword) => send({ type: "openRules", keyword })}
