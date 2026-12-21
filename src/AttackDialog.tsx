@@ -776,9 +776,9 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
             <span className="es-settle-name">{attack.name}{review?" · 中断后复核（沿用原骰）":""}</span>
             <span className="es-settle-range">{attack.range}{attack.target ? ` · ${attack.target}` : ""}</span>
           </button>
-          {enabled && <button type="button" className="ff-add" aria-expanded={!!showResponses}
-            disabled={!possible.length} onClick={()=>setCollapsed(v=>!v)}>
-            可能响应 {possible.length}{possible.length?(collapsed?" 展开":" 收起"):""}
+          {enabled && possible.length>0 && <button type="button" className="ff-add" aria-expanded={!!showResponses}
+            onClick={()=>setCollapsed(v=>!v)}>
+            可能响应 {possible.length} {collapsed?"展开":"收起"}
           </button>}
           <div className={"es-settle-status"}>
             {isEffect
