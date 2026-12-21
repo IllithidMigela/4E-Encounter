@@ -1,3 +1,5 @@
+import {canAct} from "./conditionRules";
+import {powerPayment} from "./declaration";
 import {itemPowers} from "./pcPower";
 import type {Entry as CardEntry} from "../4ebuild/data/types";
 import type {Combatant,AttackOption} from "../types";
@@ -15,6 +17,12 @@ export function loadPowers(){
 }
 
 export type ResponsePick={targetId?:string;power?:AttackOption;cid:string;slot:"immediate"|"opportunity";name:string;trigger:string};
+export function responseUnavailable(p:ResponsePick,c:Combatant,enforce:boolean,used:ResponsePick[]=[]){
+  if(!p.power || !canAct(c).ok || c.hp<=0 || c.conditions.some(k=>k==="dazed" || k==="surprised" || k==="helpless"))return "不能响应";
+  if(used.some(x=>x.cid===p.cid && x.slot===p.slot) || (enforce && c.actionBudget?.[p.slot]===false))return "已用";
+  if(powerPayment(p.power,c.powerUses).status==="exhausted")return "已耗尽";
+}
+
 export type PowerBook=Map<string,{fields:{details?:string;actionType?:string}}>;
 export function markerOf(actor:Combatant,all:Combatant[]){
   if(!actor.conditions.includes("marked"))return;
@@ -23,7 +31,7 @@ export function markerOf(actor:Combatant,all:Combatant[]){
   const matches=all.filter(c=>c.cid===meta?.source || c.name===meta?.source);
   return matches.length===1?matches[0]:undefined;
 }
-export function responseOptions(actor:Combatant,attack:AttackOption,rows:Entry[],all:Combatant[],current:string,book:PowerBook|undefined,ctx:Parameters<typeof detectPowerOA>[2]){
+export function responseOptions(actor:Combatant,attack:AttackOption,rows:Pick<Entry,"cid"|"result">[],all:Combatant[],current:string,book:PowerBook|undefined,ctx:Parameters<typeof detectPowerOA>[2]){
   const choices:ResponsePick[]=[];
   const byId=new Map(all.map(c=>[c.cid,c]));
   const targets=rows.map(r=>byId.get(r.cid)).filter((x):x is Combatant=>!!x);

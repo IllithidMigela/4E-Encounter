@@ -16,7 +16,7 @@ import { mapBadges,mapLinks } from "./battle/mapStatus";
 import {areaCells} from "./battle/manualAreas";
 import type { AttackOption, BattleActionKind, Combatant, ConditionKey, DamageType, FogLevel, MovePreview, ObjectTarget, OngoingDamage, TerrainTool, Zone, ZoneBuild } from "./types";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
-import { cellsInRect, buildPath, validatePath, parseRange, centerOf, burstCells, blastSquare, reachCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
+import { planCharge, cellsInRect, buildPath, validatePath, parseRange, centerOf, burstCells, blastSquare, reachCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
 import { toCanvas } from "html-to-image"; // 地图复制为 PNG：捕获 es-map 网格 div（临时去除 transform 后按真实尺寸渲染）
 import { RuleTip } from "./rules"; // 批 4b-2：状态名 hover 联动万律
 import TokenArtImage, { TokenArtDialog } from "./battle/TokenArt";
@@ -434,7 +434,16 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
       label: "",
     };
 
-    if (pr.type === "melee") {
+    if(aim.attack.key==="es-act-charge"){
+      out.label="冲锋 · 选择目标，逐格靠近至少两格，攻击 +1";
+      const target=hoverCell && combatants.find(t=>t.pos && hoverCell.x>=t.pos.x && hoverCell.x<t.pos.x+t.size &&
+        hoverCell.y>=t.pos.y && hoverCell.y<t.pos.y+t.size);
+      if(target && target.cid!==attacker.cid){
+        const route=planCharge(attacker,target,combatants,cols,rows,blocked,chasm,difficult,water,aim.attack);
+        out.label=route?"冲锋 · "+route.path.length+" 格，耗费 "+route.cost+" 点移动力，攻击 +1":"没有合法冲锋路径";
+        for(const p of route?.path??[])out.cells.add(p.x+","+p.y);
+      }
+    } else if (pr.type === "melee") {
       out.cells = reachCells(attacker.pos, attacker.size, pr.dist, cols, rows);
       out.label = `近战范围 ${pr.dist} 格`;
     } else if (pr.type === "ranged") {
@@ -475,7 +484,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
       out.label = `无法解析射程：${aim.attack.range}`;
     }
     return out;
-  }, [aim, aimOrigin, combatants, hoverCell, obstacles, cols, rows]);
+  }, [aim, aimOrigin, combatants, hoverCell, obstacles, cols, rows,chasm,difficult,water]);
 
   // 已点选目标（多目标威能）的占用格集合：地图高亮
   const selCells = useMemo(() => {
@@ -588,6 +597,10 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
     for (const c of combatants) {
       if (!c.pos || c.cid === attacker.cid) continue;
 
+      if(aim.attack.key==="es-act-charge"){
+        (planCharge(attacker,c,combatants,cols,rows,blocked,chasm,difficult,water,aim.attack)?ok:no).add(c.cid);
+        continue;
+      }
       const cDist = tokenDistance(attacker.pos, attacker.size, c.pos, c.size);
       // 空间范围：近战/远程按射程距离；近程/区域按受击格
       let inScope = false;
@@ -606,7 +619,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
       else no.add(c.cid);
     }
     return { ok, no };
-  }, [aim, aimView, aimOrigin, combatants, obstacles, cellsOverlap, sizeCondOk]);
+  }, [aim, aimView, aimOrigin, combatants, obstacles, cellsOverlap, sizeCondOk,cols,rows,chasm,difficult,water]);
 
   // 强制移动方向模式（批 1-8）：当前移动对象周围的 8 方向箭头 + 实时可达距离
   const forcedArrows = useMemo(() => {
@@ -1757,6 +1770,10 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
       {/* 瞄准结算条：置于滚动容器外（与缩放控件同级，锚定 es-map-area），地图平移/缩放时始终可见 */}
       {aim && (
         <div className="es-aim-bar">
+          {aim.attack.key==="es-act-charge" && <select aria-label="冲锋攻击方式" value={aim.attack.chargeRush?"chargeRush":"charge"}
+            onChange={e=>onAction(e.target.value==="chargeRush"?"chargeRush":"charge")}>
+            <option value="charge">近战基本攻击</option><option value="chargeRush">冲撞</option>
+          </select>}
           <span className="es-aim-label">{aimView?.label ?? "…"}</span>
           {aimSel.length > 0 && (
             <div className="es-aim-strip">
@@ -1937,7 +1954,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
 /** 右键菜单「行动」：基础动作快捷（批 4b-1，复用顶栏回调；仅当前行动者可用） */
 const MENU_ACTIONS: { kind: BattleActionKind; label: string; slot: string; title: string; show: (c: Combatant) => boolean }[] = [
   { kind: "basic", label: "基本攻击", slot: "标准", title: "标准动作：用基本近战/远程武器攻击一个目标", show: () => true },
-  { kind: "charge", label: "冲锋", slot: "标准", title: "标准动作：向目标冲去（至少 2 格、每格更近），到达后做基本近战攻击；冲锋中 AC -2", show: () => true },
+  { kind: "charge", label: "冲锋", slot: "标准", title: "标准动作：向目标冲去（至少 2 格、每格更近），到达后做基本近战攻击；攻击骰 +1，之后只能做自由动作", show: () => true },
   { kind: "rush", label: "冲撞", slot: "标准", title: "标准动作：对邻接目标力量 vs 强韧，命中将其推离 1 格", show: () => true },
   { kind: "defend", label: "全防御", slot: "标准", title: "标准动作：AC/强韧/反射/意志 +2 直到下回合开始", show: () => true },
   { kind: "wind", label: "回气", slot: "标准", title: "标准动作（每遭遇一次）：花费 1 次回复力回血，防御 +2 直到下回合开始", show: (c) => (c.surgesLeft ?? 0) > 0 },

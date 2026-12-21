@@ -31,6 +31,11 @@ export function freshActionBudget(): ActionBudget {
   return { standard: true, move: true, minor: true, opportunity: true, immediate: true, freeAttack: true };
 }
 
+export function toggleActionSlot(b:ActionBudget,slot:ActionSlot):ActionBudget {
+  const key=slot==="free"?"freeAttack":slot;
+  return {...b,[key]:b[key]===false};
+}
+
 /** 每个别人的新回合都可再次借机，不恢复即时动作或主动作。 */
 export function refreshOpportunity(b: ActionBudget): ActionBudget {
   return b.opportunity === false ? { ...b, opportunity: true } : b;

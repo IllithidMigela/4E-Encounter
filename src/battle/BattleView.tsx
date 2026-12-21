@@ -161,6 +161,7 @@ export interface BattleViewProps {
   onAddNote: (cid: string, text: string) => void;
   /** 批 3-3c：手动死亡豁免 / 行动点 */
   onDeathSave: () => void;
+  onToggleSlot: (cid:string,slot:import("./resolve").ActionSlot)=>void;
   onSpendActionPoint: () => void;
   /** 撤回指定操作单元（回滚到该操作之前） */
   onUndoUnit: (unitId: number) => void;
@@ -234,7 +235,7 @@ export default function BattleView(props: BattleViewProps) {
     onCancelAim, onRemoveAimSel, onForcedMoveDir, onSelectCombatant, onPickAttack, onPatch, onPatchCid, onSetInitiative, onApplyDamage, onApplyHeal, onUseSurge,
     onApplyDamageTo, onApplyHealTo,
     onRemove, onSetAttacks, onSetSceneTool, onRollInitiative, onManualInitiative, onEndTurn,
-    autoActionBudget, onAction, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onDeathSave, onSpendActionPoint,
+    autoActionBudget, onAction, onRemoveOngoing, onAddOngoing, onRemoveEffect, onAddNote, onDeathSave, onToggleSlot, onSpendActionPoint,
     onUndoUnit, onUndoTurn, onSurprise, onAddCombatant, onSaveTeams, onAssignTeam, onPlacePartyMember, onImportD4e, onCreateParty,
     onRenameParty, onDeleteParty, onAddPartyMember, onRemovePartyMember, onMemberColor, onOpenCharacter, onOpenRules, notify,
     leftTab, turnOpen, closeTurn, leftOpen, sideOpen, initiativeOpen, onSetInitiativeOpen, leftSetupTab, onSetLeftSetupTab, sideTab, onSetSideTab, panelLayout, rosterOpen, onCancelPendingPlace,
@@ -534,6 +535,9 @@ export default function BattleView(props: BattleViewProps) {
         break;
       case "deathSave":
         onDeathSave();
+        break;
+      case "toggleSlot":
+        onToggleSlot(cmd.cid,cmd.slot);
         break;
       case "spendActionPoint":
         onSpendActionPoint();
@@ -877,6 +881,7 @@ export default function BattleView(props: BattleViewProps) {
                 onEndTurn={onEndTurn}
                 autoActionBudget={autoActionBudget}
                 onDeathSave={onDeathSave}
+                onToggleSlot={onToggleSlot}
                 onSpendActionPoint={onSpendActionPoint}
               />
               {/* 当前此刻的操作提示：跟在先攻栏下方，避免被其他浮窗遮挡 */}

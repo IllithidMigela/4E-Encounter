@@ -21,6 +21,7 @@ interface Props {
   autoActionBudget: boolean;
   /** 批 3-3c：手动死亡豁免 / 行动点 */
   onDeathSave: () => void;
+  onToggleSlot: (cid:string,slot:import("./resolve").ActionSlot)=>void;
   onSpendActionPoint: () => void;
 }
 
@@ -31,7 +32,7 @@ function ringDist(i: number, cur: number, n: number): number {
   return Math.min(d, n - d);
 }
 
-export default function InitiativeBar({ turnOrder, turnIndex, round, combatants, canRoll, onRollInitiative, onManualInitiative, onSurprise, onSelectCombatant, onEndTurn, autoActionBudget, onDeathSave, onSpendActionPoint }: Props) {
+export default function InitiativeBar({ turnOrder, turnIndex, round, combatants, canRoll, onRollInitiative, onManualInitiative, onSurprise, onSelectCombatant, onEndTurn, autoActionBudget, onDeathSave, onToggleSlot, onSpendActionPoint }: Props) {
   const numbers = useMemo(() => tokenNumbers(combatants), [combatants]);
   const n = turnOrder.length;
   const queue = useRef<HTMLDivElement>(null);
@@ -127,41 +128,28 @@ export default function InitiativeBar({ turnOrder, turnIndex, round, combatants,
         )}
       </div>
 
-      {/* 批 3-3a：当前行动者动作槽（标准/移动/次要）+ 行动点（强制移动/借机不消耗；关闭「回合动作预算」则全亮展示） */}
+      {/* 批 3-3a：当前行动者动作槽（标准/移动/次要）+ 行动点（强制移动/借机不消耗；关闭预算限制时仍可记录） */}
       {n > 0 &&
         (() => {
           const cur = combatants.find((c) => c.cid === turnOrder[turnIndex]);
           if (!cur) return null;
           const b = cur.actionBudget ?? freshActionBudget();
-          const budgetOn = autoActionBudget;
-          const slots: { key: "standard" | "move" | "minor"; label: string; ok: boolean; title: string }[] = [
-            { key: "standard", label: "标准", ok: budgetOn ? b.standard : true, title: "本回合可用" },
-            { key: "move", label: "移动", ok: budgetOn ? b.move : true, title: "本回合可用" },
-            { key: "minor", label: "次要", ok: budgetOn ? b.minor : true, title: "本回合可用" },
-          ];
-          // 五种行动经济：自由不限次；反应（即时）与借机各 1 次，自己回合开始恢复
-          const extras = [
-            { key: "free", label: "自由", ok: true, title: "自由动作不限次数（以自由动作使用攻击威能每回合一次）" },
-            { key: "immediate", label: "反应", ok: budgetOn ? b.immediate !== false : true, title: "即时动作（中断/反应）本轮剩余" },
-            { key: "opportunity", label: "借机", ok: budgetOn ? b.opportunity !== false : true, title: "借机动作本回合剩余" },
-          ];
+          const slots = [["standard","标准"],["move","移动"],["minor","次要"],["free","自由"],["immediate","反应"],["opportunity","借机"]] as const;
           const ap = typeof cur.actionPoints === "number" ? cur.actionPoints : 0;
           const dying = cur.kind === "pc" && cur.hp <= 0 && !isDead(cur);
           const dsFails = cur.deathSaveFails ?? 0;
           return (
             <>
-              <div className="es-init-budget" title="当前行动者本回合剩余动作（替代规则：移动替标准、次要替移动；反应/借机每次自己回合开始恢复）">
+              <div className="es-init-budget" title="当前行动者本回合剩余动作（替代规则：移动替标准、次要替移动；点击切换已用和可用，自由指自由攻击额度）">
                 <span className="es-init-budget-label">动作槽</span>
-                {slots.map((s) => (
-                  <span key={s.key} className={"es-action-slot" + (s.ok ? " ok" : " used")} title={s.ok ? "本回合可用" : "本回合已用尽"}>
-                    {s.label}
-                  </span>
-                ))}
-                {extras.map((s) => (
-                  <span key={s.key} className={"es-action-slot" + (s.ok ? " ok" : " used")} title={s.ok ? s.title : s.title + "（已用尽）"}>
-                    {s.label}
-                  </span>
-                ))}
+                {slots.map(([slot,label])=>{
+                  const ok=b[slot==="free"?"freeAttack":slot]!==false;
+                  const hint=(ok?"标记已用":"恢复")+(slot==="free"?"自由攻击额度":label+"动作");
+                  return <button type="button" key={slot} aria-label={hint} aria-pressed={!ok}
+                    className={"es-action-slot "+(ok?"ok":"used")} style={{cursor:"pointer"}}
+                    title={hint+(autoActionBudget?"":"（仅记录，不限制行动）")}
+                    onClick={()=>onToggleSlot(cur.cid,slot)}>{label}</button>;
+                })}
                 <button
                   className={"es-init-budget-ap" + (ap > 0 && !cur.apUsedThisRound ? " ok" : "")}
                   onClick={onSpendActionPoint}

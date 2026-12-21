@@ -697,9 +697,17 @@ export function basicAttackOf(c: Pick<Combatant, "attacks">): AttackOption {
 }
 
 /** 冲锋攻击条目（合成：近战基本攻击；冲锋移动后由 Charge 流程落子再结算） */
-export function chargeAttackOf(c: Pick<Combatant, "attacks">): AttackOption {
-  const b = basicAttackOf(c);
-  return { ...b, key: "es-act-charge", name: "冲锋攻击", kind: "standard", coverage: "fully" };
+export function chargeAttackOf(c: Pick<Combatant, "attacks"|"char"|"level">,rush=false): AttackOption {
+  if(rush){
+    const str=c.char?.abilities?.["力量"];
+    const bonus=str===undefined?0:Math.floor((str-10)/2)+Math.floor((c.level??0)/2);
+    return {...rushAttackOf(c),chargeRush:true,key:"es-act-charge",name:"冲锋冲撞（+1）",attack:bonus+1,
+      effectText:(str===undefined?"请手填力量攻击加值（含冲锋 +1）。":"")+"命中：推离目标 1 格，快步进入腾出的空间。"};
+  }
+  const melee=(c.attacks??[]).filter(a=>a.range.startsWith("近战"));
+  const b=melee.find(x=>x.key==="basic-melee")??basicAttackOf({attacks:melee});
+  return { ...b, key:"es-act-charge", name:"冲锋攻击（+1）", kind:"standard",
+    range:parseRange(b.range).type==="melee"?b.range:"近战1", attack:(b.attack??0)+1, target:"一个生物", coverage:"fully" };
 }
 
 /** 冲撞攻击条目（合成：力量 vs 强韧，命中推离 1 格；攻加默认 0 由 DM 在结算条手调） */
@@ -721,7 +729,7 @@ export function rushAttackOf(c: Pick<Combatant, "attacks">): AttackOption {
 }
 
 /**
- * 冲锋路径：从 start 到目标邻接格的可通行最短路径。
+ * 冲锋路径：从 start 到目标近战触及范围的可通行最短路径。
  * 规则：移动至多速度格；每格都必须使该生物离目标更近；离起始位置至少 2 格。
  * 返回 null = 无法冲锋（无合法路径 / 目标已在邻接 / 超过速度 / 不满足每格更近）。
  */
@@ -736,51 +744,72 @@ export function chargePathOf(
   walls: Set<string>,
   costOf: (x: number, y: number) => number,
   moverSize = 1,
+  reach = 1,
+  occupied:ReadonlySet<string> = new Set(),
 ): { path: Point[]; cost: number } | null {
-  const blocked = new Set(blockedSet);
-  const distTo = (p: Point) => tokenDistance(p, moverSize, target, targetSize);
-  const candidates: Point[] = [];
-  for (let dy = -1; dy <= 1; dy++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      if (dx === 0 && dy === 0) continue;
-      const gx = start.x + dx;
-      const gy = start.y + dy;
-      // 邻接格需可通行且为空（不被占位/障碍）；目标自身占用格视为被占
-      let free = true;
-      for (let oy = 0; oy < moverSize && free; oy++) {
-        for (let ox = 0; ox < moverSize; ox++) {
-          const cx = gx + ox;
-          const cy = gy + oy;
-          if (cx < 0 || cy < 0 || cx >= cols || cy >= rows || blocked.has(cx + "," + cy)) { free = false; break; }
-          for (let ty = 0; ty < targetSize; ty++) {
-            for (let tx = 0; tx < targetSize; tx++) {
-              if (cx === target.x + tx && cy === target.y + ty) { free = false; break; }
-            }
-            if (!free) break;
-          }
-        }
+  // 每层向目标靠近一格。同一落点只保留耗费最少的路径。
+  type Route={path:Point[];cost:number};
+  const distance=(p:Point)=>tokenDistance(p,moverSize,target,targetSize);
+  const dests=new Set(occupied);
+  if(distance(start)>speed+reach || speed<2)return null;
+  let layer:Route[]=[{path:[],cost:0}];
+  while(layer.length){
+    const next=new Map<string,Route>();
+    let best:Route|undefined;
+    for(const route of layer){
+      const from=route.path.at(-1)??start;
+      for(const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,1],[1,-1],[-1,-1]]){
+        const to={x:from.x+dx,y:from.y+dy};
+        const d=distance(to);
+        if(d<1 || d>=distance(from) || !validatePath([from,to],blockedSet,cols,rows,moverSize,walls).ok)continue;
+        const cost=route.cost+pathMoveCost([to],costOf,moverSize);
+        const key=to.x+","+to.y;
+        if(cost>speed || (next.get(key)?.cost??Infinity)<=cost)continue;
+        const candidate={path:[...route.path,to],cost};
+        next.set(key,candidate);
+        if(d<=reach && Math.max(Math.abs(to.x-start.x),Math.abs(to.y-start.y))>=2 &&
+          validatePath([to],dests,cols,rows,moverSize,walls).ok &&
+          !losBlocked(to,target,walls,moverSize,targetSize) && (!best || cost<best.cost))best=candidate;
       }
-      if (free) candidates.push({ x: gx, y: gy });
+    }
+    if(best)return best;
+    layer=[...next.values()];
+  }
+  return null;
+}
+
+export function planCharge(actor:Combatant,target:Combatant,all:Combatant[],cols:number,rows:number,
+  walls:Set<string>,chasm:Set<string>,difficult:Set<string>,water:Set<string>,attack=chargeAttackOf(actor)){
+  if(!actor.pos || !target.pos || actor.cid===target.cid)return null;
+  const blocked=new Set(walls),occupied=new Set<string>();
+  if(!actor.movementModes?.fly)for(const cell of chasm)blocked.add(cell);
+  const byId=new Map(all.map(c=>[c.cid,c]));
+  for(const c of all){
+    if(!c.pos || c.cid===actor.cid)continue;
+    const enemy=!sameTeam(actor,c,byId);
+    for(let x=c.pos.x;x<c.pos.x+c.size;x++)for(let y=c.pos.y;y<c.pos.y+c.size;y++){
+      const key=x+","+y;
+      occupied.add(key);
+      if(enemy)blocked.add(key);
     }
   }
-  // 已与目标邻接则无法冲锋（冲锋要求至少移动 2 格）
-  if (distTo(start) <= 1) return null;
-  let best: { path: Point[]; cost: number } | null = null;
-  for (const cand of candidates) {
-    const bp = buildPath(start, cand, speed, cols, rows, blocked, walls, costOf, moverSize);
-    if (bp.limited || bp.path.length < 2) continue; // 至少离起始 2 格
-    // 每格必须离目标更近
-    let ok = true;
-    let prevDist = distTo(start);
-    for (const p of bp.path) {
-      const d = distTo(p);
-      if (d >= prevDist) { ok = false; break; }
-      prevDist = d;
-    }
-    if (!ok) continue;
-    if (!best || bp.cost < best.cost) best = { path: bp.path, cost: bp.cost };
+  const range=parseRange(attack.range);
+  if(range.type!=="melee")return null;
+  return chargePathOf(actor.pos,target.pos,target.size,effectiveMoveLimit(actor),cols,rows,blocked,walls,
+    terrainCostFor(actor,difficult,water),actor.size,range.dist,occupied);
+}
+
+/** 冲撞后，寻找一步可进入的被推者原占地。 */
+export function rushShift(actor:Combatant,victim:Combatant,to:Point,all:Combatant[],cols:number,rows:number,walls:Set<string>,terrain:Set<string>){
+  if(!actor.pos || !victim.pos || !effectiveMoveLimit(actor))return;
+  for(let y=actor.pos.y-1;y<=actor.pos.y+1;y++)for(let x=actor.pos.x-1;x<=actor.pos.x+1;x++){
+    const p={x,y};
+    if(tokenDistance(p,actor.size,victim.pos,victim.size)!==0 ||
+      tokenDistance(p,actor.size,to,victim.size)===0 ||
+      !validatePath([actor.pos,p],walls,cols,rows,actor.size,walls).ok ||
+      !validatePath([p],terrain,cols,rows,actor.size,walls).ok)continue;
+    if(!all.some(c=>c.cid!==actor.cid && c.cid!==victim.cid && c.pos && !tokenDistance(p,actor.size,c.pos,c.size)))return p;
   }
-  return best;
 }
 
 /** 根据当前 HP 与重伤线同步「重伤」状态 */

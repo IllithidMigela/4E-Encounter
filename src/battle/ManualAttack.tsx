@@ -97,6 +97,25 @@ export function suggestedNote(attack:AttackOption):Partial<Entry>{
     mods:value?{ac:Number(value),ref:Number(value)}:undefined};
 }
 
+export function ResponseList({possible,all,book,setReply,disabled}:{
+  possible:ResponsePick[];all:Combatant[];book?:PowerBook;setReply:(p:ResponsePick)=>void;
+  disabled?:(p:ResponsePick,c:Combatant)=>string|undefined;
+}){
+  return <aside>
+      <strong>可能响应 · {possible.length}</strong>
+      {!possible.length && <p>暂无候选，判定变化后更新</p>}
+      {all.map(c=>{
+        const group=possible.filter(p=>p.cid===c.cid);
+        return group.length?<div key={c.cid}><h4>{tokenName(c,all)}</h4>
+          {group.map((p,i)=><article key={(p.power?.key??p.name)+":"+i}>
+            <button type="button" disabled={!!disabled?.(p,c)} onClick={()=>setReply(p)}>{disabled?.(p,c)??"使用"}</button>
+            <ResponsePreview pick={p} book={book}/><small>{p.slot==="opportunity"?"借机":"即时"}{c.actionBudget?.[p.slot]===false?" · 已用":""}</small>
+            <div>{p.trigger}</div>
+          </article>)}</div>:null;
+      })}
+    </aside>;
+}
+
 export default function ManualAttack({attack,actor,targets,onClose,onApply,all=targets,preset,source,current,ctx,pick,picking,parent}:{
   picking?:boolean;pick?:(cid:string,power:AttackOption,callback:(cid:string)=>void)=>void;
   parent?:string;
@@ -258,19 +277,7 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
     })}
     {pick && <button type="button" className="ff-add" onClick={()=>pick(source.cid,attack,addSegment)}>＋ 从地图追加目标</button>}
     </section>
-    {!collapsed && <aside>
-      <strong>可能响应 · {possible.length}</strong>
-      {!possible.length && <p>暂无候选，判定变化后更新</p>}
-      {all.map(c=>{
-        const group=possible.filter(p=>p.cid===c.cid);
-        return group.length?<div key={c.cid}><h4>{tokenName(c,all)}</h4>
-          {group.map((p,i)=><article key={(p.power?.key??p.name)+":"+i}>
-            <button type="button" onClick={()=>setReply(p)}>使用</button>
-            <ResponsePreview pick={p} book={book}/><small>{p.slot==="opportunity"?"借机":"即时"}{c.actionBudget?.[p.slot]===false?" · 已用":""}</small>
-            <div>{p.trigger}</div>
-          </article>)}</div>:null;
-      })}
-    </aside>}
+    {!collapsed && <ResponseList {...{possible,all,book,setReply}}/>}
     </div>
     <div className="manual-target"><span>{rows.filter(r=>!r.result).length} 待判定 · {active.filter(r=>r.result && (!r.damage || r.bonus?.amount==="")).length} 待填伤害 · 共 {active.reduce((sum,r)=>sum+rowDamage(r),0)} 伤害</span>
       <button type="button" onClick={onClose}>取消</button>

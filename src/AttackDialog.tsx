@@ -1,3 +1,5 @@
+import ManualAttack,{ResponseList,tokenName} from "./battle/ManualAttack";
+import {loadPowers,responseOptions,responseUnavailable,type PowerBook,type ResponsePick} from "./battle/manualResponses";
 import {damagePackets,sumDamage} from "./battle/damagePackets";
 import { referencedPlan, withSegmentDamage, submittedParts } from "./attackDamagePreview";
 import {splitSlots, planAttack, type PlannedAttack, type SegStats} from "./attackPlan";
@@ -134,7 +136,11 @@ function DmgCell({ eff, half }: { eff: { raw: number; eff: number; adj: string[]
   );
 }
 
+type ResponseContext=Pick<import("react").ComponentProps<typeof ManualAttack>,"current"|"ctx"|"onApply"|"pick"|"picking"> & {
+  enforce:boolean;used?:ResponsePick[];
+};
 interface Props {
+  responses?:ResponseContext;
   review?:AttackResolution;
   attacker: Combatant;
   attack: AttackOption;
@@ -189,7 +195,7 @@ export default function AttackDialog(props:Props) {
 }
 
 const emptyMap={};
-function AttackPanel({ review, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption}) {
+function AttackPanel({ responses,review, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption}) {
   const A = auto.attack;
   // 任一关键环节关闭自动 → 本次默认进手动模式（结算条展开输入项）；「本次手动」按钮也可随时切入
   const [manual, setManual] = useState<boolean>(!A.roll || !A.hit || !A.damage || !A.mods);
@@ -690,9 +696,21 @@ function AttackPanel({ review, attacker, originalAttack, attack, targets, rangeT
     });
   };
 
+  const [reply,setReply]=useState<ResponsePick>();
+  const [collapsed,setCollapsed]=useState(false);
+  const [library,setLibrary]=useState<PowerBook>();
+  const enabled=!!responses && !isEffect;
+  useEffect(()=>{if(enabled)void loadPowers().then(setLibrary)},[enabled]);
+  const possible=useMemo(()=>!responses || isEffect?[]:responseOptions(attacker,originalAttack,
+    targetResults.flatMap(t=>(t.segments??[t]).map(s=>({cid:t.cid,result:s.crit?"重击":s.hit?"命中":"未命中"}))),
+    responses.ctx.combatants,responses.current,library,responses.ctx),
+    [responses,isEffect,attacker,originalAttack,targetResults,library]);
+  const responder=responses?.ctx.combatants.find(c=>c.cid===reply?.cid);
   // 键盘：Enter=应用、Esc=取消
   useEffect(() => {
+    if(reply && responder)return;
     const onKey = (e: KeyboardEvent) => {
+      if(e.key==="Enter" && e.target instanceof HTMLButtonElement)return;
       if (e.key === "Enter") {
         e.preventDefault();
         apply();
@@ -704,7 +722,7 @@ function AttackPanel({ review, attacker, originalAttack, attack, targets, rangeT
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [apply, onClose]);
+  }, [apply, onClose,reply,responder]);
 
   const anyHit = targetResults.some((t) => t.hit);
   const anyCrit = targetResults.some((t) => t.crit);
@@ -725,12 +743,28 @@ function AttackPanel({ review, attacker, originalAttack, attack, targets, rangeT
   const settleTone = isEffect ? "effect" : anyCrit ? "crit" : allHit ? "hit" : anyHit ? "mixed" : targetResults.length === 0 ? "none" : "miss";
   const summary = effectSummary(attack);
   const barTone = settleTone;
+  if(responses && responder && reply?.power){
+    const p=reply.power,all=responses.ctx.combatants;
+    const effect=p.attack===null && !p.attackVar;
+    return <ManualAttack {...responses} source={responder} actor={tokenName(responder,all)}
+      parent={attacker.name+" · "+attack.name} all={all} attack={p} preset={effect?"0":undefined}
+      targets={[all.find(c=>c.cid===reply.targetId)??(effect?responder:attacker)]}
+      onClose={()=>setReply(undefined)} onApply={(entries,picks,nested)=>{
+        responses.onApply(entries,picks,nested??reply);
+        if(!nested)setReply(undefined);
+      }}/>;
+  }
+  const showResponses=responses && possible.length>0 && !collapsed;
 
   return (
     <div
-      className={"es-settlebar" + (barTone !== "mixed" && barTone !== "none" ? " " + barTone : "")}
+      className={"es-settlebar"+(showResponses?" with-responses":"") + (barTone !== "mixed" && barTone !== "none" ? " " + barTone : "")}
       style={{ bottom: rosterOpen ? "var(--es-roster-h, 176px)" : 0 }}
     >
+      {showResponses && responses && <div className="ff-body auto-responses">
+        <ResponseList all={responses.ctx.combatants} possible={possible} book={library} setReply={setReply}
+          disabled={(p,c)=>responseUnavailable(p,c,responses.enforce,responses.used)}/>
+      </div>}
       <div className="es-settlebar-main">
         {/* 顶部：威能名 + 范围 + 原文展开 + 状态 */}
         <div className="es-settle-head">
@@ -742,6 +776,10 @@ function AttackPanel({ review, attacker, originalAttack, attack, targets, rangeT
             <span className="es-settle-name">{attack.name}{review?" · 中断后复核（沿用原骰）":""}</span>
             <span className="es-settle-range">{attack.range}{attack.target ? ` · ${attack.target}` : ""}</span>
           </button>
+          {enabled && <button type="button" className="ff-add" aria-expanded={!!showResponses}
+            disabled={!possible.length} onClick={()=>setCollapsed(v=>!v)}>
+            可能响应 {possible.length}{possible.length?(collapsed?" 展开":" 收起"):""}
+          </button>}
           <div className={"es-settle-status"}>
             {isEffect
               ? `对 ${effCount} 目标应用效果`

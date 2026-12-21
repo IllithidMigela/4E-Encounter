@@ -6301,6 +6301,20 @@ body.es-no-grid .es-cell-color {
   border-top: 3px solid #b3261e;
 }
 
+.es-settlebar.with-responses {
+  width:min(1000px,96vw);max-width:96vw;left:50%;max-height:70vh;
+  padding-right:min(32vw,320px);box-sizing:border-box;overflow-y:auto;
+}
+.ff-body.auto-responses {position:absolute;right:0;top:0;bottom:0;width:min(32vw,320px)}
+.ff-body.auto-responses>aside {flex:1 1 auto;font-size:13px}
+.auto-responses button:not(:disabled){cursor:pointer}
+.es-settlebar.with-responses .es-settlebar-main {min-height:min(270px,45vh)}
+@media(max-width:760px){
+  .es-settlebar.with-responses {padding-right:0;display:block}
+  .ff-body.auto-responses {position:static;width:auto;max-height:26vh;overflow:auto}
+  .es-settle-head {flex-wrap:wrap}
+}
+
 .es-settlebar-main {
   padding: 8px 12px 10px;
   display: flex;

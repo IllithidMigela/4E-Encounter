@@ -163,6 +163,7 @@ export default function PanelWindow({ kind }: Props) {
             onEndTurn={() => send({ type: "endTurn" })}
             autoActionBudget={snap.autoActionBudget}
             onDeathSave={() => send({ type: "deathSave" })}
+            onToggleSlot={(cid,slot)=>send({type:"toggleSlot",cid,slot})}
             onSpendActionPoint={() => send({ type: "spendActionPoint" })}
           />
         </div>

@@ -318,6 +318,7 @@ export interface ActiveEffect {
 
 /** 一条攻击/特性选项 */
 export interface AttackOption {
+  chargeRush?: boolean;
   conditionalBasic?: {advAttack:number;advDamage:number;bloodiedDamage:number};
   key: string;
   name: string;
@@ -449,7 +450,7 @@ export const CONDITION_LABEL: Record<ConditionKey, string> = {
 export const ALL_CONDITIONS = Object.keys(CONDITION_LABEL) as ConditionKey[];
 
 /** 基础动作（批 3-3b：移动动作/标准动作快捷入口）：基本攻击/奔跑/起身/卧倒/全防御/回气/冲锋/冲撞 */
-export type BattleActionKind = "basic" | "run" | "stand" | "prone" | "defend" | "wind" | "charge" | "rush";
+export type BattleActionKind = "basic" | "run" | "stand" | "prone" | "defend" | "wind" | "charge" | "chargeRush" | "rush";
 
 /** 与战斗相关的静态属性（怪物/角色通用） */
 export interface CombatantStats {

@@ -34,7 +34,7 @@ import type {
   Zone,
   ZoneBuild,
 } from "./types";
-import { buildPath, dealDamage, heal, makeLog, nextCid, syncBloodied, toggleCondition, useSurge, remainingSurgesForStats, addEffect, clearTurnStartEffects, basicAttackOf, chargeAttackOf, rushAttackOf, chargePathOf, isDead, freqKindOf, freqLimitOf, isSummoned, addOngoingDamage, applyAuraCondition } from "./engine";
+import { buildPath, dealDamage, heal, makeLog, nextCid, syncBloodied, toggleCondition, useSurge, remainingSurgesForStats, addEffect, clearTurnStartEffects, basicAttackOf, chargeAttackOf, rushAttackOf, rushShift, planCharge, isDead, freqKindOf, freqLimitOf, isSummoned, addOngoingDamage, applyAuraCondition } from "./engine";
 import { CONDITION_LABEL, isObjectCid, objectIdOf, OBJECT_DEFAULTS, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
 import type { DamageType } from "./types";
 import {
@@ -68,6 +68,7 @@ import { refreshBasicAttacks, buildCharacterCombatant, parseD4eJson, type BuildC
 import { loadCategory } from "./4ebuild/data/loaders";
 import type { Entry } from "./4ebuild/data/types";
 import AttackDialog from "./AttackDialog";
+import {responseUnavailable} from "./battle/manualResponses";
 import ManualAttack, {manualResult, describeManual, type Entry as ManualEntry} from "./battle/ManualAttack";
 import { tickNotes, tokenName } from "./battle/ManualAttack";
 import ManualDesk, {manualHints} from "./battle/ManualDesk";
@@ -86,7 +87,7 @@ import type { OAProvoker, OAResult } from "./battle/triggers";
 import EffectDialog from "./EffectDialog";
 import type { EffectApplyTarget, PhaseTriggerHit, BattlePhase } from "./types";
 import { applyEffectToCombatant, effectApplyParts, resolveCombatantHitDamagesWithFlow, objectHitLogText, objectImmuneLogText, hitDamageLogText, damageDetailText, attackRollLogText, splitAttackSpecs, collectHitReactions, hasMountableEffect, applyRegenAtTurnStart, applyOngoingAtTurnStart, freshActionBudget, spendAction, actionSlotOf, canSpendAction, rollDeathSave, rollConditionSaves, rollSavesAtTurnEnd } from "./battle/resolve";
-import type { ActionSlot } from "./battle/resolve";
+import { toggleActionSlot, type ActionSlot } from "./battle/resolve";
 import FlowView from "./flow/FlowView";
 import type { TraceNode } from "./flow/types";
 import { saveRoll } from "./battle/saveRoll";
@@ -429,6 +430,7 @@ interface PendingNotice {
 
 /** 逐格移动会话：移动被触发点（借机/区域/灵气裁决）暂停时保存剩余路径。 */
 interface MoveSession {
+  charge?:{targetId:string;attack:AttackOption};
   mover: Combatant;
   remaining: Point[];
   traveled: Point[];
@@ -476,6 +478,7 @@ export default function App() {
   /** 当前展示的灵气（灵气N）：地图高亮环绕持有者的填满区域 */
   const [auraView, setAuraView] = useState<{ attackerId: string; attack: AttackOption; radius: number } | null>(null);
   const [pendingAttack, setPendingAttack] = useState<{
+    responses?:import("./battle/manualResponses").ResponsePick[];
     manualDamage?:string;
     anchor?:Point;
     footprint?:Set<string>;
@@ -1957,6 +1960,7 @@ export default function App() {
       if (pr.type === "melee" || pr.type === "ranged") {
         const target = occupantAt(x, y);
         if (!target) {
+          if(aim.attack.key==="es-act-charge"){pushLog("冲锋需选择生物。","warn");return;}
           // 批 4-4a-3：无生物但该格是墙/陷阱 → 物体目标（点墙/陷阱即可攻击）
           const k = x + "," + y;
           const isWall = obstacles.has(k);
@@ -2007,48 +2011,25 @@ export default function App() {
           pushLog("不能攻击自己；继续点击其他目标（点空白处可取消瞄准）。", "warn");
           return;
         }
-        // 冲锋（批 3-3b）：自动移动至目标邻接格（≥2 格、每格更近、不超移动力）+ 挂「冲锋 AC -2」+ 发起基本近战攻击
         if (aim.attack.key === "es-act-charge") {
-          if (!target.pos) return;
-          const gate = canMove(attacker);
-          if (!gate.ok) {
-            pushLog(`${attacker.name} ${gate.reason}，无法冲锋。`, "warn");
-            return;
+          if(moveSessionRef.current || undoRef.current)return;
+          if(!canMove(attacker).ok || !canAct(attacker).ok || attacker.cid!==turnOrder[turnIndex]){
+            pushLog("当前无法冲锋。","warn");return;
           }
-          const blockedC = new Set(obstacles);
-          if (attacker.movementModes?.fly !== true) for (const k of chasm) blockedC.add(k);
-          const byCidC = new Map(combatants.map((c) => [c.cid, c]));
-          for (const c of combatants) {
-            if (c.pos && c.cid !== attacker.cid && !sameTeam(c, attacker, byCidC)) {
-              for (let ox = c.pos.x; ox < c.pos.x + c.size; ox++)
-                for (let oy = c.pos.y; oy < c.pos.y + c.size; oy++) blockedC.add(ox + "," + oy);
-            }
+          const cp=planCharge(attacker,target,combatants,mapCols,mapRows,obstacles,chasm,difficult,water,aim.attack);
+          if(!cp){
+            pushLog("没有合法冲锋路线。需离起点至少两格，逐格靠近目标，在速度内到达有效近战位置。","warn");return;
           }
-          const ml = effectiveMoveLimit(attacker);
-          const cp = ml > 0
-            ? chargePathOf(attacker.pos, target.pos, target.size, ml, mapCols, mapRows, blockedC, new Set(obstacles), terrainCostFor(attacker, difficult, water), attacker.size)
-            : null;
-          if (!cp) {
-            pushLog(`无法冲锋 ${target.name}：需与目标至少相距 2 格、每格更近、且不超当前移动力（${ml} 点）。`, "warn");
-            return;
-          }
-          const end = cp.path[cp.path.length - 1];
-          beginUndo(round, attacker.cid, `${attacker.name} 冲锋 ${target.name}`);
+          const pay=paySlot(attacker,"standard");
+          if(!pay){pushLog("冲锋需要标准动作。","warn");return;}
+          const actionBudget={...pay,standard:false,move:false,minor:false};
+          beginUndo(round,attacker.cid,attacker.name+" 冲锋 "+target.name);
           snapBefore(attacker.cid);
-          const pay = paySlot(attacker, "standard");
-          setCombatantPos(attacker.cid, end, attacker.size);
-          if (pay) writeEconomy(attacker.cid, { actionBudget: pay });
-          patchCombatant(attacker.cid, (x) => addEffect(x, {
-            kind: "buff",
-            label: "冲锋",
-            source: "冲锋",
-            duration: "直到下回合开始",
-            untilNextTurn: true,
-            defMods: { ac: -2 },
-          }));
-          pushTurnLog(`${attacker.name} 冲锋：移动 ${cp.path.length} 格至目标邻接格 (${end.x + 1},${end.y + 1})，冲锋中 AC -2 直到下回合开始。`, "normal", "action", attacker.cid, { act: "move" });
-          commitUndo();
-          settleAttack({ ...attacker, pos: end }, chargeAttackOf(attacker), [target.cid], "冲锋攻击（移动后已邻接）");
+          writeEconomy(attacker.cid,{actionBudget});
+          setAim(null);
+          moveSessionRef.current={mover:{...attacker,actionBudget},remaining:cp.path,traveled:[],startPos:attacker.pos,
+            opts:{dist:cp.path.length,limited:false,costText:String(cp.cost)},charge:{targetId:target.cid,attack:aim.attack}};
+          runMoveSessionRef.current();
           return;
         }
         const range = rangeStatus(aim.attack.range, attacker.pos, target.pos, obstacles, attacker.size, target.size);
@@ -2220,7 +2201,7 @@ export default function App() {
       setAimArea({ anchor:center, cells: acells, label: `区域爆发 ${pr.areaSize ?? pr.dist}` });
       pushLog(`已确定区域，点击区域内的目标生物（目标词条：${aim.attack.target}）。`, "normal");
     },
-    [manual, aim, aimOrigin, aimArea, aimSel, combatants, obstacles, chasm, water, mapCols, mapRows, occupantAt, pushLog, settleAttack, difficult, paySlot, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, round, objects, writeEconomy],
+    [manual, turnOrder, turnIndex, aim, aimOrigin, aimArea, aimSel, combatants, obstacles, chasm, water, mapCols, mapRows, occupantAt, pushLog, settleAttack, difficult, paySlot, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, round, objects, writeEconomy],
   );
 
   const paintTerrain = useCallback(
@@ -2697,6 +2678,11 @@ export default function App() {
       if (!effectMove) return;
       const from = mover.pos!;
       const attacker = combatants.find((c) => c.cid === effectMove.attackerId);
+      const rush=effectMove.attack.chargeRush;
+      if(rush && (!attacker?.pos || gridDistance(from,to)!==1 ||
+        tokenDistance(attacker.pos,attacker.size,to,mover.size)<=tokenDistance(attacker.pos,attacker.size,from,mover.size))){
+        pushLog("冲撞只能将目标向远离攻击者的方向推 1 格。","warn");return;
+      }
       const verb = forcedVerb(from, to, attacker?.pos ?? null);
       beginUndo(round, mover.cid, `${mover.name} 被【${effectMove.attack.name}】强制移动`);
       snapBefore(mover.cid);
@@ -2705,6 +2691,16 @@ export default function App() {
       applyEnterSideEffects(mover, from, to, { ...mover, pos: to });
       // P0-10：推入深渊/落差格 → 标记坠落（DM 处理伤害）
       markChasmFall(mover, to);
+      if(rush && attacker?.pos){
+        const blocked=new Set([...chasm,...difficult,...water]);
+        const step=rushShift(attacker,mover,to,combatants,mapCols,mapRows,obstacles,blocked);
+        if(step && canMove(attacker).ok){
+          snapBefore(attacker.cid);
+          setCombatantPos(attacker.cid,step,attacker.size);
+          applyEnterSideEffects(attacker,attacker.pos,step,{...attacker,pos:step});
+          pushTurnLog(attacker.name+" 冲撞后快步进入腾出的空间。","normal","action",attacker.cid,{act:"move"});
+        }else pushLog("目标已推离，无法自动快步，请 DM 核对落点。","warn");
+      }
       pushTurnLog(
         `${mover.name} 被【${effectMove.attack.name}】${verb}${dist} 格，至 (${to.x + 1},${to.y + 1})（强制移动不引发借机攻击）。`,
         "normal",
@@ -2713,11 +2709,12 @@ export default function App() {
         { act: "move" },
       );
       commitUndo();
+      if(rush){setEffectMove(null);return;}
       setEffectMove((m) =>
         m ? { ...m, moved: m.moved.includes(mover.cid) ? m.moved : [...m.moved, mover.cid], mover: null } : m,
       );
     },
-    [effectMove, combatants, round, beginUndo, snapBefore, patchCombatant, applyEnterSideEffects, markChasmFall, pushTurnLog, commitUndo, setCombatantPos],
+    [effectMove, combatants, mapCols,mapRows,obstacles,chasm,difficult,water,pushLog,round, beginUndo, snapBefore, patchCombatant, applyEnterSideEffects, markChasmFall, pushTurnLog, commitUndo, setCombatantPos],
   );
 
   /** P1-4：进入通用传送落点模式（范围内空格；不引发借机、不走路径、不受困难地形影响）。 */
@@ -2987,8 +2984,17 @@ export default function App() {
         pushTurnLog(text, "normal", "action", mover.cid, { act: "move" });
       }
       commitUndo();
+      if(s.charge && !stopped && !aborted && !s.remaining.length && mover.hp>0 && canAct(mover).ok){
+        const {attack,targetId}=s.charge;
+        const target=combatants.find(c=>c.cid===targetId);
+        const reach=target && rangeStatus(attack.range,finalPos,target.pos,obstacles,mover.size,target.size);
+        if(!target || isDead(target) || !reach?.ok || reach.losBlocked){
+          pushLog("冲锋目标已失效或不在触及范围，取消攻击。","warn");return;
+        }
+        settleAttack(mover,attack,[targetId],"冲锋 · 攻击骰 +1，本回合仅余自由动作");
+      }
     },
-    [commitUndo, pushTurnLog],
+    [commitUndo, pushTurnLog,combatants,obstacles,pushLog,settleAttack],
   );
 
   /** 结算当前格的借机，存活时继续。 */
@@ -3085,13 +3091,16 @@ export default function App() {
     if (!s?.needsResync) return;
     if (pendingOA || notices.length > 0) return;
     const latest = combatants.find((c) => c.cid === s.mover.cid);
+    if(s.charge && (!latest?.pos || latest.hp<=0 || !canAct(latest).ok || (s.remaining.length && !canMove(latest).ok))){
+      finalizeMoveSession(true);return;
+    }
     if (!latest) {
       moveSessionRef.current = null;
       return;
     }
     moveSessionRef.current = { ...s, mover: latest, needsResync: false };
     runMoveSessionRef.current();
-  }, [combatants, pendingOA, notices]);
+  }, [combatants, pendingOA, notices,finalizeMoveSession]);
 
   /** 开始一次自愿移动：整个移动只扣一次移动动作、只开一个撤回单元，随后逐格推进。 */
   const beginMove = useCallback(
@@ -3349,7 +3358,7 @@ export default function App() {
       pushLog("突袭轮结束：被突袭者恢复正常。", "normal");
     }
     // 批 3-3a：新行动者回合开始重置动作预算（突袭轮内突袭者仅 1 个标准动作）；
-    // 批 3-3b：同时清除该行动者「直到下回合开始」的效果（奔跑/全防御/回气/冲锋）
+    // 批 3-3b：同时清除该行动者「直到下回合开始」的效果（奔跑/全防御/回气）
     const surpriseBudget = surpriseView?.active && surpriseView.attackers.includes(cid);
     setCombatants((prev) => prev.map((c) => (c.cid === cid ? clearTurnStartEffects(c) : c)));
     updateWorld(w => patchEconomies(w, combatants.map(c => c.cid), (prev, id) => {
@@ -3919,6 +3928,9 @@ export default function App() {
         pushLog("该方向无法移动（界外 / 障碍 / 棋子占据 / 来源无效果线）。", "warn");
         return;
       }
+      if(effectMove.attack.chargeRush){
+        applyForcedMoveStraight(mover,to,1);return;
+      }
       beginUndo(round, cid, `${mover.name} 被【${effectMove.attack.name}】强制移动`);
       snapBefore(cid);
       // 记录该目标本轮原位置（首次移动时才记，供取消还原）
@@ -3941,7 +3953,7 @@ export default function App() {
       commitUndo();
       setEffectMove((m) => (m ? { ...m, moved: m.moved.includes(cid) ? m.moved : [...m.moved, cid], mover: cid } : m));
     },
-    [effectMove, combatants, obstacles, mapCols, mapRows, beginUndo, snapBefore, patchCombatant, pushTurnLog, pushLog, commitUndo, round, applyEnterSideEffects, markChasmFall, setCombatantPos],
+    [effectMove, combatants, obstacles, mapCols, mapRows, applyForcedMoveStraight,beginUndo, snapBefore, patchCombatant, pushTurnLog, pushLog, commitUndo, round, applyEnterSideEffects, markChasmFall, setCombatantPos],
   );
 
   // 取消强制移动：把已移动的目标全部还原到本轮开始前的原位置，再退出模式
@@ -3965,7 +3977,7 @@ export default function App() {
     if (!effectMove) return;
     // 批 3-3a：效果型威能（强制移动+效果）结算时消耗动作槽（仅当前行动者）
     const attacker = combatants.find((c) => c.cid === effectMove.attackerId);
-    if (attacker && attacker.cid === turnOrder[turnIndex]) {
+    if (attacker && effectMove.attack.key!=="es-act-charge" && attacker.cid === turnOrder[turnIndex]) {
       const s = actionSlotOf(effectMove.attack.kind);
       if (s) {
         const spent = spendAction(attacker.actionBudget ?? freshActionBudget(), s);
@@ -4122,7 +4134,7 @@ export default function App() {
       if (!interrupted) battleBus.emit({ type: "usePower", cid: attacker.cid, power: r.attack, targetIds: r.targets.map((t) => t.cid) });
       // 批 3-3a：动作型威能结算 → 消耗对应动作槽（仅当前行动者；自由/触发/灵气/特性不消耗）
       const slot = actionSlotOf(r.attack.kind);
-      if (slot && attacker.cid === turnOrder[turnIndex]) {
+      if (slot && r.attack.key!=="es-act-charge" && attacker.cid === turnOrder[turnIndex]) {
         const spent = spendAction(attacker.actionBudget ?? freshActionBudget(), slot);
         if (spent) {
           // P0-6：晕眩只能做一个动作 → 支付后清空主动作槽位（借机/即时/自由额度保留）
@@ -4351,7 +4363,7 @@ export default function App() {
         const reactions = filterTriggersByEconomy(
           collectHitReactions(hurt.filter((h) => !h.half), (c) => hitReactionDetect(c, attacker, { combatants, cols: mapCols, rows: mapRows, obstacles })),
           "immediate",
-        );
+        ).filter(p=>!pendingAttack.responses?.some(x=>x.cid===p.enemyCid && x.slot==="immediate"));
         if (reactions.length > 0) {
           oaDeferredRef.current = tail;
           setPendingOA({ kind: "reaction", mover: attacker, provokers: reactions });
@@ -4426,13 +4438,17 @@ export default function App() {
   const reviewed=useRef(new WeakSet<object>());
   const declarations = useRef(new PowerDeclarations());
   function recordManual(rows:ManualEntry[],picks:import("./battle/manualResponses").ResponsePick[],response?:import("./battle/manualResponses").ResponsePick) {
-    if (!pendingAttack || (!manual && pendingAttack.manualDamage===undefined)) return;
+    if (!pendingAttack || (!manual && !response && pendingAttack.manualDamage===undefined)) return;
     const {attackerId,attack}=response?.power?{attackerId:response.cid,attack:response.power}:pendingAttack;
     const actor=combatants.find(c=>c.cid===attackerId);
     if (!actor || rows.some(r=>!objects[r.cid] && !combatants.some(c=>c.cid===r.cid))) {
       pushLog("参战者已变化，请重新选择目标。","warn");
       if(!response)setPendingAttack(null);
       return;
+    }
+    if(response && !manual){
+      const reason=responseUnavailable(response,actor,settings.auto.turn.actionBudget,pendingAttack.responses);
+      if(reason){pushLog(actor.name+" · "+response.name+"："+reason,"warn");return;}
     }
     const payment=declarations.current.declare(response??pendingAttack,attack,actor.powerUses);
     if (payment.status==="duplicate") return;
@@ -4490,6 +4506,7 @@ export default function App() {
     }
     commitUndo();
     if(!response)setPendingAttack(null);
+    else if(!manual)setPendingAttack(prev=>prev && {...prev,responses:[...prev.responses??[],response]});
   }
   /** 远程或区域威能先处理借机，再决定能否继续。 */
   const handleResolve = useCallback(
@@ -4520,8 +4537,11 @@ export default function App() {
         patchCombatant(attacker.cid, c=>({...c,powerUses:{...c.powerUses,[r.attack.key]:count}}));
         pushTurnLog(attacker.name+" 宣告【"+r.attack.name+"】，已用 "+count+"/"+payment.limit+" 次，中断不返还。","normal","action",attacker.cid);
       }
+      if(pendingAttack.responses?.length && (attacker.hp<=0 || !canAct(attacker).ok)){
+        resolveAttackBody(r,true);return;
+      }
       if (settings.auto.trigger.oppDetect) {
-        const oaPlan = filterTriggersByEconomy(detectPowerOA(attacker, r.attack, { combatants, cols: mapCols, rows: mapRows, obstacles }), "opportunity");
+        const oaPlan = filterTriggersByEconomy(detectPowerOA(attacker, r.attack, { combatants, cols: mapCols, rows: mapRows, obstacles }), "opportunity").filter(p=>!pendingAttack.responses?.some(x=>x.cid===p.enemyCid && x.slot==="opportunity"));
         if (oaPlan.length > 0) {
           const involved=new Set([attacker.cid,...r.targets.map(t=>t.cid)]);
           const basis=new Map(combatants.filter(c=>involved.has(c.cid)).map(c=>[c.cid,attackBasis(c)]));
@@ -4930,7 +4950,7 @@ export default function App() {
     (attackerId: string, attack: AttackOption) => {
       const attacker = combatants.find((c) => c.cid === attackerId);
       if (!attacker) return;
-      if(settings.manualMode && pendingAttack){pushLog("请先完成当前攻击，或从右侧使用响应。","warn");return;}
+      if(pendingAttack){pushLog("请先完成当前攻击，或从右侧使用响应。","warn");return;}
       if (!attacker.pos) {
         pushLog(`${attacker.name} 尚未放置，请先在地图上放置。`, "warn");
         return;
@@ -5201,17 +5221,19 @@ export default function App() {
     onPickAttack(cur.cid, rushAttackOf(cur));
   }, [combatants, turnOrder, turnIndex, onPickAttack, pushLog]);
 
-  /** 冲锋（标准动作）：进入瞄准，选目标后由 handleAimPick 自动移动至邻接格（≥2 格、每格更近）+ 基本近战攻击 + 冲锋中 AC -2 */
-  const onActionCharge = useCallback(() => {
+  /** 冲锋移动与攻击共用一次标准动作。 */
+  const onActionCharge = useCallback((rush=false) => {
+    if(pendingAttack || pendingOA || moveSessionRef.current){pushLog("请先完成当前动作。","warn");return;}
     const cur = combatants.find((c) => c.cid === turnOrder[turnIndex]);
     if (!cur || !cur.pos) { pushLog("当前行动者未放置。", "warn"); return; }
-    if (cur.kind==="pc" && !cur.attacks.some(a=>a.range.startsWith("近战"))) { pushLog("没有可用的近战基本攻击。","warn"); return; }
+    if (!rush && cur.kind==="pc" && !cur.attacks.some(a=>a.range.startsWith("近战"))) { pushLog("没有可用的近战基本攻击，可切换为冲撞。","warn");rush=true; }
     const gate = canMove(cur);
     if (!gate.ok) { pushLog(`${cur.name} ${gate.reason}，无法冲锋。`, "warn"); return; }
     if (settings.auto.turn.actionBudget && !canSpendAction(cur.actionBudget ?? freshActionBudget(), "standard")) {
       pushLog(`${cur.name} 已无可用标准动作（冲锋）。`, "warn"); return;
     }
-    setAim({ attackerId: cur.cid, attack: chargeAttackOf(cur) });
+    setSceneToolState(null);setPendingPlace(null);
+    setAim({ attackerId: cur.cid, attack: chargeAttackOf(cur,rush) });
     setAimOrigin(null);
     setAimSel([]);
     setAimArea(null);
@@ -5219,8 +5241,8 @@ export default function App() {
     setEffectMove(null);
     setMovePreview(null);
     setSelectedId(cur.cid);
-    pushLog(`【冲锋】点击目标生物：将自动移动到目标邻接格并做基本近战攻击（需离目标至少 2 格、每格更近、不超速度 ${cur.speed}；冲锋中 AC -2 直到下回合开始）。`, "normal");
-  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, pushLog, setSelectedId]);
+    pushLog("【冲锋】选择目标，至少移动两格并逐格靠近。攻击骰 +1，之后本回合只能做自由动作。","normal");
+  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, pushLog, setSelectedId,pendingAttack,pendingOA]);
 
   /** 行动点（批 3-3c）：每回合一次，花费 1 点获得一个额外标准动作（动作槽刷新为可用） */
   const onSpendActionPoint = useCallback(() => {
@@ -5264,6 +5286,8 @@ export default function App() {
           return onActionDefend();
         case "wind":
           return onActionWind();
+        case "chargeRush":
+          return onActionCharge(true);
         case "charge":
           return onActionCharge();
         case "rush":
@@ -6496,6 +6520,21 @@ export default function App() {
                 onRemoveEffect={onRemoveEffect}
                 onAddNote={onAddNote}
                 onDeathSave={onDeathSave}
+                onToggleSlot={(cid,slot)=>{
+                  const actor=combatants.find(c=>c.cid===cid);
+                  if(!actor || cid!==turnOrder[turnIndex])return;
+                  if(undoRef.current || pendingOA || moveSessionRef.current){
+                    pushLog("请先完成当前动作，再调整动作槽。","warn");return;
+                  }
+                  const budget=toggleActionSlot(actor.actionBudget??freshActionBudget(),slot);
+                  const label=slot==="free"?"自由攻击":ACTION_SLOT_LABEL[slot]+"动作";
+                  const text=actor.name+" · "+label+(budget[slot==="free"?"freeAttack":slot]?"恢复可用":"标记已用");
+                  beginUndo(round,cid,text);
+                  snapBefore(cid);
+                  writeEconomy(cid,{actionBudget:budget});
+                  pushTurnLog(text,"normal","action",cid);
+                  commitUndo();
+                }}
                 onSpendActionPoint={onSpendActionPoint}
                 onUndoUnit={id=>id===-1?undoLatest():requestUndo(()=>undoUnit(id))}
                 onUndoTurn={(cid,rd)=>requestUndo(()=>undoTurn(cid,rd))}
@@ -6753,6 +6792,15 @@ export default function App() {
           })}
           onClose={()=>setPendingAttack(null)} onApply={recordManual}/> :
         <AttackDialog
+          responses={pendingAttack.review?undefined:{
+            ctx:{combatants,cols:mapCols,rows:mapRows,obstacles},current:turnOrder[turnIndex],
+            enforce:settings.auto.turn.actionBudget,used:pendingAttack.responses,onApply:recordManual,
+            picking:!!aim,pick:(id,power,callback)=>{
+              extraPick.current=callback;
+              setAim({attackerId:id,attack:power});
+              setAimSel([]);setAimOrigin(null);setAimArea(null);setMovePreview(null);setSceneToolState(null);
+            }
+          }}
           review={pendingAttack.review}
           attacker={combatants.find((c) => c.cid === pendingAttack.attackerId)!}
           attack={pendingAttack.attack}

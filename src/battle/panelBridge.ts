@@ -74,6 +74,7 @@ export type PanelCommand =
   | { type: "surprise" }
   | { type: "endTurn" }
   | { type: "deathSave" }
+  | { type:"toggleSlot"; cid:string; slot:import("./resolve").ActionSlot }
   | { type: "spendActionPoint" }
   | { type: "setSceneTool"; tool: TerrainTool }
   | { type: "setMapSize"; cols: number; rows: number }
