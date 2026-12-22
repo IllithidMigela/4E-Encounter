@@ -10,6 +10,7 @@ import {
   clearExpiredAuraConditions,
   closeBurstCells,
   computeDamage,
+  dealDamageDetailed,
   coverOf,
   dealDamage,
   effectiveMoveLimit,
@@ -464,4 +465,28 @@ it("保护瞬移落点的震慑与重伤不污染原棋子及撤回快照",()=>{
   expect(before.conditions).toEqual(["slowed"]);
   expect(mage.conditions).toEqual(["slowed"]);
   expect(mage.hp).toBe(50);
+});
+
+describe("混合伤害包", () => {
+  it("抗力须全覆盖，易伤取最高，临时生命只吸收一次", () => {
+    const c = mk("t", { tempHp: 4, resistances: { fire: 8, cold: 2, all: 3 },
+      vulnerabilities: { fire: 2, cold: 5 } });
+    const opts = { type: "火焰 + 寒冰＋fire" };
+    const preview = computeDamage(c, 10, opts);
+    expect(preview).toMatchObject({ resisted: 3, vulnBonus: 5, actual: 12 });
+    expect(dealDamageDetailed(c, 10, opts)).toEqual({ dealt: 8, result: {...preview, absorbed: 4} });
+    expect(c).toMatchObject({ hp: 42, tempHp: 0 });
+  });
+  it("单项抗力或免疫不能抵消混合包，全覆盖免疫优先", () => {
+    const c = mk("t", { immunities: ["火焰"], resistances: { cold: 5 } });
+    const opts = { type: "fire+cold" };
+    expect(computeDamage(c, 10, opts).actual).toBe(10);
+    c.immunities?.push("cold");
+    expect(computeDamage(c, 10, opts)).toMatchObject({ actual: 0, immune: true });
+    expect(computeDamage(c, 11, {...opts, noMod: true, halfAfterMods: true}).actual).toBe(5);
+  });
+  it("自定义类型保留，抗力最多抵消原伤害", () => {
+    const c = mk("t", { resistances: { 星辉: 10 }, vulnerabilities: { 星辉: 3 } });
+    expect(computeDamage(c, 4, {type:"星辉"})).toMatchObject({resisted:4, actual:3});
+  });
 });

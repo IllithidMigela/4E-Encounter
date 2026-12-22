@@ -1,3 +1,4 @@
+import {evaluateDamage, applyTempHp} from "./core/rules/damage";
 import { effectLine, coverLines } from "./battle/effectLine";
 // 战斗引擎工具：移动路径、距离、射程解析、生命/状态处理、日志
 import type { ActiveEffect, AttackOption, Combatant, CombatantStats, ConditionKey, DefenseKey, LogEntry, MovePreview, OngoingDamage, Zone } from "./types";
@@ -400,61 +401,40 @@ export function normalizeDamageType(type?: string): string | undefined {
   return t; // 已是标准键或未知名词，原样返回
 }
 
-/** 防御修正：按「类型匹配 → 抗力/易伤 → 免疫短路 → 虚弱/虚体减半」顺序结算。
- * P0-1：虚弱来自**攻击者**（opts.weakened），不再读取目标自身的 weakened。
- * P0-3：抗力/易伤支持 "all"（全伤害）；免疫支持具体类型。
- * 返回修正后的实际伤害（≥0）。纯函数，不突变 combatant。 */
+/** 同一伤害包用 + 连接类型。不同伤害包仍逐包结算，斜线等含义不明的名称原样保留。 */
+export function damageTypesOf(value?: string): string[] {
+  const parts = value?.split(/[+＋]/).map(normalizeDamageType) ?? [];
+  return [...new Set(parts.filter((t): t is string => !!t))];
+}
+
 export function computeDamage(c: Pick<Combatant, "resistances" | "vulnerabilities" | "immunities" | "insubstantial">, amount: number, opts?: DamageOpts): DamageResult {
-  const raw = Math.max(0, amount);
-  const modsOn = !opts?.noMod;
-  const type = modsOn ? normalizeDamageType(opts?.type) : undefined;
-  const out: DamageResult = { raw, immune: false, resisted: 0, vulnBonus: 0, weakenedHalf: false, insubHalf: false, actual: raw, absorbed: 0 };
-
-  if (modsOn) {
-    // 免疫短路：全伤害免疫（all/全部）恒生效；类型免疫按标准键/原文命中
-    const imm = c.immunities ?? [];
-    const immuneAll = imm.some((k) => k === "all" || k === "全部" || k === "所有");
-    const immuneType = type ? imm.some((k) => k === type || k === opts?.type) : false;
-    if (immuneAll || immuneType) {
-      out.immune = true;
-      out.actual = 0;
-      return out;
-    }
-
-    // 抗力/易伤（具体类型 + 全伤害 all 取较高者）
-    const res = Math.max(type ? (c.resistances?.[type] ?? 0) : 0, c.resistances?.all ?? 0);
-    const vul = Math.max(type ? (c.vulnerabilities?.[type] ?? 0) : 0, c.vulnerabilities?.all ?? 0);
-    if (res > 0) out.resisted = Math.min(raw, res);
-    if (vul > 0) out.vulnBonus = vul;
-  }
-  let dmg = raw - out.resisted + out.vulnBonus;
-
-  // 虚弱：攻击者造成的伤害减半（向下取整）；虚体：受到的伤害减半
-  if (modsOn && opts?.weakened) {
-    dmg = Math.floor(dmg / 2);
-    out.weakenedHalf = true;
-  }
-  if (modsOn && c.insubstantial) {
-    dmg = Math.floor(dmg / 2);
-    out.insubHalf = true;
-  }
-  if(opts?.halfAfterMods){dmg=Math.floor(dmg/2);out.halfAfterMods=true;}
-  out.actual = Math.max(0, dmg);
-  return out;
+  const immunities = c.immunities?.map(k =>
+    k === "全部" || k === "所有" ? "all" : normalizeDamageType(k) ?? k);
+  const result = evaluateDamage({
+    resistances: c.resistances, vulnerabilities: c.vulnerabilities,
+    immunities, insubstantial: c.insubstantial,
+  }, {
+    amount, types: damageTypesOf(opts?.type), noMod: opts?.noMod,
+    attackerWeakened: opts?.weakened,
+  });
+  const half = opts?.halfAfterMods && !result.immune;
+  return {
+    raw: result.raw, immune: result.immune, resisted: result.resisted,
+    vulnBonus: result.vulnBonus, weakenedHalf: result.halvedWeakened,
+    insubHalf: result.halvedInsubstantial, absorbed: 0,
+    actual: half ? Math.floor(result.afterMods / 2) : result.afterMods,
+    ...(half ? {halfAfterMods: true} : {}),
+  };
 }
 
 /** 造成伤害并返回完整结算明细（B1/B4：界面/日志与实扣共用同一结果）。 */
 export function dealDamageDetailed(c: Combatant, amount: number, opts?: DamageOpts): { dealt: number; result: DamageResult } {
   const r = computeDamage(c, amount, opts);
-  let dmg = r.actual;
-  let absorbed = 0;
-  if (c.tempHp > 0) {
-    absorbed = Math.min(c.tempHp, dmg);
-    c.tempHp -= absorbed;
-    dmg -= absorbed;
-    r.absorbed = absorbed;
-  }
-  c.hp = c.hp - dmg;
+  const next = applyTempHp(c, r.actual);
+  const dmg = r.actual - next.absorbed;
+  c.tempHp = next.tempHp;
+  c.hp = next.hp;
+  r.absorbed = next.absorbed;
   if (c.kind !== "pc") c.hp = Math.max(0, c.hp); // 怪物 HP=0 直接死亡
   syncBloodied(c);
   syncDying(c);

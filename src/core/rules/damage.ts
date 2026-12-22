@@ -28,18 +28,18 @@ export type DamageType =
   | "force";
 
 /** 目标侧的防御修正。immunities 允许 "all"（全伤害免疫）。 */
-export interface DamageDefenses {
-  resistances?: Partial<Record<DamageType | "all", number>>;
-  vulnerabilities?: Partial<Record<DamageType | "all", number>>;
-  immunities?: Array<DamageType | "all">;
+export interface DamageDefenses<T extends string = DamageType> {
+  resistances?: Partial<Record<T | "all", number>>;
+  vulnerabilities?: Partial<Record<T | "all", number>>;
+  immunities?: Array<T | "all">;
   /** 虚体：受到的攻击与持续伤害减半。 */
   insubstantial?: boolean;
 }
 
-export interface DamageInput {
+export interface DamageInput<T extends string = DamageType> {
   amount: number;
   /** 伤害类型数组；空或缺省视为无类型（untyped）。 */
-  types?: DamageType[];
+  types?: readonly T[];
   /** 攻击者处于虚弱：仅当本次是攻击伤害时传 true（虚弱只削攻击伤害）。 */
   attackerWeakened?: boolean;
   /** 无视目标抗力（屠龙武器等）：只绕抗力，不绕免疫。 */
@@ -63,9 +63,14 @@ export interface DamageBreakdown {
 const floorHalf = (n: number) => Math.floor(n / 2);
 
 export function resolveDamage(target: DamageDefenses, input: DamageInput): DamageBreakdown {
-  const raw = Math.max(0, Math.trunc(input.amount));
+  return evaluateDamage(target, {...input, amount: Math.trunc(input.amount)});
+}
+
+/** 共享修正管线。演算允许小数期望值，实战内核入口先将原始点数整数化。 */
+export function evaluateDamage(target: DamageDefenses<string>, input: DamageInput<string>): DamageBreakdown {
+  const raw = Math.max(0, input.amount);
   const modsOn = !input.noMod;
-  const types: DamageType[] = input.types && input.types.length > 0 ? input.types : ["untyped"];
+  const types = input.types && input.types.length > 0 ? input.types : ["untyped"];
   const res = target.resistances ?? {};
   const vul = target.vulnerabilities ?? {};
   const imm = target.immunities ?? [];
@@ -92,7 +97,7 @@ export function resolveDamage(target: DamageDefenses, input: DamageInput): Damag
   if (!input.ignoreResistance) {
     const perType = types.map((t) => Math.max(res[t] ?? 0, res.all ?? 0));
     if (perType.length > 0 && perType.every((v) => v > 0)) {
-      out.resisted = Math.min(...perType);
+      out.resisted = Math.min(raw, ...perType);
     }
   }
 
