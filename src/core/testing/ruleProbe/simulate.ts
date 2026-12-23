@@ -2,6 +2,7 @@
 import type { Combatant, DamageType } from "../../../types"
 import { canAct } from "../../../battle/conditionRules"
 import { applyEffectToCombatant, freshActionBudget, spendAction } from "../../../battle/resolve"
+import { syncBloodied, syncDying } from "../../../engine"
 import { rollExpr } from "../../../flow/runtime"
 import { gridDistance, hasLineOfEffect, type Point } from "../../map"
 import { resolveAttack } from "../../rules/attack"
@@ -37,7 +38,14 @@ type Context = {target:Combatant; bonus:number; hooks:Hook[]; remaining:number; 
 export function simulate(initial: Scene, bindings: Binding[], input: Input, answers: Answers={}) {
   const scene = structuredClone(initial)
   const trace:Row[] = []
-  let budget=96, cursor=0
+  let budget=96, cursor=0, packet=0
+  const chain=new Set<string>()
+  const choices=new Set<string>()
+  // 测试输入每种选择仅有一个答案。第二次询问必须暂停，不能沿用上次同意。
+  function ask(kind:string) {
+    if(choices.has(kind)) throw new Halt("需要新的独立选择")
+    choices.add(kind)
+  }
   function tick(){
     if (--budget<0) throw new Halt("超出本次行动预算")
   }
@@ -80,7 +88,9 @@ export function simulate(initial: Scene, bindings: Binding[], input: Input, answ
           break
         case "allyWithin":
           if (owner.cid===target.cid || owner.cid===scene.active || owner.team!==target.team ||
-              !near(owner,target,g.range) || !canAct(owner).ok || !owner.actionBudget?.immediate) return false
+              !near(owner,target,g.range) || !canAct(owner).ok) return false
+          if (owner.actionBudget?.immediate===undefined) throw new Halt("即时额度不明")
+          if (!owner.actionBudget.immediate) return false
           break
         case "noLossSinceEnd": {
           let i=scene.history.length-1
@@ -104,7 +114,13 @@ export function simulate(initial: Scene, bindings: Binding[], input: Input, answ
       (selected===undefined || l.rule.id===selected) && eligible(l,unit(l.owner),ctx.target))
     if(eligibleLinks.length>1) throw new Halt("同一时机存在多个候选，需要裁决顺序")
     if(selected!==undefined && !eligibleLinks.length) throw new Halt("未绑定或发动条件不满足")
-    for(const link of eligibleLinks) run(link,ctx)
+    for(const link of eligibleLinks) {
+      // 只在当前嵌套链防重入，不吞掉后续独立的受伤事件。
+      if(chain.has(link.key)) throw new Halt("触发链重入，需裁决")
+      chain.add(link.key)
+      run(link,ctx)
+      chain.delete(link.key)
+    }
   }
 
   // raw 可以来自已给定的外部伤害或规则步骤。转移产生的子包不再开放同一替代窗口。
@@ -112,17 +128,20 @@ export function simulate(initial: Scene, bindings: Binding[], input: Input, answ
                   evidence:Packet["evidence"],link?:Link,transferred=false) {
     tick()
     if(!Number.isSafeInteger(raw) || raw<0) throw new Halt("原始伤害无效")
+    if(unit(source).conditions.includes("weakened")) throw new Halt("需区分攻击伤害与特性伤害")
     const ctx=context(target,raw)
     if(raw && !transferred) dispatch("incoming",source,Object.assign(ctx,{type,source}))
     const rule=link ? {id:link.rule.id,revision:String(link.rule.revision),binding:link.key} :
       {id:"external",revision:"1",binding:source}
-    const id="packet-"+budget
+    const id=scene.version+"/packet-"+(++packet)
     const preview=previewLife({units:scene.units,version:scene.version,branch:"probe",encounter:"fixture",rule,unresolved:[]},
       {id,actor:source,target:target.cid,rule,kind:"attack",independentEffects:[],
         packets:[{id,amount:ctx.remaining,types:[type],outcome:"hit",evidence}]})
     if(preview.status!=="ready") throw new Halt(preview.reason)
     const {changes,hpLoss}=preview.result
     for(const c of changes) target[c.field]=c.after
+    syncBloodied(target)
+    syncDying(target)
     trace.push({op:"damage",owner:source,rule:rule.binding,value:{id,target:target.cid,type,raw,transferred,
       evidence,...preview.result}})
     if(hpLoss>0) {
@@ -154,6 +173,7 @@ export function simulate(initial: Scene, bindings: Binding[], input: Input, answ
       switch(s.op) {
         case "manual": throw new Halt(s.reason)
         case "pull": {
+          ask("path")
           const move=movement(scene,target,owner).pull(s.distance,answers.path)
           target.pos=move.position
           refs.set(s.as,move)
@@ -162,6 +182,7 @@ export function simulate(initial: Scene, bindings: Binding[], input: Input, answ
         }
         case "shift": {
           const choices=movement(scene,owner,target).shifts()
+          if(choices.length) ask("shift")
           const pick=answers.shift
           if(!choices.length || pick===false) {
             record(link,s.op,choices.length?"declined":"no-options")
@@ -213,7 +234,8 @@ export function simulate(initial: Scene, bindings: Binding[], input: Input, answ
           break
         case "onHit": ctx.hooks.push({step:s,link}); break
         case "redirect": {
-          if(answers.redirect===undefined) throw new Halt("等待即时中断选择")
+          ask("redirect")
+          if(typeof answers.redirect!=="boolean") throw new Halt("等待即时中断选择")
           if(answers.redirect===false) {
             scene.used.delete(link.key)
             record(link,s.op,"declined")
@@ -270,6 +292,7 @@ export function simulate(initial: Scene, bindings: Binding[], input: Input, answ
       case "attack": {
         const target=unit(input.target), ctx=context(target)
         dispatch("attack",actor.cid,ctx)
+        if(!Number.isSafeInteger(input.bonus) || !Number.isSafeInteger(target.ac)) throw new Halt("缺少攻击依据")
         const d20=roll("1d20").value
         const attackBonus=input.bonus+ctx.bonus
         const outcome=resolveAttack({d20,attackBonus,defense:target.ac})
@@ -278,9 +301,10 @@ export function simulate(initial: Scene, bindings: Binding[], input: Input, answ
         if(outcome==="hit") for(const h of ctx.hooks) rolledDamage(h.link,target,h.step)
         break
       }
+      default: throw new Halt("未知操作")
     }
     scene.version++
-    return {status:"ready" as const,scene,trace,consumed:cursor}
+    return structuredClone({status:"ready" as const,scene,trace,consumed:cursor})
   } catch(e) {
     if(!(e instanceof Halt)) throw e
     // 不暴露半成品场景或下游可用结果。补齐输入后从原快照重演。

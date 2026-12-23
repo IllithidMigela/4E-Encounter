@@ -1,4 +1,6 @@
-import { expect, it } from "vitest"
+import { expect, it, vi } from "vitest"
+import { battleBus } from "../../../battle/events"
+import { RollHistory } from "../../../rollHistory"
 import { freshActionBudget } from "../../../battle/resolve"
 import type { Combatant } from "../../../types"
 import { makeMap } from "../../map"
@@ -147,12 +149,12 @@ it("新变体同一入口触发，远敌受火抗，盟友不受伤",()=>{
   expect(second.consumed).toBe(3)
 })
 
-it("两名相邻单位互相引爆，超预算中止整次模拟",()=>{
+it("两名相邻单位互相引爆，触发重入中止整次模拟",()=>{
   const loop:Rule={...blood,text:"每次扣血，反击所有邻敌 1d6。",
     steps:[{op:"damage",to:"enemies",radius:1,dice:"1d6",type:"physical"}]}
   const w=board(unit("a",1,"A"),unit("g",2,"B"))
   expect(simulate(w,[bind("g",loop),bind("a",loop)],hit,{faces:Array(100).fill(1)}))
-    .toEqual({status:"dm",reason:"超出本次行动预算"})
+    .toEqual({status:"dm",reason:"触发链重入，需裁决"})
   expect(w.history).toEqual([])
   expect(w.units.map(c=>c.hp)).toEqual([40,40])
 })
@@ -265,4 +267,52 @@ it("两名保护者同时合格，无权替 DM 选择先后，不落地任何扣
   const result=simulate(w,[bind("p",fate),bind("q",fate)],incoming,{redirect:true})
   expect(result).toEqual({status:"dm",reason:"同一时机存在多个候选，需要裁决顺序"})
   expect(w.units.every(c=>c.hp===40 && c.actionBudget?.immediate)).toBe(true)
+})
+
+it("无递归也有总工作量限制，超限不保留前面已经算过的伤害",()=>{
+  const many:Rule={...chase,text:"向一个目标连续发射十次 9d6。",
+    steps:Array.from({length:10},()=>({op:"damage",to:"target",type:"fire",dice:"9d6"}))}
+  const w=start()
+  w.units[1].maxHp=w.units[1].hp=1000
+  expect(simulate(w,[bind("u",many)],use,{faces:Array(90).fill(1)}))
+    .toEqual({status:"dm",reason:"超出本次行动预算"})
+  expect(w.units[1].hp).toBe(1000)
+})
+
+it("临场改变文字或规则就重新核准，未知限制即使带核准标志也不运行",()=>{
+  const changed={...chase,text:"只有重伤时才能拉动。"+chase.text}
+  expect(simulate(start(),[bind("u",chase,changed)],use,{path,shift:false}).status).toBe("dm")
+  const raw={...chase,guards:[{test:"invented"}]}
+  expect(simulate(start(),[{owner:"u",candidate:raw,reviewed:JSON.stringify(raw)}],use,{path}))
+    .toMatchObject({status:"dm",reason:"规则格式、时机或结果引用无效"})
+})
+
+it("隔离重演不写战场、正式骰序、事件和选择输入；拒绝后不能复用该决定",()=>{
+  const w=start()
+  w.walls.add("3,2")
+  w.map.obstacles.add("3,2")
+  const answers={path,faces:[3]}
+  const book=new RollHistory()
+  book.read("attack","1d20")
+  const prior=structuredClone({w,answers,history:book.history()})
+  const emit=vi.spyOn(battleBus,"emit")
+  const random=vi.spyOn(Math,"random")
+  try {
+    const p=run(w,skills,use,answers)
+    for(let i=0;i<5;i++) expect(run(w,skills,use,answers)).toEqual(p)
+    p.scene.units[1].pos!.x=10
+    expect({w,answers,history:book.history()}).toEqual(prior)
+    expect(emit).not.toHaveBeenCalled()
+    expect(random).not.toHaveBeenCalled()
+  } finally {
+    emit.mockRestore()
+    random.mockRestore()
+  }
+  const double:Rule={...chase,text:"拉动后可以快步两次，每次分别询问。",steps:[
+    chase.steps[0],chase.steps[3],chase.steps[3]
+  ]}
+  const clear=start()
+  clear.units[1].pos!.x=6
+  expect(simulate(clear,[bind("u",double)],use,{path:[{x:5,y:2},{x:4,y:2}],shift:false}))
+    .toEqual({status:"dm",reason:"需要新的独立选择"})
 })
