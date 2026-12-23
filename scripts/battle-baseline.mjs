@@ -114,6 +114,31 @@ try {
   await page.locator('.es-side-namebar-name').filter({hasText:'木靶'}).first().waitFor()
   assert.equal(await life.nth(1).inputValue(),'3')
   console.log('undo, export and restore ok')
+
+  // 在真实页面内运行隔离预览。只给导出副本，无 App 写入函数或正式骰源。
+  const beforePreview=await page.locator('.es-float-win--roster').innerText()
+  const observed=await page.evaluate(async snapshot=>{
+    const {previewLife}=await import('/src/core/preview/life.ts')
+    const {battleBus}=await import('/src/battle/events.ts')
+    const rule={id:'ice',revision:'1',binding:'test0/ice'}
+    const view={encounter:'sample',branch:'main',version:1,rule,units:snapshot.combatants,unresolved:[]}
+    const input={id:'p',actor:'test0',target:'test1',rule,kind:'attack',independentEffects:[],
+      packets:[{id:'one',amount:12,types:['cold'],outcome:'hit',evidence:{kind:'fixed'}}]}
+    const before=JSON.stringify(snapshot)
+    let events=0
+    const off=battleBus.on(()=>events++)
+    try {
+      for(let i=0;i<20;i++){
+        const p=previewLife(view,input)
+        if(p.status!=='ready'||p.result.hpLoss!==4) throw Error('对照失败')
+      }
+      return {events,unchanged:JSON.stringify(snapshot)===before}
+    } finally { off() }
+  },saved)
+  assert.deepEqual(observed,{events:0,unchanged:true})
+  assert.equal(await page.locator('.es-float-win--roster').innerText(),beforePreview)
+  assert.equal(await page.locator('dialog[open]').count(),0)
+  console.log('isolated preview x20 ok')
   await hit(2)
   assert.match(await apply.innerText(),/18 伤害/)
   await apply.click()

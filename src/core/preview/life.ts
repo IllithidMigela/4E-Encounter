@@ -18,7 +18,7 @@ export type LifeOperation = Operation & (
 )
 
 type Unit = Pick<Combatant, "cid" | "kind" | "tier" | "pos" | "size" | "maxHp" | "hp" | "tempHp" | "conditions" |
-  "ac" | "fort" | "ref" | "will" | "resistances" | "vulnerabilities" | "immunities" | "insubstantial" | "effects">
+  "ac" | "fort" | "ref" | "will" | "resistances" | "vulnerabilities" | "immunities" | "insubstantial" | "masterCid" | "effects">
 
 export interface View extends SceneVersion {
   /** App 合并位置后的投影。仅限已判定攻击，不据此判定射程或支付。 */
@@ -29,10 +29,10 @@ export interface View extends SceneVersion {
 
 // 只复制计算与复核所需字段。不要将整张角色卡或 DM 备注带入结果。
 function readUnit(c: Unit) {
-  const {cid,kind,tier,pos,size,maxHp,hp,tempHp,conditions,ac,fort,ref,will,
+  const {cid,kind,tier,masterCid,pos,size,maxHp,hp,tempHp,conditions,ac,fort,ref,will,
     resistances,vulnerabilities,immunities,insubstantial} = c
   const modifiers = c.effects?.map(({defMods,atkMods,dmgMods,grantCA})=>({defMods,atkMods,dmgMods,grantCA}))
-  return structuredClone({modifiers,cid,kind,tier,pos,size,maxHp,hp,tempHp,conditions,ac,fort,ref,will,
+  return structuredClone({modifiers,cid,kind,tier,masterCid,pos,size,maxHp,hp,tempHp,conditions,ac,fort,ref,will,
     resistances,vulnerabilities,immunities,insubstantial})
 }
 type Basis = { actor: ReturnType<typeof readUnit>; target: ReturnType<typeof readUnit> }
@@ -64,12 +64,12 @@ const only = (obj: object, keys: string[]) => Object.keys(obj).every(k=>keys.inc
 
 function validPacket(p: Packet) {
   if (!p || !only(p,["id","amount","types","outcome","evidence"]) || !text(p.id) ||
-      !amount(p.amount) || !Array.isArray(p.types) || !p.types.every(known) ||
+      !amount(p.amount) || !Array.isArray(p.types) || ![...p.types].every(known) ||
       !["hit","miss-half"].includes(p.outcome)) return false
   const e = p.evidence
   if (e?.kind === "fixed" || e?.kind === "manual") return only(e,["kind"])
   return e?.kind === "rolled" && only(e,["kind","rollId","faces"]) && text(e.rollId) &&
-    Array.isArray(e.faces) && e.faces.length > 0 && e.faces.every(n=>amount(n) && n > 0)
+    Array.isArray(e.faces) && e.faces.length > 0 && [...e.faces].every(n=>amount(n) && n > 0)
 }
 
 function validDefenses(c: Unit) {
@@ -77,7 +77,7 @@ function validDefenses(c: Unit) {
   return [c.resistances,c.vulnerabilities].every(map => map === undefined ||
     (map && typeof map === "object" && !Array.isArray(map) &&
       Object.entries(map).every(([k,v])=> validKey(k) && amount(v)))) &&
-    (c.immunities === undefined || (Array.isArray(c.immunities) && c.immunities.every(validKey)))
+    (c.immunities === undefined || (Array.isArray(c.immunities) && [...c.immunities].every(validKey)))
 }
 
 function attackPart(p: Packet, {actor,target}: Basis): Omit<Part,"absorbed" | "hpLoss"> {
@@ -96,6 +96,7 @@ function attackPart(p: Packet, {actor,target}: Basis): Omit<Part,"absorbed" | "h
 /** 输入为内部已确定的单目标结算段，不读取骰源、React、事件总线或存档。 */
 export function previewLife(view: View, op: LifeOperation): LifePreview {
   const {encounter,branch,version,rule} = view
+  if (!Array.isArray(view.units)) return {status:"missing",reason:"缺少参战者列表"}
   if (![encounter,branch,op.id,op.actor,op.target,op.rule?.id,op.rule?.revision,op.rule?.binding].every(text) ||
       !amount(version)) return {status:"missing",reason:"缺少场景版本、实例或规则来源"}
   if (!only(op.rule,["id","revision","binding"])) return {status:"dm",reason:"未知的规则限制"}
@@ -129,20 +130,22 @@ export function previewLife(view: View, op: LifeOperation): LifePreview {
     }
   } else if (op.kind === "attack") {
     if (!only(op,[...keys,"packets","independentEffects"]) || !Array.isArray(op.packets) ||
-        !op.packets.length || op.packets.length > 1000 || !op.packets.every(validPacket) ||
+        !op.packets.length || op.packets.length > 1000 || ![...op.packets].every(validPacket) ||
         new Set(op.packets.map(p=>p.id)).size !== op.packets.length ||
-        !Array.isArray(op.independentEffects) || !op.independentEffects.every(text))
+        !Array.isArray(op.independentEffects) || ![...op.independentEffects].every(text))
       return {status:"invalid",reason:"无法识别伤害来源、类型、段号或效果引用"}
     if (!Array.isArray(actor.conditions) || !Array.isArray(target.conditions) ||
         (target.insubstantial !== undefined && typeof target.insubstantial !== "boolean") || !validDefenses(target))
       return {status:"dm",reason:"缺少条件或存在未规范化的伤害修正"}
     if (target.kind === "monster" && !target.tier && op.packets.some(p=>p.outcome==="miss-half") &&
         target.maxHp === 1) return {status:"dm",reason:"仅凭生命上限不能判断杂兵身份"}
+    // App.masterHalfDamage 还要查另一棋子的灵气和空间关系，本阶段不能假设没有。
+    if (target.masterCid) return {status:"dm",reason:"请先核对主人关联的半伤灵气"}
     for (const packet of op.packets) {
       if (hp <= 0 && target.kind === "monster")
         return {status:"dm",reason:"目标在前段死亡，需复核后续段"}
       const part = attackPart(packet,basis)
-      if (!amount(part.afterMods)) return {status:"invalid",reason:"伤害计算越界"}
+      if (!amount(part.afterMods) || (part.modifiers && !amount(part.modifiers.afterMods))) return {status:"invalid",reason:"伤害计算越界"}
       const change = applyTempHp({hp,tempHp},part.afterMods)
       const after = target.kind === "pc" ? change.hp : Math.max(0,change.hp)
       parts.push({...part,absorbed:change.absorbed,hpLoss:hp-after})
