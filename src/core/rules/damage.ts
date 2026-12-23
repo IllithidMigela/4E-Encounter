@@ -68,6 +68,15 @@ export function resolveDamage(target: DamageDefenses, input: DamageInput): Damag
 
 /** 共享修正管线。演算允许小数期望值，实战内核入口先将原始点数整数化。 */
 export function evaluateDamage(target: DamageDefenses<string>, input: DamageInput<string>): DamageBreakdown {
+  return calculate(target, input, "legacy");
+}
+
+/** 仅供只读对照。DMG-06：同类抗力与易伤同时计算，最后才截为非负。 */
+export function evaluateNetDamage(target: DamageDefenses<string>, input: DamageInput<string>): DamageBreakdown {
+  return calculate(target, input, "net");
+}
+
+function calculate(target: DamageDefenses<string>, input: DamageInput<string>, mode: "legacy" | "net"): DamageBreakdown {
   const raw = Math.max(0, input.amount);
   const modsOn = !input.noMod;
   const types = input.types && input.types.length > 0 ? input.types : ["untyped"];
@@ -97,7 +106,7 @@ export function evaluateDamage(target: DamageDefenses<string>, input: DamageInpu
   if (!input.ignoreResistance) {
     const perType = types.map((t) => Math.max(res[t] ?? 0, res.all ?? 0));
     if (perType.length > 0 && perType.every((v) => v > 0)) {
-      out.resisted = Math.min(raw, ...perType);
+      out.resisted = mode === "net" ? Math.min(...perType) : Math.min(raw, ...perType);
     }
   }
 
@@ -105,7 +114,7 @@ export function evaluateDamage(target: DamageDefenses<string>, input: DamageInpu
   const vulnPerType = types.map((t) => Math.max(vul[t] ?? 0, vul.all ?? 0));
   out.vulnBonus = vulnPerType.length > 0 ? Math.max(0, ...vulnPerType) : 0;
 
-  let dmg = raw - out.resisted + out.vulnBonus;
+  let dmg = Math.max(0, raw - out.resisted + out.vulnBonus);
 
   // 4) 虚弱减半（攻击者，仅攻击伤害——调用方保证 origin=attack 才传 true）。
   if (input.attackerWeakened) {
