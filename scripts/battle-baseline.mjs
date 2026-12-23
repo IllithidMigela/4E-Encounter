@@ -41,10 +41,61 @@ try {
   combatants[2].vulnerabilities={cold:6}
   combatants[2].immunities=['fire']
   combatants[0].attacks.push({...attack,key:'fire',name:'火针',damageType:'fire'})
+  if(process.argv.includes('--quick')){
+    combatants[0].name='巨魔'
+    combatants[1].name='鲜血魔像'
+    combatants[1].attacks=[]
+  }
   await upload(data)
   await page.getByText('加载怪物数据…').waitFor({state:'hidden',timeout:30000})
   await page.locator('.es-token').first().waitFor()
   const token=i=>page.locator('.es-token').filter({hasText:combatants[i].name})
+  if(process.argv.includes('--quick')){
+    const form=page.locator('.quick-health')
+    const read=()=>page.evaluate(async()=>{
+      if(!await window.__FIGHTFLOW_HOT__.save())throw Error('hot save blocked')
+      const {loadHotSession}=await import('/src/storage/hotSession.ts')
+      const {damageSince}=await import('/src/battle/quickDamage.ts')
+      const {undo,log}=await loadHotSession()
+      const end={cid:'test0',round:1}
+      return {facts:undo.filter(u=>u.damage).map(u=>u.damage),logs:log.filter(l=>l.text.includes('快速记账')).length,
+        fire:damageSince(undo,'test0',end,'fire'),hurt:damageSince(undo,'test1',end)}
+    })
+    await click('自动')
+    await page.locator('.es-init-next').click()
+    let previous
+    for(const [kind,n,type,temp,i,hp] of [
+      ['raw',12,'cold',0,1,36],['finalDamage',7,'',0,1,36],['hpLoss',4,'',3,1,36],
+      ['raw',12,'fire',0,2,40],['finalDamage',7,'fire',0,0,33]
+    ]){
+      await token(i).click({button:'right'})
+      await form.getByLabel('伤害口径').selectOption(kind)
+      if(type)await form.getByLabel('伤害类型').selectOption(type)
+      await form.locator('input').fill(String(n))
+      assert.ok((await form.innerText()).includes(hp===40?'修正后 0':'40 → '+hp))
+      assert.equal((await read()).facts.length,0)
+      await form.evaluate(el=>{el.requestSubmit();el.requestSubmit()})
+      await form.waitFor({state:'hidden'})
+      const {facts,logs,fire,hurt}=await read()
+      assert.equal(facts.length,1)
+      assert.equal(logs,1)
+      assert.equal(facts[0].after.hp,hp)
+      assert.equal(facts[0].after.tempHp,temp)
+      assert.equal(fire,i===0?'yes':'unknown')
+      assert.equal(hurt,i===1 && kind!=='hpLoss'?'yes':'unknown')
+      assert.notEqual(facts[0].moment.branch,previous)
+      previous=facts[0].moment.branch
+      if(i===0){
+        await page.reload()
+        await token(1).waitFor({timeout:30000})
+        assert.equal((await read()).fire,'yes')
+      }
+      await page.keyboard.press('Control+z')
+      if(hp!==40)await page.getByText(hp+'/40',{exact:true}).first().waitFor({state:'hidden'})
+      assert.deepEqual(await read(),{facts:[],logs:0,fire:'unknown',hurt:'unknown'})
+    }
+    console.log('quick damage, history, restore and undo ok')
+  }else{
   const power=async(target=1,slot=0)=>{
     await token(0).click()
     await page.locator('.estk-attack').nth(slot).click()
@@ -177,6 +228,7 @@ try {
     await panel.getByText('29/40',{exact:true}).first().waitFor({state:'hidden'})
     await panel.getByText('+3',{exact:true}).first().waitFor()
     console.log('detached roster sync ok')
+  }
   }
   assert.deepEqual(errors,[])
 } finally {

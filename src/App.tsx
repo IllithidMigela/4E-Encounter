@@ -12,7 +12,9 @@ import { PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/dec
 import {forkTimeline,readBranches,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
 // 战斗引擎与交互保留；界面框架改为 六视图(遭遇/怪物/角色卡/万律/设置/导出) + 顶部操作栏 + 左导航。
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {claim,type Moment} from "./core/preview/commit";
+import {prepareDamage} from "./battle/quickDamage";
+import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AppView,
   AttackKind,
@@ -541,6 +543,9 @@ export default function App() {
   // 可撤回操作单元：快照式事务栈（与 combatants/log 平行，供「撤回动作/整回合回滚」）
   const [undoStack, setUndoStack] = useState<UndoUnit[]>([]);
   const undoSeqRef = useRef(0);
+  const [lineage,setLineage]=useState<Pick<Moment,"encounter"|"branch">>(()=>({encounter:crypto.randomUUID(),branch:crypto.randomUUID()}));
+  const liveMoment=useRef<Moment|null>(null);
+  const revision=useRef(0);
   const undoRef = useRef<UndoUnit | null>(null);
   /** 当前场景绘制手势是否真的改动了图层（D-059：无改动的空手势不产生撤回单元） */
   const sceneDirtyRef = useRef(false);
@@ -1294,6 +1299,7 @@ export default function App() {
     (fromUnitId: number) => {
       const idx = undoStack.findIndex((u) => u.id === fromUnitId);
       if (idx < 0) {pushLog("此记录已超出可撤回范围。","warn");return;}
+      setLineage(old=>({...old,branch:crypto.randomUUID()}));
       const dropped = undoStack.slice(idx); // 含目标单元
       logEvt("op", `用户执行【撤回】，回滚到 "${dropped[0].label}" 操作之前（撤掉了 ${dropped.length} 个单元）`);
       // 反序还原受影响棋子的「操作前」快照（最后应用最先的快照=回到目标单元前）
@@ -3811,6 +3817,7 @@ export default function App() {
     if (start) settledStartRef.current.add(key);
     setStartOrderPrompt(null);
     beginUndo(round,cur,title+"结算");
+    if(!start && undoRef.current)undoRef.current.turnEnd=cur;
     if(start && settings.manualMode){
       const opening=tasks({...actor,manualTurn:undefined},round).filter(t=>t.at==="start").map(t=>t.id);
       change(cur,c=>({...c,manualTurn:{round,done:[],opening}}));
@@ -5456,6 +5463,7 @@ export default function App() {
     setBranches([]);
     setFlowNodes([]);
     flowNodeSeqRef.current = 0;
+    setLineage({encounter:crypto.randomUUID(),branch:crypto.randomUUID()});
     setUndoStack([]);
     undoSeqRef.current = 0;
     undoRef.current = null;
@@ -5783,6 +5791,7 @@ export default function App() {
         return Math.max(max, m ? Number(m[1]) : 0);
       }, 0);
       // 旧快照引用的是上一场遭遇的撤回栈，读档时一并清空
+      setLineage({encounter:crypto.randomUUID(),branch:crypto.randomUUID()});
       setUndoStack([]);
       undoSeqRef.current = 0;
       undoRef.current = null;
@@ -6121,6 +6130,8 @@ export default function App() {
       if (saved.stage === "manage" || saved.stage === "run") setStage(saved.stage);
       const history=saved.undo??[];
       const ids=new Set(history.map(u=>u.id));
+      const prior=[...history].reverse().find(u=>u.damage)?.damage?.moment;
+      setLineage({encounter:prior?.encounter??crypto.randomUUID(),branch:crypto.randomUUID()});
       setUndoStack(history);
       undoSeqRef.current=Math.max(0,...ids);
       if(saved.diagnostics) restoreDiagnostics(saved.diagnostics);
@@ -6361,30 +6372,53 @@ export default function App() {
     auraView: auraView ? { attackerId: auraView.attackerId, radius: auraView.radius } : null,
   });
 
+  // Only the current main-window render can consume this capability, once.
+  const moment:Moment={...lineage,version:revision.current+1,round,phase,active:turnOrder[turnIndex]};
+  useLayoutEffect(()=>{
+    revision.current=moment.version;
+    liveMoment.current=moment;
+    return ()=>{liveMoment.current=null};
+  });
   return (
     <>
       <dialog onClose={()=>setViewBranches(false)} ref={branchViewer} aria-label="历史分支" style={{width:"min(760px,85vw)",maxHeight:"75vh",overflow:"auto",background:"#202638",color:"white",border:"1px solid #657290",borderRadius:10}}>
         <button style={{float:"right"}} onClick={()=>branchViewer.current?.close()}>关闭</button>
         {viewBranches && <BranchHistory branches={branches}/>}
       </dialog>
-      <QuickContext.Provider value={manual && !desk && !pendingAttack && !pendingEffect && !pendingOA && !startOrderPrompt && !zoneBuild && !aim && !effectMove && !pendingPlace && !teleportMode && !moveSessionRef.current ? {
+      <QuickContext.Provider value={manual && view==="battle" && stage==="run" && !initReview && !desk && !pendingAttack && !pendingEffect && !pendingOA && !startOrderPrompt && !zoneBuild && !aim && !effectMove && !pendingPlace && !teleportMode && !moveSessionRef.current ? {
+        moment,units:combatants,
         desk:cid=>setDesk(cid),
         undo:(()=>{
           const last=undoStack.at(-1);
           if(!last?.label.startsWith("快速记账 · ")||last.round!==round||last.activeCid!==turnOrder[turnIndex])return;
           return {cid:Object.keys(last.before)[0],label:last.label,run:()=>undoUnit(last.id)};
         })(),
-        record:(cid,mode,n)=>{
+        record:(cid,mode,n,entry,proof)=>{
+          if(liveMoment.current!==moment || moveSessionRef.current || undoRef.current)return false;
           const actor=combatants.find(c=>c.cid===cid);
-          if(!actor)return;
-          const next=previewHealth(actor,mode,n);
-          const label="快速记账 · "+tokenName(actor,combatants)+" · "+mode+" "+n+" · HP "+actor.hp+" → "+next.hp+
+          if(!actor || entry.amount!==n)return false;
+          const plan=mode==="伤害" && proof ?
+            prepareDamage(combatants,cid,moment,proof.operation.id,entry):undefined;
+          if(mode==="伤害" && (!plan || !proof || !claim(liveMoment,proof,plan.receipt,
+            id=>undoStack.some(u=>u.damage?.operation.id===id))))return false;
+          const next=plan?.next??previewHealth(actor,mode,n);
+          const type=plan?.receipt.type;
+          const prefix=type==="untyped"?"无类型":type?DAMAGE_TYPE_LABEL[type]:"";
+          const action=!plan?mode:entry.kind==="hpLoss"?"直接减生命":prefix+
+            (entry.kind==="raw"?"原伤 "+n+" → 修正后":"最终伤害");
+          const amount=plan?.receipt.result.parts[0]?.afterMods??n;
+          const label="快速记账 · "+tokenName(actor,combatants)+" · "+action+" "+amount+" · HP "+actor.hp+" → "+next.hp+
             (actor.tempHp!==next.tempHp?" · 临时 "+actor.tempHp+" → "+next.tempHp:"");
+          liveMoment.current=null;
           beginUndo(round,turnOrder[turnIndex],label);
+          const unit=undoRef.current as UndoUnit|null;
+          if(!unit)return false;
+          if(plan)unit.damage=plan.receipt;
           snapBefore(cid);
           patchCombatant(cid,()=>next);
           pushTurnLog(label,mode==="伤害"?"warn":"normal","action",turnOrder[turnIndex]??cid,{targetIds:[cid]});
           commitUndo();
+          return true;
         }
       }:null}>
       <MapTools.Provider value={{

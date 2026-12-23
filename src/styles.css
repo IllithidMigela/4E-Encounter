@@ -10785,7 +10785,7 @@ body.es-no-grid .es-cell {
 .es-token-menu { max-height:calc(100vh - 16px); overflow-y:auto }
 .quick-health { padding:3px 4px 8px; border-bottom:1px solid var(--md-sys-color-outline-variant); display:grid; gap:5px }
 .quick-health div { display:flex; gap:4px }
-.quick-health :is(button,input) { flex:1; min-width:0; border-radius:7px; padding:6px 3px; border:1px solid var(--md-sys-color-outline-variant); background:var(--md-sys-color-surface); color:inherit; font-size:12px }
+.quick-health :is(button,input,select) { flex:1; min-width:0; border-radius:7px; padding:6px 3px; border:1px solid var(--md-sys-color-outline-variant); background:var(--md-sys-color-surface); color:inherit; font-size:12px }
 .quick-health input { flex:1.6; padding-left:7px }
 .quick-health button[aria-pressed=true],.quick-health button:not([type]):enabled { background:var(--md-sys-color-primary); color:var(--md-sys-color-on-primary) }
 .quick-health button:disabled { opacity:.5 }
