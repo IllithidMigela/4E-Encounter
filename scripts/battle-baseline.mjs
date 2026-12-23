@@ -50,7 +50,9 @@ try {
   }
   const protect=process.argv.includes('--protect')
   const autoPause=process.argv.includes('--pause-auto')
-  const pause=autoPause||process.argv.includes('--pause')
+  const reaction=process.argv.includes('--reaction')
+  const skipReaction=process.argv.includes('--skip-reaction')
+  const pause=reaction||autoPause||process.argv.includes('--pause')
   const interrupt=pause||protect||process.argv.includes('--interrupt')
   if(interrupt){
     await page.evaluate(oppResolve=>localStorage.setItem('es.settings',JSON.stringify({auto:{trigger:{oppResolve}}})),autoPause)
@@ -59,6 +61,11 @@ try {
     combatants[1].attacks=[]
     combatants[2].pos={x:3,y:3}
     combatants[2].attacks=[{...attack,key:'bite',name:'反咬',kind:'immediate',trigger:'借机',range:'近战1',damageExpr:'5'}]
+  }
+  if(reaction){
+    combatants[2].attacks=[]
+    combatants[1].attacks=[{...attack,key:'reply',name:'回击',kind:'immediate',trigger:'被命中',damageExpr:'5'}]
+    attack.effectSpecs=[{kind:'condition',condition:'slowed'}]
   }
   if(protect){
     attack.range='远程 3'
@@ -96,11 +103,16 @@ try {
       if(!data)return null
       const [actor,target,enemy]=data.snapshot.combatants
       return {uses:[actor.powerUses?.ice??0,enemy.powerUses?.bite??0],hp:[actor.hp,target.hp,target.tempHp],
+        reply:target.powerUses?.reply??0,conditions:target.conditions,immediate:target.actionBudget?.immediate,
         pending:data.pause?.job.id,record:data.undo.at(-1)?.powerRecord}
     })
-    await token(0).click()
-    await page.locator('.estk-attack').first().click()
-    await token(1).click()
+    for(let attempt=0;attempt<8;attempt++){
+      await token(0).click()
+      await page.locator('.estk-attack').first().click()
+      await token(1).click()
+      if(!reaction || (await page.locator('button').filter({hasText:'应用（'}).first().innerText()).includes('1/1 命中'))break
+      await page.keyboard.press('Escape')
+    }
     const die=await page.locator('.es-settle-row-dice b').first().innerText()
     const apply=()=>page.locator('button').filter({hasText:'应用（'}).first().click()
     await apply()
@@ -115,9 +127,14 @@ try {
       await oa().locator('input[type=text]').fill('25')
     }
     await click('保存并暂停')
-    await page.getByText('借机裁决已保存，可以关闭窗口').waitFor({timeout:4000})
+    await page.getByText(reaction?'被命中反应已保存，可以关闭窗口':'借机裁决已保存，可以关闭窗口').waitFor({timeout:4000})
     const saved=await snapshot()
     assert.ok(saved.pending)
+    if(reaction){
+      assert.deepEqual(saved.hp,[40,36,0])
+      assert.equal(saved.reply,0)
+      assert.ok(!saved.conditions.includes('slowed'))
+    }
     assert.deepEqual(saved.uses,[1,0])
     const checks=await page.evaluate(async()=>{
       const {loadHotSession}=await import('/src/storage/hotSession.ts')
@@ -129,6 +146,8 @@ try {
         return checkPause(copy.pause,copy.snapshot,copy.undo,data.pause.auto)
       }
       return [
+        verify(d=>d.pause.version=d.pause.version===1?2:1),
+        verify(d=>{if(d.pause.version===2)d.snapshot.combatants[1].hp++;else d.pause.job.actor='unknown'}),
         verify(d=>d.pause.job.id='obsolete'),
         verify(d=>d.snapshot.combatants[0].powerUses.ice=0),
         verify(d=>d.pause.job.attack.targets[0].roll=99),
@@ -136,7 +155,7 @@ try {
         verify(d=>d.pause.auto.trigger.oppResolve=!d.pause.auto.trigger.oppResolve)
       ]
     })
-    assert.deepEqual(checks,[false,false,false,false,false])
+    assert.deepEqual(checks,Array(7).fill(false))
     await restart()
     await oa().waitFor({timeout:20000})
     assert.equal(await snapshot(),null)
@@ -147,8 +166,16 @@ try {
       assert.equal(await oa().locator('input[type=number]').inputValue(),'10')
       assert.equal(await oa().locator('input[type=text]').inputValue(),'25')
     }
-    await oa().locator('.es-settle-apply').click()
-    if(!autoPause){
+    if(skipReaction)await oa().getByRole('button',{name:/跳过/}).click()
+    else await oa().locator('.es-settle-apply').evaluate(el=>{el.click();el.click()})
+    if(reaction){
+      await page.getByText(/结算效果（1 个目标）/).click()
+      await page.waitForFunction(()=>window.__FIGHTFLOW_HOT__.save())
+      const effect=await snapshot()
+      assert.ok(effect.conditions.includes('slowed'))
+      assert.equal(effect.hp[1],36)
+      await page.keyboard.press('Control+z')
+    }else if(!autoPause){
       await page.getByText(/中断后复核（沿用原骰）/).first().waitFor()
       assert.equal(await page.locator('.es-settle-row-dice b').first().innerText(),die)
       await apply()
@@ -156,14 +183,22 @@ try {
     await page.waitForFunction(()=>window.__FIGHTFLOW_HOT__.save())
     const after=await snapshot()
     assert.equal(after.record.id,saved.pending)
-    assert.equal(after.hp[0],autoPause?(rolled==="1"?40:35):15)
-    assert.deepEqual(after.uses,[1,1])
+    assert.equal(after.hp[0],skipReaction?40:autoPause?(rolled==="1"?40:35):15)
+    assert.deepEqual(after.uses,[1,reaction?0:1])
+    if(reaction){
+      assert.equal(after.reply,skipReaction?0:1)
+      if(!skipReaction)assert.equal(after.immediate,false)
+      assert.equal(after.hp[1],36)
+      assert.ok(!after.conditions.includes('slowed'))
+    }
     await page.keyboard.press('Control+z')
     assert.ok(await page.evaluate(()=>window.__FIGHTFLOW_HOT__.save()))
     const restored=await snapshot()
     assert.deepEqual(restored.hp,[40,40,3])
     assert.deepEqual(restored.uses,[0,0])
     assert.equal(restored.record,undefined)
+    assert.equal(restored.reply,0)
+    assert.notEqual(restored.immediate,false)
     console.log('pause, restart, review and undo ok')
   }else if(interrupt){
     const state=()=>page.evaluate(async()=>{

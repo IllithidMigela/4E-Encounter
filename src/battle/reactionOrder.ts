@@ -27,10 +27,10 @@ function restoreReaction(dice:RollEvent[],key:string){
   return book;
 }
 
-export function matchesSavedReaction(p:OAProvoker,target:string,rolls:RollEvent[]|undefined,d20:number){
+export function matchesSavedReaction(p:OAProvoker,target:string,rolls:RollEvent[]|undefined,d20:number,kind:"reaction"|"power"){
   if(!rolls?.length)return false;
   try{
-    return restoreReaction(rolls,identity(p,target,"power")).current("攻击")?.total===d20;
+    return restoreReaction(rolls,identity(p,target,kind)).current("攻击")?.total===d20;
   }catch{return false}
 }
 

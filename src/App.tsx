@@ -126,7 +126,7 @@ import { CELL } from "./MapGrid";
 import { rotateBgAlignCW, rotateBgAlignCCW, type EncounterMeta, type EncounterSnapshot, type MapBgAlign } from "./battle/encounterLib";
 import { monsterKeyOf, resolveTeamColor, syncTeamTokenColors } from "./battle/monsterTeams";
 import { legacyPending, putEncounter, deleteEncounter, migrateLegacyEncounterLib } from "./storage/encounterDb";
-import {checkPause,type OADraft,type PowerJob,type PowerPause} from "./battle/powerPause";
+import {checkPause,type OADraft,type PowerJob,type HitReactionJob,type PowerPause} from "./battle/powerPause";
 import { saveHotSession, loadHotSession, clearHotSession } from "./storage/hotSession";
 import {
   hydrateSnapshotPortraits,
@@ -557,7 +557,7 @@ export default function App() {
   /** 放置期校验失败的红标格（如非法墙格），批 2b-4 */
   const [invalidZoneCell, setInvalidZoneCell] = useState<string | null>(null);
   // 借机预判（批 2-3）：检测命中弹统一结算条；oaDeferredRef 存「结算后要执行」的闭包（移动落子 / 原攻击结算）
-  const [pendingOA, setPendingOA] = useState<{ job?:PowerJob; restored?:OADraft; protecting?:boolean; protectedOnce?:boolean; kind: "move" | "power" | "reaction"; mover: Combatant; provokers: OAProvoker[] } | null>(null);
+  const [pendingOA, setPendingOA] = useState<{ job?:PowerJob|HitReactionJob; restored?:OADraft; protecting?:boolean; protectedOnce?:boolean; kind: "move" | "power" | "reaction"; mover: Combatant; provokers: OAProvoker[] } | null>(null);
   const liveAttack=useRef<typeof pendingAttack>(null);
   useLayoutEffect(()=>{
     liveAttack.current=pendingAttack;
@@ -4178,6 +4178,36 @@ export default function App() {
     [round, beginUndo, snapBefore, commitUndo, pushTurnLog, onCombatantDied, settings.auto.life.damageMods, settings.auto.turn.actionBudget, combatants, updateWorld],
   );
 
+  // Both live and restored hit reactions continue here, after damage and action costs.
+  const finishAttack=useCallback((attacker:Combatant,r:AttackResolution)=>{
+    commitUndo();
+    setPendingAttack(null);
+    // 攻击命中 + 含推拉滑 → 进入强制移动方向模式（仅命中目标，批 1-8）；无推拉滑 → 直接语义化挂载效果
+    // 批 4-4a-3：物体不参与强制移动/状态挂载（墙/陷阱不可被推拉、不受状态影响）
+    const hitCids = r.targets.filter((t) => t.hit && !isObjectCid(t.cid)).map((t) => t.cid);
+    const missCids = r.targets.filter((t) => !t.hit && !isObjectCid(t.cid)).map((t) => t.cid);
+    // 4e 分段语义：命中/失手段按命中与否生效，效果段恒生效（when 缺省 = 命中&未命中都挂载）
+    // 阶段 0 重构：效果段拆分由纯函数算出（battle/resolve.splitAttackSpecs）
+    const { hitSpecs, missSpecs, fmSpecs } = splitAttackSpecs(r.attack.effectSpecs ?? []);
+    if (fmSpecs.length > 0 && hitCids.length > 0) {
+      setEffectMove({ attackerId: attacker.cid, attack: r.attack, moved: [], mover: null, hitOnly: hitCids, origPts: {} });
+    } else if (hitCids.length > 0 && hitSpecs.length > 0) {
+      afterResolveApplyEffects(attacker, r.attack, hitCids, hitSpecs);
+    }
+    // 未命中但含恒生效/失手段效果 → 仍挂载（如 效果：标记，未命中也生效）
+    if (missCids.length > 0 && missSpecs.length > 0) {
+      afterResolveApplyEffects(attacker, r.attack, missCids, missSpecs);
+    }
+  },[commitUndo,afterResolveApplyEffects]);
+
+  useLayoutEffect(()=>{
+    if(pendingOA?.kind!=="reaction" || !pendingOA.restored || !pendingOA.job)return;
+    const {mover,job}=pendingOA;
+    oaDeferredRef.current=()=>{
+      if(undoRef.current?.powerRecord?.id===job.id)finishAttack(mover,job.attack);
+    };
+  },[pendingOA,finishAttack]);
+
   /** 攻击结算主体（批 2-3：handleResolve 的 defer 目标；威能借机先独立结算后再进入此函数） */
   const resolveAttackBody = useCallback(
     (r: AttackResolution, interrupted = false) => {
@@ -4408,26 +4438,7 @@ export default function App() {
       }
       // 批 7：被命中反应检测——伤害结算后，对每个命中且存活的 victim 检测其 immediate「被命中」威能；
       // 有则挂 reaction 结算条（复用借机结算条机制），DM 应用/跳过后再继续尾部（commitUndo / 效果挂载）
-      const tail = () => {
-        commitUndo();
-        setPendingAttack(null);
-        // 攻击命中 + 含推拉滑 → 进入强制移动方向模式（仅命中目标，批 1-8）；无推拉滑 → 直接语义化挂载效果
-        // 批 4-4a-3：物体不参与强制移动/状态挂载（墙/陷阱不可被推拉、不受状态影响）
-        const hitCids = r.targets.filter((t) => t.hit && !isObjectCid(t.cid)).map((t) => t.cid);
-        const missCids = r.targets.filter((t) => !t.hit && !isObjectCid(t.cid)).map((t) => t.cid);
-        // 4e 分段语义：命中/失手段按命中与否生效，效果段恒生效（when 缺省 = 命中&未命中都挂载）
-        // 阶段 0 重构：效果段拆分由纯函数算出（battle/resolve.splitAttackSpecs）
-        const { hitSpecs, missSpecs, fmSpecs } = splitAttackSpecs(r.attack.effectSpecs ?? []);
-        if (fmSpecs.length > 0 && hitCids.length > 0) {
-          setEffectMove({ attackerId: attacker.cid, attack: r.attack, moved: [], mover: null, hitOnly: hitCids, origPts: {} });
-        } else if (hitCids.length > 0 && hitSpecs.length > 0) {
-          afterResolveApplyEffects(attacker, r.attack, hitCids, hitSpecs);
-        }
-        // 未命中但含恒生效/失手段效果 → 仍挂载（如 效果：标记，未命中也生效）
-        if (missCids.length > 0 && missSpecs.length > 0) {
-          afterResolveApplyEffects(attacker, r.attack, missCids, missSpecs);
-        }
-      };
+      const tail=()=>finishAttack(attacker,r);
       if (settings.auto.trigger.oppDetect) {
         // 阶段 0 重构：被命中反应收集由纯函数算出（battle/resolve.collectHitReactions），仅统计存活命中者
         // P0-4：失手半伤不算「被命中」，不触发被命中反应
@@ -4437,13 +4448,20 @@ export default function App() {
         ).filter(p=>!pendingAttack.responses?.some(x=>x.cid===p.enemyCid && x.slot==="immediate"));
         if (reactions.length > 0) {
           oaDeferredRef.current = tail;
-          setPendingOA({ kind: "reaction", mover: attacker, provokers: reactions });
+          const target=hurt.length===1?hurt[0].c:undefined;
+          const before=target && undoRef.current?.before[target.cid];
+          const job:HitReactionJob|undefined=record && target && before && target.cid!==attacker.cid
+            ?{id:record.id,actor:attacker.cid,attack:r,applied:{
+              target:target.cid,hp:target.hp,tempHp:target.tempHp,
+              hpLoss:before.hp-target.hp,absorbed:before.tempHp-target.tempHp}}
+            :undefined;
+          setPendingOA({ kind: "reaction", mover: attacker, provokers: reactions,job });
           return;
         }
       }
       tail();
     },
-    [combatants, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
+    [finishAttack,combatants, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
   );
 
   useEffect(() => {
@@ -6193,7 +6211,7 @@ export default function App() {
   // 桌面外壳（Electron）在 reloadIgnoringCache 之前调用 window.__FIGHTFLOW_HOT__.save()，
   // 把当前遭遇、当前条目、阶段与战斗日志写进 IndexedDB；页面重新挂载、数据就绪后读回来。
   // 这样「改代码 → 重新构建 → 自动刷新」不用重开软件，也不用怕丢掉正在打的这场遭遇。
-  const canPause=!!(pendingOA?.kind==="power" && !pendingOA.protecting && pendingOA.job &&
+  const canPause=!!(pendingOA && pendingOA.kind!=="move" && !pendingOA.protecting && pendingOA.job &&
     pendingAttack && !pendingAttack.review && !pendingAttack.responses?.length && !pendingAttack.anchor &&
     !pendingAttack.footprint && !pendingOA.job.attack.isEffect && pendingOA.job.attack.targets.length===1 &&
     !isObjectCid(pendingOA.job.attack.targets[0].cid) && pendingOA.job.attack.dice?.length &&
@@ -6231,7 +6249,9 @@ export default function App() {
     pausing.current=true;
     const {rangeText,forced,coverByTarget,flankByTarget,concealByTarget}=pendingAttack;
     try{
-      const saved=await hotSaveRef.current({version:1,draft,unit,job:pendingOA.job,auto:settings.auto,
+      const job=pendingOA.job;
+      const continuation="applied" in job?{version:2 as const,job}:{version:1 as const,job};
+      const saved=await hotSaveRef.current({...continuation,draft,unit,auto:settings.auto,
         protectedOnce:pendingOA.protectedOnce,provokers:pendingOA.provokers,
         frame:{rangeText,forced,coverByTarget,flankByTarget,concealByTarget}});
       if(saved){setPaused(true);return true}
@@ -6251,7 +6271,7 @@ export default function App() {
       const pause=saved.pause;
       if(pause){
         if(saved.stage!=="run" || manual || !checkPause(pause,saved.snapshot,saved.undo??[],settings.auto)){
-          window.alert("暂停的借机裁决与当前设置或战场记录不一致。原存档已保留，请恢复原自动化设置后重新打开。");
+          window.alert("暂停的裁决与当前设置或战场记录不一致。原存档已保留，请恢复原自动化设置后重新打开。");
           return;
         }
         // Only the window that consumes this exact revision may resume the declaration.
@@ -6282,10 +6302,10 @@ export default function App() {
         const {job,unit,frame,protectedOnce,provokers,draft}=pause;
         const mover=(saved.snapshot as {combatants:Combatant[]}).combatants.find(c=>c.cid===job.actor)!;
         undoRef.current=unit;
-        armPower(job);
+        if(pause.version===1)armPower(pause.job);
         setPendingAttack({...frame,attack:job.attack.attack,attackerId:job.actor,targetIds:job.attack.targets.map(t=>t.cid)});
-        setPendingOA({kind:"power",mover,provokers,job,protectedOnce,restored:draft});
-        pushLog("已恢复借机裁决，原攻击骰值与已付次数保留。","normal");
+        setPendingOA({kind:pause.version===2?"reaction":"power",mover,provokers,job,protectedOnce,restored:draft});
+        pushLog(pause.version===2?"已恢复被命中反应，原攻击伤害已结算。":"已恢复借机裁决，原攻击骰值与已付次数保留。","normal");
       }else{
         void clearHotSession(saved);
         pushLog("界面已刷新，遭遇状态已从热存档恢复。", "normal");
@@ -6530,7 +6550,7 @@ export default function App() {
     return ()=>{liveMoment.current=null};
   });
   if(paused)return <div className="es-overlay"><section className="es-dialog" style={{padding:24,maxWidth:420}} role="status">
-    <strong>借机裁决已保存，可以关闭窗口</strong>
+    <strong>{pendingOA?.kind==="reaction"?"被命中反应":"借机裁决"}已保存，可以关闭窗口</strong>
     <p>下次在本机同一应用或浏览器打开时，自动恢复这次裁决。请只在一个窗口继续。</p>
     <button className="md-btn" onClick={()=>window.location.reload()}>现在继续</button>
   </section></div>;

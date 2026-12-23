@@ -115,7 +115,7 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
     </form>
   </div>;
 
-  if(saving)return <div className="es-overlay"><div className="es-dialog" role="status">正在保存借机裁决，请稍候…</div></div>;
+  if(saving)return <div className="es-overlay"><div className="es-dialog" role="status">正在保存裁决，请稍候…</div></div>;
   const title =
     kind === "move"
       ? `移动离开威胁格：${mover.name} 被 ${provokers.length} 名敌人借机攻击${provokers.length > 1 ? "（用 ▲▼ 决定结算顺序）" : ""}`
@@ -132,6 +132,7 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
           <div className="es-settle-power">
             <span className="es-settle-name">{kind === "reaction" ? "⚔ 被命中反应" : "⚔ 借机攻击"}</span>
             <span className="es-settle-range">{title}</span>
+            {kind==="reaction" && <small>原攻击伤害已结算，反应结束后继续处理附加效果。</small>}
             {declared && <small>原威能已用 {declared.after}/{declared.limit} 次，继续不重复扣次，中断不返还</small>}
           </div>
           <div className={"es-settle-status" + (anyHit ? " hit" : "")}>
