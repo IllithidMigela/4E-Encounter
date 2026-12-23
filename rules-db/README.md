@@ -1,5 +1,7 @@
 # 通用规则参考库
 
+战斗 AI 协作者请先看[协作讨论稿](战斗AI协作讨论稿.md)。可运行 `node --test scripts/rules-reference.test.mjs` 验证离线重建与查询。
+
 仓库包含 [SQLite 参考库](rules.sqlite)、[规则正文](source/通用规则依据.md)、[疑点说明](source/十二个规则疑点详解.md)和[生成工具](../scripts/rules-reference.mjs)。克隆 develop 后可直接只读查询，无需原书或模型。外部贡献请通过 Fork 和 Pull Request 提交，由项目负责人审批合并。
 
 在仓库根目录使用 Node 22.13 或更新版本。默认从 source 下五份 Markdown 和一份 CSV 重建。可在 build 后追加自定义源目录。请修改源表后再生成数据库。重建会替换当前库，校验失败时事务回滚。源码行号指向此版本的快照。
