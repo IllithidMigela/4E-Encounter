@@ -19,7 +19,7 @@
     "mobile:build": "node mobile/build.mjs",
     "mobile:apk": "node mobile/build.mjs --apk",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
+    "test": "node --test scripts/rules-reference.test.mjs && vitest run --exclude scripts/rules-reference.test.mjs",
     "copy-data": "node scripts/copy-data.mjs",
     "4ebuild:sync": "node scripts/sync-4ebuild.mjs",
     "rules:build": "node scripts/build-rules.mjs",
