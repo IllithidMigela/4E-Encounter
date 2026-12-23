@@ -9,7 +9,11 @@ import { parseDiceExpr } from "../dice";
 import type {ProtectionChoice} from "./protection";
 import {sameTeam} from "../engine";
 
+import type {OADraft} from "./powerPause";
+
 interface Props {
+  restored?:OADraft;
+  onPause?:(draft:OADraft)=>Promise<boolean>;
   previewProtection?:(choice:Omit<ProtectionChoice,"reason">)=>string;
   onProtect?: (choice:ProtectionChoice)=>string | undefined;
   declared?:{after:number;limit:number};
@@ -29,14 +33,14 @@ interface Props {
   onCancel: () => void;
 }
 
-export default function OABar({ previewProtection,declared,onProtect,kind, mover, provokers, ctx, autoResolve, enforceBudget, onApply, onSkip, onCancel }: Props) {
-  const [declined, setDeclined] = useState<number[]>([]);
-  const [autoResults, setAutoResults] = useState<OAResult[] | null>(null);
+export default function OABar({ restored,onPause,previewProtection,declared,onProtect,kind, mover, provokers, ctx, autoResolve, enforceBudget, onApply, onSkip, onCancel }: Props) {
+  const [declined, setDeclined] = useState<number[]>(restored?.declined??[]);
+  const [autoResults, setAutoResults] = useState<OAResult[] | null>(restored?.autoResults??null);
   // 多触发排序：多个借机/反应同时发生，由 DM 决定结算顺序（▲/▼ 调整，应用时按此顺序写入）
-  const [order, setOrder] = useState<number[]>(() => provokers.map((_, i) => i));
+  const [order, setOrder] = useState<number[]>(() => restored?.order??provokers.map((_, i) => i));
   // 手填值按原始序号保存。
-  const [manualD20, setManualD20] = useState<Record<string, string>>({});
-  const [manualDmg, setManualDmg] = useState<Record<string, string>>({});
+  const [manualD20, setManualD20] = useState<Record<string, string>>(restored?.manualD20??{});
+  const [manualDmg, setManualDmg] = useState<Record<string, string>>(restored?.manualDmg??{});
 
   const ordered = useMemo(
     () => order.map((i) => provokers[i]).filter((p): p is OAProvoker => !!p),
@@ -70,6 +74,8 @@ export default function OABar({ previewProtection,declared,onProtect,kind, mover
     else onApply(results);
   }
 
+  const [saving,setSaving]=useState(false);
+  const [failed,setFailed]=useState(false);
   const [protecting,setProtecting]=useState(false);
   const [error,setError]=useState("");
   const byId=new Map(ctx.combatants.map(c=>[c.cid,c]));
@@ -109,6 +115,7 @@ export default function OABar({ previewProtection,declared,onProtect,kind, mover
     </form>
   </div>;
 
+  if(saving)return <div className="es-overlay"><div className="es-dialog" role="status">正在保存借机裁决，请稍候…</div></div>;
   const title =
     kind === "move"
       ? `移动离开威胁格：${mover.name} 被 ${provokers.length} 名敌人借机攻击${provokers.length > 1 ? "（用 ▲▼ 决定结算顺序）" : ""}`
@@ -210,8 +217,15 @@ export default function OABar({ previewProtection,declared,onProtect,kind, mover
           )}
         </div>
 
+        {failed && <div role="alert">未能保存，请继续裁决，暂勿关闭。请检查是否已有暂停中的遭遇。</div>}
         <div className="es-settle-actions">
           <div className="es-settle-actions-left">
+            {onPause && <button className="es-settle-manual" onClick={async()=>{
+              setSaving(true);
+              if(!await onPause({order,declined,manualDmg,manualD20,autoResults})){
+                setSaving(false);setFailed(true);
+              }
+            }}>保存并暂停</button>}
             <button disabled={!!autoResults} className="es-settle-manual" onClick={() => onSkip()}>跳过（DM 裁决）</button>
           </div>
           <div className="es-settle-actions-right">

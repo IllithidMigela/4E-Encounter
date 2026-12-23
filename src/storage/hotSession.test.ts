@@ -1,10 +1,21 @@
 import "fake-indexeddb/auto";
 import { describe, expect, it } from "vitest";
-import { clearHotSession, loadHotSession, saveHotSession } from "./hotSession";
+import { type HotSession, clearHotSession, loadHotSession, saveHotSession } from "./hotSession";
 
 // 热重载热存档：刷新前写入、刷新后读回、恢复后删除。
 // 只要这条链路断了，改代码触发的自动刷新就会让正在打的遭遇归零。
 describe("热重载热存档（IndexedDB）", () => {
+  it("待裁决存档不可被其他窗口覆盖，同一版本只能成功取走一次",async()=>{
+    const session:HotSession={stage:"run",savedAt:1,snapshot:{version:1},log:[],currentEnc:null,
+      pause:{version:1} as HotSession["pause"]}
+    expect(await saveHotSession(session)).toBe(true)
+    const current=await loadHotSession()
+    expect(await saveHotSession({...session,pause:undefined})).toBe(false)
+    expect(await loadHotSession()).toEqual(current)
+    const claims=await Promise.all([clearHotSession(current!),clearHotSession(current!)])
+    expect(claims.filter(Boolean)).toHaveLength(1)
+    expect(await loadHotSession()).toBeNull()
+  })
   it("写入后可原样读回（含快照/条目/阶段/日志）", async () => {
     const session = {
       savedAt: Date.now(),

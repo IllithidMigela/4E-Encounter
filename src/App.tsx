@@ -126,6 +126,7 @@ import { CELL } from "./MapGrid";
 import { rotateBgAlignCW, rotateBgAlignCCW, type EncounterMeta, type EncounterSnapshot, type MapBgAlign } from "./battle/encounterLib";
 import { monsterKeyOf, resolveTeamColor, syncTeamTokenColors } from "./battle/monsterTeams";
 import { legacyPending, putEncounter, deleteEncounter, migrateLegacyEncounterLib } from "./storage/encounterDb";
+import {checkPause,type OADraft,type PowerJob,type PowerPause} from "./battle/powerPause";
 import { saveHotSession, loadHotSession, clearHotSession } from "./storage/hotSession";
 import {
   hydrateSnapshotPortraits,
@@ -556,7 +557,7 @@ export default function App() {
   /** 放置期校验失败的红标格（如非法墙格），批 2b-4 */
   const [invalidZoneCell, setInvalidZoneCell] = useState<string | null>(null);
   // 借机预判（批 2-3）：检测命中弹统一结算条；oaDeferredRef 存「结算后要执行」的闭包（移动落子 / 原攻击结算）
-  const [pendingOA, setPendingOA] = useState<{ protecting?:boolean; protectedOnce?:boolean; kind: "move" | "power" | "reaction"; mover: Combatant; provokers: OAProvoker[] } | null>(null);
+  const [pendingOA, setPendingOA] = useState<{ job?:PowerJob; restored?:OADraft; protecting?:boolean; protectedOnce?:boolean; kind: "move" | "power" | "reaction"; mover: Combatant; provokers: OAProvoker[] } | null>(null);
   const liveAttack=useRef<typeof pendingAttack>(null);
   useLayoutEffect(()=>{
     liveAttack.current=pendingAttack;
@@ -569,7 +570,12 @@ export default function App() {
   },[pendingOA]);
   const oaDeferredRef = useRef<((results: OAResult[] | null) => void) | null>(null);
   // 保存已经确认的检定。等待最新世界提交后只消费一次，不重新打开攻击骰面板。
-  const resumePower = useRef<{ id:string; attack: AttackResolution; actor: string; basis:Map<string,string> } | null>(null);
+  const resumePower = useRef<PowerJob|null>(null);
+  const [paused,setPaused]=useState(false);
+  const pausing=useRef(false);
+  const armPower=useCallback((job:PowerJob)=>{
+    oaDeferredRef.current=()=>{resumePower.current=job};
+  },[]);
   // 批 4-4a-2：召唤兽绑定召出者模式——bindTarget=待绑定的召唤兽 cid；激活时点棋子绑定、点空格取消
   const [bindTarget, setBindTarget] = useState<string | null>(null);
   // 批 6f：守护者绑定主人模式——bindMaster=待绑定的守护者 cid；激活时点棋子设置为主人、点空格取消
@@ -4640,14 +4646,15 @@ export default function App() {
         if (oaPlan.length > 0) {
           const involved=new Set([attacker.cid,...r.targets.map(t=>t.cid)]);
           const basis=new Map(combatants.filter(c=>involved.has(c.cid)).map(c=>[c.cid,attackBasis(c)]));
-          oaDeferredRef.current = () => { resumePower.current = { id,attack:r, actor:attacker.cid,basis }; };
-          setPendingOA({ kind: "power", mover: attacker, provokers: oaPlan });
+          const job={id,attack:r,actor:attacker.cid,basis};
+          armPower(job);
+          setPendingOA({ kind: "power", mover: attacker, provokers: oaPlan,job });
           return;
         }
       }
       resolveAttackBody(r);
     },
-    [pendingAttack, combatants, settings, mapCols, mapRows, obstacles, applyOaTo, resolveAttackBody, filterTriggersByEconomy, pushLog, beginUndo, snapBefore, patchCombatant, round, pushTurnLog],
+    [armPower,pendingAttack, combatants, settings, mapCols, mapRows, obstacles, applyOaTo, resolveAttackBody, filterTriggersByEconomy, pushLog, beginUndo, snapBefore, patchCombatant, round, pushTurnLog],
   );
 
   /** 批 2-3：借机结算条回调——应用（结算伤害 + 继续原动作）/ 跳过（DM 裁决，继续原动作）/ 取消（放弃原动作） */
@@ -4716,7 +4723,7 @@ export default function App() {
     pushTurnLog("保护后复核：原借机 "+pendingOA.provokers.length+" 项，仍有效 "+retained.length+" 项。",
       "normal","interrupt",pendingOA.mover.cid);
     if(actor && retained.length){
-      setPendingOA({...pendingOA,protecting:false,mover:actor,provokers:retained});
+      setPendingOA({...pendingOA,restored:undefined,protecting:false,mover:actor,provokers:retained});
     }else{
       const resume=oaDeferredRef.current;
       oaDeferredRef.current=null;
@@ -6186,15 +6193,21 @@ export default function App() {
   // 桌面外壳（Electron）在 reloadIgnoringCache 之前调用 window.__FIGHTFLOW_HOT__.save()，
   // 把当前遭遇、当前条目、阶段与战斗日志写进 IndexedDB；页面重新挂载、数据就绪后读回来。
   // 这样「改代码 → 重新构建 → 自动刷新」不用重开软件，也不用怕丢掉正在打的这场遭遇。
-  const hotSaveRef = useRef<() => Promise<boolean>>(async () => false);
+  const canPause=!!(pendingOA?.kind==="power" && !pendingOA.protecting && pendingOA.job &&
+    pendingAttack && !pendingAttack.review && !pendingAttack.responses?.length && !pendingAttack.anchor &&
+    !pendingAttack.footprint && !pendingOA.job.attack.isEffect && pendingOA.job.attack.targets.length===1 &&
+    !isObjectCid(pendingOA.job.attack.targets[0].cid) && pendingOA.job.attack.dice?.length &&
+    undoRef.current?.powerRecord?.charges.some(c=>c.role==="original") && !manual && stage==="run");
+  const hotSaveRef = useRef<(pause?:PowerPause) => Promise<boolean>>(async () => false);
   useEffect(() => {
-    hotSaveRef.current = async () => {
-      // 尚未提交的动作含回调、路径或待确认骰值，无法从世界快照还原。
-      if (initReview || libraryBusy.current || moveSessionRef.current || oaDeferredRef.current || resumePower.current || undoRef.current || pendingOA ||
-          pendingAttack || pendingEffect || effectMove || zoneBuild || startOrderPrompt || notices.length) return false;
+    hotSaveRef.current = async (pause) => {
+      if (initReview || libraryBusy.current || moveSessionRef.current || resumePower.current ||
+          pendingEffect || effectMove || zoneBuild || startOrderPrompt || notices.length) return false;
+      if(!pause && (oaDeferredRef.current || undoRef.current || pendingOA || pendingAttack))return false;
+      const snapshot=buildSnapshot();
+      if(pause && !checkPause(pause,snapshot,undoStack,settings.auto))return false;
       return saveHotSession({
-        savedAt: Date.now(),
-        snapshot: buildSnapshot(),
+        savedAt: Date.now(),pause,snapshot,
         undo: undoStack, diagnostics: diagnosticSnapshot(),
         links: flowNodes.map(n=>[n.id,n.undoUnitId]),
         currentEnc,
@@ -6202,7 +6215,7 @@ export default function App() {
         log,
       });
     };
-  }, [undoStack,flowNodes,initReview, buildSnapshot, currentEnc, stage, log, pendingOA, pendingAttack, pendingEffect, effectMove, zoneBuild, startOrderPrompt, notices]);
+  }, [settings.auto,undoStack,flowNodes,initReview, buildSnapshot, currentEnc, stage, log, pendingOA, pendingAttack, pendingEffect, effectMove, zoneBuild, startOrderPrompt, notices]);
 
   useEffect(() => {
     window.__FIGHTFLOW_HOT__ = { save: () => hotSaveRef.current() };
@@ -6210,6 +6223,22 @@ export default function App() {
       delete window.__FIGHTFLOW_HOT__;
     };
   }, []);
+
+  async function pausePower(draft:OADraft){
+    const unit=undoRef.current;
+    if(!canPause || pausing.current || !pendingOA?.job || !pendingAttack || !unit ||
+      pendingOA!==liveOA.current || pendingAttack!==liveAttack.current || !oaDeferredRef.current)return false;
+    pausing.current=true;
+    const {rangeText,forced,coverByTarget,flankByTarget,concealByTarget}=pendingAttack;
+    try{
+      const saved=await hotSaveRef.current({version:1,draft,unit,job:pendingOA.job,auto:settings.auto,
+        protectedOnce:pendingOA.protectedOnce,provokers:pendingOA.provokers,
+        frame:{rangeText,forced,coverByTarget,flankByTarget,concealByTarget}});
+      if(saved){setPaused(true);return true}
+    }catch{/* keep the open decision on storage failure */}
+    pausing.current=false;
+    return false;
+  }
 
   const hotRestoreStartedRef = useRef(false);
   useEffect(() => {
@@ -6219,13 +6248,29 @@ export default function App() {
     void (async () => {
       const saved = await loadHotSession();
       if (!saved) return;
-      if (!applyEncounterData(saved.snapshot as ParsedEncounter)) return;
+      const pause=saved.pause;
+      if(pause){
+        if(saved.stage!=="run" || manual || !checkPause(pause,saved.snapshot,saved.undo??[],settings.auto)){
+          window.alert("暂停的借机裁决与当前设置或战场记录不一致。原存档已保留，请恢复原自动化设置后重新打开。");
+          return;
+        }
+        // Only the window that consumes this exact revision may resume the declaration.
+        if(!await clearHotSession(saved)){
+          window.alert("无法取得这笔裁决，请检查是否已在其他窗口恢复。");
+          return;
+        }
+      }
+      if (!applyEncounterData(saved.snapshot as ParsedEncounter)){
+        if(pause)await saveHotSession(saved);
+        return;
+      }
       if (saved.currentEnc) setCurrentEnc(saved.currentEnc);
       if (saved.stage === "manage" || saved.stage === "run") setStage(saved.stage);
       const history=saved.undo??[];
       const ids=new Set(history.map(u=>u.id));
+      if(pause)ids.add(pause.unit.id);
       const latest=[...history].reverse().find(u=>u.damage || u.powerRecord);
-      const prior=latest?.damage?.moment??latest?.powerRecord?.moment;
+      const prior=pause?.unit.powerRecord?.moment??latest?.damage?.moment??latest?.powerRecord?.moment;
       setLineage({encounter:prior?.encounter??crypto.randomUUID(),branch:crypto.randomUUID()});
       setUndoStack(history);
       undoSeqRef.current=Math.max(0,...ids);
@@ -6233,10 +6278,20 @@ export default function App() {
       const links=new Map(saved.links);
       setFlowNodes(nodes=>nodes.map(n=>({...n,undoUnitId:links.get(n.id)})));
       if (Array.isArray(saved.log)) setLog((saved.log as LogEntry[]).map(e=>({...e,id:makeLog("").id,undo:e.undo && ids.has(e.undo)?e.undo:undefined})));
-      void clearHotSession(saved);
-      pushLog("界面已刷新，遭遇状态已从热存档恢复。", "normal");
+      if(pause){
+        const {job,unit,frame,protectedOnce,provokers,draft}=pause;
+        const mover=(saved.snapshot as {combatants:Combatant[]}).combatants.find(c=>c.cid===job.actor)!;
+        undoRef.current=unit;
+        armPower(job);
+        setPendingAttack({...frame,attack:job.attack.attack,attackerId:job.actor,targetIds:job.attack.targets.map(t=>t.cid)});
+        setPendingOA({kind:"power",mover,provokers,job,protectedOnce,restored:draft});
+        pushLog("已恢复借机裁决，原攻击骰值与已付次数保留。","normal");
+      }else{
+        void clearHotSession(saved);
+        pushLog("界面已刷新，遭遇状态已从热存档恢复。", "normal");
+      }
     })();
-  }, [ready, applyEncounterData, pushLog]);
+  }, [ready, applyEncounterData, pushLog,manual,settings.auto,armPower]);
 
   /** 封存：清空瞬时状态、当前遭遇存入存档库、返回管理阶段 */
   const endEncounter = useCallback(async () => {
@@ -6474,6 +6529,11 @@ export default function App() {
     liveMoment.current=moment;
     return ()=>{liveMoment.current=null};
   });
+  if(paused)return <div className="es-overlay"><section className="es-dialog" style={{padding:24,maxWidth:420}} role="status">
+    <strong>借机裁决已保存，可以关闭窗口</strong>
+    <p>下次在本机同一应用或浏览器打开时，自动恢复这次裁决。请只在一个窗口继续。</p>
+    <button className="md-btn" onClick={()=>window.location.reload()}>现在继续</button>
+  </section></div>;
   return (
     <>
       <dialog onClose={()=>setViewBranches(false)} ref={branchViewer} aria-label="历史分支" style={{width:"min(760px,85vw)",maxHeight:"75vh",overflow:"auto",background:"#202638",color:"white",border:"1px solid #657290",borderRadius:10}}>
@@ -7019,6 +7079,8 @@ export default function App() {
       {/* 借机结算条（批 2-3）：移动/威能借机检测命中后弹出，DM 应用/跳过/取消后再继续原动作 */}
       {pendingOA && !pendingOA.protecting && (
         <OABar
+          restored={pendingOA.restored}
+          onPause={canPause?pausePower:undefined}
           declared={pendingOA.kind==="power" ? undoRef.current?.powerRecord?.charges.find(c=>c.role==="original") : undefined}
           previewProtection={previewProtection}
           onProtect={pendingOA.kind==="power" && !pendingOA.protectedOnce ? protectMover : undefined}

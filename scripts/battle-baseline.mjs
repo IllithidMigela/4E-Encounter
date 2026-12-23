@@ -15,12 +15,13 @@ const url = server.resolvedUrls.local[0]
 const dir = await mkdtemp(join(tmpdir(),'fightflow-baseline-'))
 let app
 try {
-  app = desktop ? await _electron.launch({
+  const launchDesktop=()=>_electron.launch({
     executablePath:createRequire(import.meta.url)('electron'),
     args:['--user-data-dir='+dir, 'desktop/main.cjs'],
     env:{...process.env,PORTABLE_EXECUTABLE_DIR:dir,FIGHTFLOW_DEV_URL:url}
-  }) : await chromium.launch({channel:'msedge'})
-  const page = desktop ? await app.firstWindow() : await app.newPage({viewport:{width:1600,height:960}})
+  })
+  app = desktop ? await launchDesktop() : await chromium.launch({channel:'msedge'})
+  let page = desktop ? await app.firstWindow() : await (await app.newContext({viewport:{width:1600,height:960}})).newPage()
   if(desktop) assert.equal(await app.evaluate(({app})=>app.getPath('userData')),join(dir,'4E-FightFlow-Data'))
   else await page.goto(url)
   page.setDefaultTimeout(10000)
@@ -48,9 +49,11 @@ try {
     attack.freq='每遭遇2次'
   }
   const protect=process.argv.includes('--protect')
-  const interrupt=protect||process.argv.includes('--interrupt')
+  const autoPause=process.argv.includes('--pause-auto')
+  const pause=autoPause||process.argv.includes('--pause')
+  const interrupt=pause||protect||process.argv.includes('--interrupt')
   if(interrupt){
-    await page.evaluate(()=>localStorage.setItem('es.settings',JSON.stringify({auto:{trigger:{oppResolve:false}}})))
+    await page.evaluate(oppResolve=>localStorage.setItem('es.settings',JSON.stringify({auto:{trigger:{oppResolve}}})),autoPause)
     await page.reload()
     attack.freq='每遭遇2次'
     combatants[1].attacks=[]
@@ -70,7 +73,99 @@ try {
   await page.getByText('加载怪物数据…').waitFor({state:'hidden',timeout:30000})
   await page.locator('.es-token').first().waitFor()
   const token=i=>page.locator('.es-token').filter({hasText:combatants[i].name})
-  if(interrupt){
+  if(pause){
+    const restart=async()=>{
+      if(desktop){
+        await app.close()
+        app=await launchDesktop()
+        page=await app.firstWindow()
+        assert.equal(await app.evaluate(({app})=>app.getPath('userData')),join(dir,'4E-FightFlow-Data'))
+      }else{
+        const previous=page
+        page=await previous.context().newPage()
+        await previous.close()
+        await page.goto(url)
+      }
+      page.setDefaultTimeout(10000)
+      page.on('pageerror',e=>errors.push(e.message))
+      page.on('dialog',d=>{errors.push(d.message());return d.accept()})
+    }
+    const snapshot=()=>page.evaluate(async()=>{
+      const {loadHotSession}=await import('/src/storage/hotSession.ts')
+      const data=await loadHotSession()
+      if(!data)return null
+      const [actor,target,enemy]=data.snapshot.combatants
+      return {uses:[actor.powerUses?.ice??0,enemy.powerUses?.bite??0],hp:[actor.hp,target.hp,target.tempHp],
+        pending:data.pause?.job.id,record:data.undo.at(-1)?.powerRecord}
+    })
+    await token(0).click()
+    await page.locator('.estk-attack').first().click()
+    await token(1).click()
+    const die=await page.locator('.es-settle-row-dice b').first().innerText()
+    const apply=()=>page.locator('button').filter({hasText:'应用（'}).first().click()
+    await apply()
+    const oa=()=>page.locator('.es-oa-dialog')
+    let rolled
+    if(autoPause){
+      await oa().locator('.es-settle-apply').click()
+      rolled=await oa().locator('.es-settle-row-dice b').innerText()
+      assert.match(rolled,/^\d+$/)
+    }else{
+      await oa().locator('input[type=number]').fill('10')
+      await oa().locator('input[type=text]').fill('25')
+    }
+    await click('保存并暂停')
+    await page.getByText('借机裁决已保存，可以关闭窗口').waitFor({timeout:4000})
+    const saved=await snapshot()
+    assert.ok(saved.pending)
+    assert.deepEqual(saved.uses,[1,0])
+    const checks=await page.evaluate(async()=>{
+      const {loadHotSession}=await import('/src/storage/hotSession.ts')
+      const {checkPause}=await import('/src/battle/powerPause.ts')
+      const data=await loadHotSession()
+      function verify(edit){
+        const copy=structuredClone(data)
+        edit(copy)
+        return checkPause(copy.pause,copy.snapshot,copy.undo,data.pause.auto)
+      }
+      return [
+        verify(d=>d.pause.job.id='obsolete'),
+        verify(d=>d.snapshot.combatants[0].powerUses.ice=0),
+        verify(d=>d.pause.job.attack.targets[0].roll=99),
+        verify(d=>d.pause.draft.order=[]),
+        verify(d=>d.pause.auto.trigger.oppResolve=!d.pause.auto.trigger.oppResolve)
+      ]
+    })
+    assert.deepEqual(checks,[false,false,false,false,false])
+    await restart()
+    await oa().waitFor({timeout:20000})
+    assert.equal(await snapshot(),null)
+    if(autoPause){
+      assert.equal(await oa().locator('.es-settle-row-dice b').innerText(),rolled)
+      assert.equal(await oa().locator('.es-oa-cancel').isDisabled(),true)
+    }else{
+      assert.equal(await oa().locator('input[type=number]').inputValue(),'10')
+      assert.equal(await oa().locator('input[type=text]').inputValue(),'25')
+    }
+    await oa().locator('.es-settle-apply').click()
+    if(!autoPause){
+      await page.getByText(/中断后复核（沿用原骰）/).first().waitFor()
+      assert.equal(await page.locator('.es-settle-row-dice b').first().innerText(),die)
+      await apply()
+    }
+    await page.waitForFunction(()=>window.__FIGHTFLOW_HOT__.save())
+    const after=await snapshot()
+    assert.equal(after.record.id,saved.pending)
+    assert.equal(after.hp[0],autoPause?(rolled==="1"?40:35):15)
+    assert.deepEqual(after.uses,[1,1])
+    await page.keyboard.press('Control+z')
+    assert.ok(await page.evaluate(()=>window.__FIGHTFLOW_HOT__.save()))
+    const restored=await snapshot()
+    assert.deepEqual(restored.hp,[40,40,3])
+    assert.deepEqual(restored.uses,[0,0])
+    assert.equal(restored.record,undefined)
+    console.log('pause, restart, review and undo ok')
+  }else if(interrupt){
     const state=()=>page.evaluate(async()=>{
       if(!await window.__FIGHTFLOW_HOT__.save())throw Error('save blocked')
       const {loadHotSession}=await import('/src/storage/hotSession.ts')
@@ -115,7 +210,7 @@ try {
         if(y===6)assert.match(text,/进入效果/)
         await form.evaluate(el=>{el.requestSubmit();el.requestSubmit()})
         await form.waitFor({state:'hidden'})
-        if(retained)await oa.locator('.es-settle-manual').click()
+        if(retained)await oa.getByRole('button',{name:/跳过/}).click()
         if(valid){
           await page.getByText(/中断后复核（沿用原骰）/).first().waitFor()
           assert.equal(await die.innerText(),rolled)
@@ -167,7 +262,7 @@ try {
         await oa.locator('input[type=number]').fill('10')
         await oa.locator('input[type=text]').fill(mode==='fatal'?'50':mode==='review'?'25':'5')
       }
-      const btn=oa.locator(used?'.es-settle-apply':mode==='skip'?'.es-settle-manual':'.es-oa-cancel')
+      const btn=mode==='skip'?oa.getByRole('button',{name:/跳过/}):oa.locator(used?'.es-settle-apply':'.es-oa-cancel')
       await btn.evaluate(el=>{el.click();el.click()})
       await oa.waitFor({state:'hidden'})
       if(mode==='review'){
@@ -205,7 +300,7 @@ try {
       await page.keyboard.press('Escape')
     }
     await apply.click()
-    await oa.locator('.es-settle-manual').click()
+    await oa.getByRole('button',{name:/跳过/}).click()
     await page.getByRole('dialog',{name:'被命中反应'}).waitFor()
     await oa.locator('input[type=number]').fill('10')
     await oa.locator('.es-settle-apply').click()

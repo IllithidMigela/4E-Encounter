@@ -6,6 +6,7 @@ const STORE = "session";
 const KEY = "current";
 
 export interface HotSession {
+  pause?: import("../battle/powerPause").PowerPause;
   revision?: string;
   savedAt: number;
   /** 遭遇快照（与存档库同结构；立绘字节不复制，恢复后由图片缓存按需取回） */
@@ -46,7 +47,14 @@ export async function saveHotSession(session: HotSession): Promise<boolean> {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE, "readwrite");
-      tx.objectStore(STORE).put({...session, revision: crypto.randomUUID()}, KEY);
+      const store=tx.objectStore(STORE);
+      const read=store.get(KEY);
+      read.onsuccess=()=>{
+        // Another tab must not replace a suspended declaration before it is resumed.
+        if(read.result?.pause){tx.abort();return;}
+        try{store.put({...session,revision:crypto.randomUUID()},KEY)}
+        catch{tx.abort()}
+      };
       tx.onabort = () => reject(tx.error ?? new Error("事务中止"));
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error("写入热存档失败"));
@@ -76,25 +84,27 @@ export async function loadHotSession(): Promise<HotSession | null> {
 }
 
 /** 删除热存档：恢复成功后调用，避免下次正常启动又被旧状态覆盖。 */
-export async function clearHotSession(expected?: HotSession): Promise<void> {
+export async function clearHotSession(expected?: HotSession): Promise<boolean> {
+  let removed=false;
   try {
     const db = await openDb();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE, "readwrite");
       const store = tx.objectStore(STORE);
-      if (!expected) store.delete(KEY);
+      if (!expected) {store.delete(KEY);removed=true;}
       else {
         const request = store.get(KEY);
         request.onsuccess = () => {
           const current = request.result as HotSession | undefined;
-          if (current && current.revision === expected.revision && current.savedAt === expected.savedAt) store.delete(KEY);
+          if (current && current.revision === expected.revision && current.savedAt === expected.savedAt) {store.delete(KEY);removed=true;}
         };
       }
       tx.onabort = () => reject(tx.error ?? new Error("事务中止"));
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error ?? new Error("删除热存档失败"));
     });
+    return removed;
   } catch {
-    /* 删除失败不影响本次恢复；下次启动会再覆盖一次，无害 */
+    return false;
   }
 }
