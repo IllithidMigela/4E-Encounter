@@ -2,6 +2,33 @@ import {canSpendAction} from "./resolve";
 import { freqKindOf, freqLimitOf } from "../engine";
 import type { AttackOption, Combatant } from "../types";
 
+export type PowerCharge = {
+  role:"original"|"opportunity"|"reaction"|"protection"
+  actor:string
+  key:string
+  before:number
+  after:number
+  limit:number
+}
+
+/** Stored only with the owning undo unit. A suspended action is never a fresh declaration. */
+export type PowerRecord = {
+  id:string
+  moment:import("../core/preview/commit").Moment
+  actor:string
+  key:string
+  targets:string[]
+  charges:PowerCharge[]
+  outcome:"declared"|"resolved"|"interrupted"|"abandoned"
+  reviewed?:boolean
+}
+
+export function paymentIntact(record:PowerRecord, actor:Pick<Combatant,"cid"|"powerUses">,key:string){
+  if(record.outcome!=="declared" || record.actor!==actor.cid || record.key!==key)return false
+  const original=record.charges.find(c=>c.role==="original")
+  return !original || actor.powerUses?.[original.key]===original.after
+}
+
 type Power = Pick<AttackOption, "freq" | "key">;
 
 export function powerPayment(power:Power, uses:Record<string,number> = {}) {

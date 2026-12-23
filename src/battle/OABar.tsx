@@ -11,6 +11,7 @@ import {sameTeam} from "../engine";
 
 interface Props {
   onProtect?: (choice:ProtectionChoice)=>string | undefined;
+  declared?:{after:number;limit:number};
   kind: "move" | "power" | "reaction";
   /** 被借机者（移动者 / 威能使用者）；reaction 时=被反应攻击的对象 */
   mover: Combatant;
@@ -27,7 +28,7 @@ interface Props {
   onCancel: () => void;
 }
 
-export default function OABar({ onProtect,kind, mover, provokers, ctx, autoResolve, enforceBudget, onApply, onSkip, onCancel }: Props) {
+export default function OABar({ declared,onProtect,kind, mover, provokers, ctx, autoResolve, enforceBudget, onApply, onSkip, onCancel }: Props) {
   const [declined, setDeclined] = useState<number[]>([]);
   const [autoResults, setAutoResults] = useState<OAResult[] | null>(null);
   // 多触发排序：多个借机/反应同时发生，由 DM 决定结算顺序（▲/▼ 调整，应用时按此顺序写入）
@@ -114,6 +115,7 @@ export default function OABar({ onProtect,kind, mover, provokers, ctx, autoResol
           <div className="es-settle-power">
             <span className="es-settle-name">{kind === "reaction" ? "⚔ 被命中反应" : "⚔ 借机攻击"}</span>
             <span className="es-settle-range">{title}</span>
+            {declared && <small>原威能已用 {declared.after}/{declared.limit} 次，继续不重复扣次，中断不返还</small>}
           </div>
           <div className={"es-settle-status" + (anyHit ? " hit" : "")}>
             {!autoResults ? duplicate ? "同一棋子只能选择一项" : invalid ? "请核对 d20 和伤害" : `发动 ${selected.length} / ${provokers.length}` : `命中 ${applied.length} 次`}

@@ -724,6 +724,7 @@ export function objectIdOf(kind: ObjectTarget["kind"], x: number, y: number): st
 
 /** 一个可撤回的操作单元（快照式）：记录受影响棋子的「操作前」数据，供撤回/整回合回滚还原 */
 export interface UndoUnit {
+  powerRecord?: import("./battle/declaration").PowerRecord;
   turnEnd?: string;
   damage?: import("./battle/quickDamage").DamageReceipt;
   /** 实际回合持有者可能不同于发动反应的角色。 */

@@ -8,7 +8,7 @@ import { reachableCells } from "./battle/effectLine";
 import {planProtection,type ProtectionChoice} from "./battle/protection";
 import {BranchHistory} from "./battle/BranchHistory";
 import {recheckAttack,attackBasis} from "./battle/recheckAttack";
-import { PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
+import { paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
 import {forkTimeline,readBranches,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
 // 战斗引擎与交互保留；界面框架改为 六视图(遭遇/怪物/角色卡/万律/设置/导出) + 顶部操作栏 + 左导航。
@@ -488,6 +488,7 @@ export default function App() {
     anchor?:Point;
     footprint?:Set<string>;
     review?:AttackResolution;
+    declarationId?:string;
     attackerId: string;
     attack: AttackOption;
     targetIds: string[];
@@ -556,9 +557,19 @@ export default function App() {
   const [invalidZoneCell, setInvalidZoneCell] = useState<string | null>(null);
   // 借机预判（批 2-3）：检测命中弹统一结算条；oaDeferredRef 存「结算后要执行」的闭包（移动落子 / 原攻击结算）
   const [pendingOA, setPendingOA] = useState<{ protecting?:boolean; protectedOnce?:boolean; kind: "move" | "power" | "reaction"; mover: Combatant; provokers: OAProvoker[] } | null>(null);
+  const liveAttack=useRef<typeof pendingAttack>(null);
+  useLayoutEffect(()=>{
+    liveAttack.current=pendingAttack;
+    return ()=>{liveAttack.current=null};
+  },[pendingAttack]);
+  const liveOA=useRef<typeof pendingOA>(null);
+  useLayoutEffect(()=>{
+    liveOA.current=pendingOA;
+    return ()=>{liveOA.current=null};
+  },[pendingOA]);
   const oaDeferredRef = useRef<((results: OAResult[] | null) => void) | null>(null);
   // 保存已经确认的检定。等待最新世界提交后只消费一次，不重新打开攻击骰面板。
-  const resumePower = useRef<{ attack: AttackResolution; actor: string; basis:Map<string,string> } | null>(null);
+  const resumePower = useRef<{ id:string; attack: AttackResolution; actor: string; basis:Map<string,string> } | null>(null);
   // 批 4-4a-2：召唤兽绑定召出者模式——bindTarget=待绑定的召唤兽 cid；激活时点棋子绑定、点空格取消
   const [bindTarget, setBindTarget] = useState<string | null>(null);
   // 批 6f：守护者绑定主人模式——bindMaster=待绑定的守护者 cid；激活时点棋子设置为主人、点空格取消
@@ -4172,6 +4183,8 @@ export default function App() {
         return;
       }
 
+      const record=undoRef.current?.powerRecord;
+      if(record)record.outcome=interrupted?"interrupted":"resolved";
       if (r.dice?.length) {
         const labels = r.dice.map(e => {
           const [purpose,cid,segment] = JSON.parse(e.key);
@@ -4431,8 +4444,19 @@ export default function App() {
     const job = resumePower.current;
     if (!job || pendingOA) return;
     resumePower.current = null;
-    if (pendingAttack?.attackerId !== job.actor) { commitUndo(); return; }
+    const record=undoRef.current?.powerRecord;
+    if(!record || record.id!==job.id)return;
+    if (pendingAttack?.attackerId !== job.actor) {
+      record.outcome="interrupted";
+      commitUndo();
+      return;
+    }
     const actor = combatants.find(c => c.cid === job.actor);
+    if(actor && !paymentIntact(record,actor,job.attack.attack.key)){
+      pushLog("原威能的扣次记录已变化，停止结算，请 DM 核对。","warn");
+      resolveAttackBody(job.attack,true);
+      return;
+    }
     const reasons:string[]=[];
     const targets=job.attack.targets.filter(t=>{
       if(isObjectCid(t.cid)){
@@ -4461,6 +4485,7 @@ export default function App() {
     if (!actor || actor.hp <= 0 || !canAct(actor).ok || (job.attack.targets.length && !targets.length)) {
       if (actor) resolveAttackBody(job.attack,true);
       else {
+        record.outcome="interrupted";
         commitUndo();
         setPendingAttack(null);
         pushLog("借机后行动者已离场，原威能中止。", "warn");
@@ -4480,7 +4505,7 @@ export default function App() {
       const reason=changed.map(c=>c.name).join("、")+(changedSpace?" 掩护、夹击或隐蔽":"");
       pushTurnLog("中断后计算依据变化："+reason+"。沿用原骰重新核对，不重复扣次。","warn","interrupt",actor.cid);
       setPendingAttack({...pendingAttack,targetIds:ids,coverByTarget,flankByTarget,concealByTarget,
-        review:{...job.attack,targets},rangeText:"中断后复核 · 已宣告，沿用原骰 · "+pendingAttack.rangeText});
+        declarationId:record.id,review:{...job.attack,targets},rangeText:"中断后复核 · 已宣告，沿用原骰 · "+pendingAttack.rangeText});
       return;
     }
     resolveAttackBody({...job.attack, targets});
@@ -4498,7 +4523,7 @@ export default function App() {
     if(actor)return previewPower(combatants,actor,pendingAttack.attack,row,moment,id);
   }
   function recordManual(rows:ManualEntry[],picks:import("./battle/manualResponses").ResponsePick[],response?:import("./battle/manualResponses").ResponsePick,proof?:DamageReceipt) {
-    if (!pendingAttack || (!manual && !response && pendingAttack.manualDamage===undefined)) return;
+    if (!pendingAttack || liveAttack.current!==pendingAttack || (!manual && !response && pendingAttack.manualDamage===undefined)) return;
     const {attackerId,attack}=response?.power?{attackerId:response.cid,attack:response.power}:pendingAttack;
     const actor=combatants.find(c=>c.cid===attackerId);
     if (!actor || rows.some(r=>!objects[r.cid] && !combatants.some(c=>c.cid===r.cid))) {
@@ -4578,7 +4603,7 @@ export default function App() {
   /** 远程或区域威能先处理借机，再决定能否继续。 */
   const handleResolve = useCallback(
     (r: AttackResolution) => {
-      if (!pendingAttack) return;
+      if (!pendingAttack || liveAttack.current!==pendingAttack) return;
       const attacker = combatants.find((c) => c.cid === pendingAttack.attackerId);
       if (!attacker) {
         setPendingAttack(null);
@@ -4587,9 +4612,16 @@ export default function App() {
       if(pendingAttack.review){
         if(reviewed.current.has(pendingAttack))return;
         reviewed.current.add(pendingAttack);
-        resolveAttackBody(r,attacker.hp<=0||!canAct(attacker).ok);
+        const record=undoRef.current?.powerRecord;
+        if(!record || record.id!==pendingAttack.declarationId)return;
+        record.reviewed=true;
+        const valid=paymentIntact(record,attacker,r.attack.key);
+        if(!valid)pushLog("复核时原威能的扣次记录已变化，停止结算，请 DM 核对。","warn");
+        resolveAttackBody(valid?r:pendingAttack.review,!valid||attacker.hp<=0||!canAct(attacker).ok);
         return;
       }
+      const at=liveMoment.current;
+      if(!at || liveOA.current || resumePower.current || r.attack.key!==pendingAttack.attack.key)return;
       const payment = declarations.current.declare(pendingAttack, r.attack, attacker.powerUses);
       if (payment.status === "duplicate") return;
       if (payment.status === "exhausted") {
@@ -4599,6 +4631,13 @@ export default function App() {
       }
       beginUndo(round, attacker.cid, `${attacker.name} 使用【${r.attack.name}】`);
       const count = payment.count;
+      const id=crypto.randomUUID();
+      if(undoRef.current)undoRef.current.powerRecord={
+        id,moment:at,actor:attacker.cid,key:r.attack.key,targets:r.targets.map(t=>t.cid),
+        charges:count===undefined?[]:[{role:"original",actor:attacker.cid,key:r.attack.key,
+          before:count-1,after:count,limit:payment.limit}],
+        outcome:"declared"
+      };
       if (count !== undefined) {
         snapBefore(attacker.cid);
         patchCombatant(attacker.cid, c=>({...c,powerUses:{...c.powerUses,[r.attack.key]:count}}));
@@ -4612,7 +4651,7 @@ export default function App() {
         if (oaPlan.length > 0) {
           const involved=new Set([attacker.cid,...r.targets.map(t=>t.cid)]);
           const basis=new Map(combatants.filter(c=>involved.has(c.cid)).map(c=>[c.cid,attackBasis(c)]));
-          oaDeferredRef.current = () => { resumePower.current = { attack:r, actor:attacker.cid,basis }; };
+          oaDeferredRef.current = () => { resumePower.current = { id,attack:r, actor:attacker.cid,basis }; };
           setPendingOA({ kind: "power", mover: attacker, provokers: oaPlan });
           return;
         }
@@ -4625,16 +4664,20 @@ export default function App() {
   /** 批 2-3：借机结算条回调——应用（结算伤害 + 继续原动作）/ 跳过（DM 裁决，继续原动作）/ 取消（放弃原动作） */
   const protectionLock=useRef<typeof pendingOA>(null);
   function protectMover(choice:ProtectionChoice) {
-    if (!pendingOA || pendingOA.kind!=="power" || pendingOA.protectedOnce ||
+    if (!pendingOA || liveOA.current!==pendingOA || pendingOA.kind!=="power" || pendingOA.protectedOnce ||
         !oaDeferredRef.current || protectionLock.current===pendingOA) return "本次中断已处理";
     const result=planProtection({combatants,cols:mapCols,rows:mapRows,obstacles},
       pendingOA.mover.cid,turnOrder[turnIndex],choice,settings.auto.turn.actionBudget);
     if(typeof result==="string")return result;
     protectionLock.current=pendingOA;
+    liveOA.current=null;
     const {target,owner,power,payment,budget,from,to,reason}=result;
     snapBefore(owner.cid);
     snapBefore(target.cid);
     if(budget)writeEconomy(owner.cid,{actionBudget:budget});
+    if(payment.count!==undefined)undoRef.current?.powerRecord?.charges.push({
+      role:"protection",actor:owner.cid,key:power.key,before:payment.count-1,after:payment.count,limit:payment.limit
+    });
     if(payment.count!==undefined)patchCombatant(owner.cid,c=>({...c,powerUses:{...c.powerUses,[power.key]:payment.count!}}));
     setCombatantPos(target.cid,to,target.size);
     pushTurnLog(owner.name+" 使用【"+power.name+"】保护 "+target.name+
@@ -4665,7 +4708,9 @@ export default function App() {
 
   const onOaApply = useCallback((results: OAResult[]) => {
     const d = oaDeferredRef.current;
-    if (!pendingOA || !d) return;
+    if (!pendingOA || !d || liveOA.current!==pendingOA || pendingOA.protecting ||
+      results.some(r=>!pendingOA.provokers.includes(r.provoker))) return;
+    liveOA.current=null;
     oaDeferredRef.current = null;
     const attempted = new Set(results.map(r=>r.provoker));
     const payment=planTriggeredUses(results,combatants.filter(c=>!isDead(c)),settings.auto.turn.actionBudget,
@@ -4674,6 +4719,9 @@ export default function App() {
     for(const {result,reason} of payment.rejected)
       pushTurnLog(result.enemyName+"【"+result.provoker.power.name+"】未发动："+reason,"warn","interrupt",pendingOA.mover.cid);
     for(const {cid,key,count,limit} of payment.charges){
+      undoRef.current?.powerRecord?.charges.push({
+        role:pendingOA.kind==="reaction"?"reaction":"opportunity",actor:cid,key,before:count-1,after:count,limit
+      });
       snapBefore(cid);
       patchCombatant(cid,c=>({...c,powerUses:{...c.powerUses,[key]:count}}));
       const actor=combatants.find(c=>c.cid===cid);
@@ -4696,6 +4744,8 @@ export default function App() {
     d(results);
   }, [pendingOA, combatants, pushTurnLog, applyOaTo, pushLog, settings.auto.turn.actionBudget, snapBefore, patchCombatant]);
   const onOaSkip = useCallback(() => {
+    if(!pendingOA || pendingOA.protecting || liveOA.current!==pendingOA || !oaDeferredRef.current)return;
+    liveOA.current=null;
     if (pendingOA) pushTurnLog("全部放弃："+pendingOA.provokers.map(p=>p.power.name).join("、"),"normal","interrupt",pendingOA.mover.cid);
     const d = oaDeferredRef.current;
     oaDeferredRef.current = null;
@@ -4703,6 +4753,8 @@ export default function App() {
     d?.(null);
   }, [pendingOA,pushTurnLog]);
   const onOaCancel = useCallback(() => {
+    if(!pendingOA || pendingOA.protecting || liveOA.current!==pendingOA || !oaDeferredRef.current)return;
+    liveOA.current=null;
     const d = oaDeferredRef.current;
     const kind = pendingOA?.kind;
     oaDeferredRef.current = null;
@@ -4716,10 +4768,17 @@ export default function App() {
       finalizeMoveSession(false, true);
       setPendingAttack(null);
     } else {
-      if (kind === "power") commitUndo();
+      if (kind === "power") {
+        const record=undoRef.current?.powerRecord;
+        if(record){
+          record.outcome="abandoned";
+          pushTurnLog("DM 放弃已宣告的原动作"+(record.charges.some(c=>c.role==="original")?"，不返还威能次数。":"。"),"warn","interrupt",record.actor);
+        }
+        commitUndo();
+      }
       setPendingAttack(null);
     }
-  }, [pendingOA, finalizeMoveSession, commitUndo]);
+  }, [pendingOA, finalizeMoveSession, commitUndo,pushTurnLog]);
 
   // ---------- 棋子栏回调 ----------
   const onPatch = useCallback(
@@ -6146,7 +6205,8 @@ export default function App() {
       if (saved.stage === "manage" || saved.stage === "run") setStage(saved.stage);
       const history=saved.undo??[];
       const ids=new Set(history.map(u=>u.id));
-      const prior=[...history].reverse().find(u=>u.damage)?.damage?.moment;
+      const latest=[...history].reverse().find(u=>u.damage || u.powerRecord);
+      const prior=latest?.damage?.moment??latest?.powerRecord?.moment;
       setLineage({encounter:prior?.encounter??crypto.randomUUID(),branch:crypto.randomUUID()});
       setUndoStack(history);
       undoSeqRef.current=Math.max(0,...ids);
@@ -6923,9 +6983,13 @@ export default function App() {
           conceal={pendingAttack.concealByTarget}
           onResolve={handleResolve}
           onClose={()=>{
+            if(liveAttack.current!==pendingAttack)return;
             if(!pendingAttack.review){setPendingAttack(null);return;}
             if(reviewed.current.has(pendingAttack))return;
             reviewed.current.add(pendingAttack);
+            const record=undoRef.current?.powerRecord;
+            if(!record || record.id!==pendingAttack.declarationId)return;
+            record.reviewed=true;
             resolveAttackBody(pendingAttack.review,true);
           }}
         />
@@ -6936,6 +7000,7 @@ export default function App() {
       {/* 借机结算条（批 2-3）：移动/威能借机检测命中后弹出，DM 应用/跳过/取消后再继续原动作 */}
       {pendingOA && !pendingOA.protecting && (
         <OABar
+          declared={pendingOA.kind==="power" ? undoRef.current?.powerRecord?.charges.find(c=>c.role==="original") : undefined}
           onProtect={pendingOA.kind==="power" && !pendingOA.protectedOnce ? protectMover : undefined}
           key={`${pendingOA.kind}|${pendingOA.mover.cid}|${pendingOA.mover.pos?.x},${pendingOA.mover.pos?.y}|${pendingOA.provokers
             .map((p) => `${p.enemyCid}@${p.fromCell.x},${p.fromCell.y}#${p.atIndex}`)

@@ -47,11 +47,98 @@ try {
     combatants[1].attacks=[]
     attack.freq='每遭遇2次'
   }
+  const interrupt=process.argv.includes('--interrupt')
+  if(interrupt){
+    await page.evaluate(()=>localStorage.setItem('es.settings',JSON.stringify({auto:{trigger:{oppResolve:false}}})))
+    await page.reload()
+    attack.freq='每遭遇2次'
+    combatants[1].attacks=[]
+    combatants[2].pos={x:3,y:3}
+    combatants[2].attacks=[{...attack,key:'bite',name:'反咬',kind:'immediate',trigger:'借机',range:'近战1',damageExpr:'5'}]
+  }
   await upload(data)
   await page.getByText('加载怪物数据…').waitFor({state:'hidden',timeout:30000})
   await page.locator('.es-token').first().waitFor()
   const token=i=>page.locator('.es-token').filter({hasText:combatants[i].name})
-  if(process.argv.includes('--quick')){
+  if(interrupt){
+    const state=()=>page.evaluate(async()=>{
+      if(!await window.__FIGHTFLOW_HOT__.save())throw Error('save blocked')
+      const {loadHotSession}=await import('/src/storage/hotSession.ts')
+      const {undo,snapshot}=await loadHotSession()
+      const [a,t,b]=snapshot.combatants
+      return {uses:[a.powerUses?.ice??0,b.powerUses?.bite??0],hp:[a.hp,t.hp,t.tempHp],
+        reply:t.powerUses?.reply??0,record:undo.at(-1)?.powerRecord,slots:[a.actionBudget?.standard,b.actionBudget?.opportunity]}
+    })
+    const oa=page.locator('.es-oa-dialog')
+    const apply=page.locator('button').filter({hasText:'应用（'}).first()
+    for(const mode of ['cancel','skip','hit','review','fatal']){
+      await token(0).click()
+      await page.locator('.estk-attack').first().click()
+      await token(1).click()
+      const die=page.locator('.es-settle-row-dice b').first()
+      const rolled=await die.innerText()
+      await apply.click()
+      await oa.waitFor()
+      assert.match(await oa.innerText(),/原威能已用 1\/2/)
+      assert.equal(await page.evaluate(()=>window.__FIGHTFLOW_HOT__.save()),false)
+      const used=mode==='hit'||mode==='fatal'||mode==='review'
+      if(used){
+        await oa.locator('input[type=number]').fill('10')
+        await oa.locator('input[type=text]').fill(mode==='fatal'?'50':mode==='review'?'25':'5')
+      }
+      const btn=oa.locator(used?'.es-settle-apply':mode==='skip'?'.es-settle-manual':'.es-oa-cancel')
+      await btn.evaluate(el=>{el.click();el.click()})
+      await oa.waitFor({state:'hidden'})
+      if(mode==='review'){
+        await page.getByText(/中断后复核（沿用原骰）/).first().waitFor()
+        assert.equal(await die.innerText(),rolled)
+        await apply.click()
+      }
+      const result=await state()
+      if(mode==='review')assert.equal(result.record.reviewed,true)
+      assert.deepEqual(result.uses,[1,used?1:0])
+      assert.equal(result.record.charges.length,used?2:1)
+      assert.equal(result.record.outcome,mode==='cancel'?'abandoned':mode==='fatal'?'interrupted':'resolved')
+      assert.equal(result.hp[0],mode==='fatal'?0:mode==='review'?15:used?35:40)
+      if(mode==='fatal'||mode==='cancel')assert.deepEqual(result.hp.slice(1),[40,3])
+      if(used)assert.deepEqual(result.slots,[false,false])
+      if(mode==='fatal'){
+        await page.reload()
+        await token(1).waitFor({timeout:30000})
+        assert.deepEqual(await state(),result)
+      }
+      await page.keyboard.press('Control+z')
+      const restored=await state()
+      assert.deepEqual(restored.uses,[0,0])
+      assert.deepEqual(restored.hp,[40,40,3])
+      assert.equal(restored.record,undefined)
+      console.log('interrupt '+mode+' ok')
+    }
+    combatants[1].attacks=[{...attack,key:'reply',name:'回击',kind:'immediate',trigger:'被命中',damageExpr:'4'}]
+    await upload(data)
+    for(let attempt=0;attempt<8;attempt++){
+      await token(0).click()
+      await page.locator('.estk-attack').first().click()
+      await token(1).click()
+      if((await apply.innerText()).includes('1/1 命中'))break
+      await page.keyboard.press('Escape')
+    }
+    await apply.click()
+    await oa.locator('.es-settle-manual').click()
+    await page.getByRole('dialog',{name:'被命中反应'}).waitFor()
+    await oa.locator('input[type=number]').fill('10')
+    await oa.locator('.es-settle-apply').click()
+    const reacted=await state()
+    assert.deepEqual(reacted.record.charges.map(c=>c.role),['original','reaction'])
+    assert.equal(reacted.reply,1)
+    assert.deepEqual(reacted.hp,[36,36,0])
+    await page.keyboard.press('Control+z')
+    const before=await state()
+    assert.deepEqual(before.hp,[40,40,3])
+    assert.equal(before.reply,0)
+    assert.deepEqual(before.uses,[0,0])
+    console.log('hit reaction and undo ok')
+  }else if(process.argv.includes('--quick')){
     const form=page.locator('.quick-health')
     const read=()=>page.evaluate(async()=>{
       if(!await window.__FIGHTFLOW_HOT__.save())throw Error('hot save blocked')

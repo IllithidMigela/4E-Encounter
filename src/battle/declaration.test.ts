@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { PowerDeclarations, powerPayment, planTriggeredUses } from "./declaration";
+import { paymentIntact, type PowerRecord, PowerDeclarations, powerPayment, planTriggeredUses } from "./declaration";
 
 it.each(["每日","遭遇","充能 5–6"])("%s 宣告时扣次，中断无需等待伤害结算",freq=>{
   const ledger=new PowerDeclarations(), power={key:"a",freq}, intent={};
@@ -7,6 +7,19 @@ it.each(["每日","遭遇","充能 5–6"])("%s 宣告时扣次，中断无需�
   expect(ledger.declare(intent,power).status).toBe("duplicate");
   expect(ledger.declare({},power,{a:1}).status).toBe("exhausted");
 });
+it("复核须属于原宣告，不能借用响应者的次数或重放已结束的攻击",()=>{
+  const actor={cid:"a",powerUses:{ice:1}}
+  const record:PowerRecord={id:"declaration",actor:"a",key:"ice",targets:["t"],outcome:"declared",
+    moment:{round:1,phase:"action",version:2,branch:"b",encounter:"e"},
+    charges:[{role:"original",actor:"a",key:"ice",before:0,after:1,limit:2},
+      {role:"opportunity",actor:"t",key:"bite",before:1,after:2,limit:2}]}
+  expect(paymentIntact(record,actor,"ice")).toBe(true)
+  expect(paymentIntact(record,{...actor,cid:"t"},"ice")).toBe(false)
+  expect(paymentIntact(record,actor,"bite")).toBe(false)
+  expect(paymentIntact(record,{cid:"a",powerUses:{ice:2}},"ice")).toBe(false)
+  expect(paymentIntact({...record,outcome:"resolved"},actor,"ice")).toBe(false)
+})
+
 it("每遭遇多次独立计数，随意无次数",()=>{
   const ledger=new PowerDeclarations(), power={key:"p",freq:"每遭遇2次"};
   expect(ledger.declare({},power,{p:1})).toMatchObject({count:2});
