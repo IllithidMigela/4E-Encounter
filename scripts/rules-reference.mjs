@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 
 const [mode, key, root] = process.argv.slice(2)
 const dir = resolve(root || fileURLToPath(new URL('../../../说明文档/02 工程与规则/', import.meta.url)))
-const out = join(dir, '规则库')
+const out = fileURLToPath(new URL('../rules-db/', import.meta.url))
 const path = join(out, 'rules.sqlite')
 const lines = name => readFileSync(join(dir, name + '.md'), 'utf8').split(/\r?\n/)
 if (mode === 'build') {
