@@ -9,7 +9,30 @@
 import { createWorld, executeWorkflow, expansionCost } from "../runtime";
 import type { Op, TraceNode, Workflow } from "../types";
 
-const KNOWN_OPS = new Set(["roll", "dealDamage", "heal", "applyCondition", "removeCondition", "addOngoing", "removeOngoing", "setTempHp", "adjustDefense", "adjustAttack", "moveForced", "if", "forEach", "manual"]);
+// 未知字段可能是模型添加的生效条件，不能忽略后直接执行。
+const OP_FIELDS = {
+  roll: ["expr","manual","as"],
+  dealDamage: ["target","expr","type","manual","halfAfterMods"],
+  heal: ["target","amount"],
+  applyCondition: ["target","condition","expires","stack","source","origin"],
+  removeCondition: ["target","condition","instanceId"],
+  addOngoing: ["target","amount","type","expires"],
+  removeOngoing: ["target","instanceId","type"],
+  setTempHp: ["target","amount"],
+  adjustDefense: ["target","defense","value","expires","origin"],
+  adjustAttack: ["target","value","expires","origin"],
+  moveForced: ["target","dx","dy"],
+  if: ["when","then","else"],
+  forEach: ["over","do"],
+  manual: ["raw"],
+} satisfies { [K in Op["op"]]: (keyof Extract<Op,{op:K}>)[] };
+const KNOWN_OPS = new Set(Object.keys(OP_FIELDS));
+
+function checkFields(value: object, allowed: readonly string[], path: string, errors: string[]) {
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) errors.push(path + "." + key + "：不支持此字段，请改用已支持的指令或交由 DM 裁定");
+  }
+}
 const ANCHOR_KINDS = new Set(["turn", "round", "encounter", "save", "sustain", "permanent"]);
 const TRIGGERS = new Set(["onHit", "onMiss", "effect", "turnStart", "turnEnd", "manual"]);
 
@@ -103,19 +126,31 @@ function validateOp(op: Op, path: string, errors: string[], depth = 0) {
     errors.push(`${path}：未知指令 ${JSON.stringify(op)}`);
     return;
   }
+  checkFields(op, ["op", ...OP_FIELDS[op.op]], path, errors);
   const anyOp = op as Record<string, unknown>;
   const finite = (key: string) => typeof anyOp[key] === "number" && Number.isFinite(anyOp[key]);
   const validExpires = () => {
     const expires = anyOp.expires as { kind?: string } | undefined;
     if (!expires || typeof expires.kind !== "string" || !ANCHOR_KINDS.has(expires.kind)) return false;
     const e = expires as Record<string, unknown>;
+    const fields = e.kind === "turn" ? ["owner","phase","offset","baseRound"] :
+      e.kind === "round" ? ["phase","offset","baseRound"] : e.kind === "encounter" ? ["phase"] : [];
+    checkFields(e, ["kind", ...fields], path + ".expires", errors);
+    if (e.baseRound !== undefined && !Number.isSafeInteger(e.baseRound)) return false;
     if (e.kind === "encounter") return e.phase === "end";
     if (e.kind !== "turn" && e.kind !== "round") return true;
     return (e.phase === "start" || e.phase === "end") && Number.isSafeInteger(e.offset) &&
-      Number(e.offset) >= 0 && (e.kind !== "turn" || ["source","target","active"].includes(String(e.owner)));
+      Number(e.offset) >= 0 && (e.kind !== "turn" || ["source","target","active"].includes(e.owner as string));
   };
   const text = (v: unknown) => typeof v === "string" && v.trim().length > 0;
   if (!["if","forEach","roll","manual"].includes(op.op) && !text(anyOp.target)) errors.push(path + ".target：需要目标引用");
+  for (const key of ["as","source","instanceId","origin"]) {
+    if (anyOp[key] !== undefined && !text(anyOp[key])) errors.push(path + "." + key + "：需要非空文本");
+  }
+  if (op.op === "dealDamage" && op.halfAfterMods !== undefined && typeof op.halfAfterMods !== "boolean")
+    errors.push(path + ".halfAfterMods：需要布尔值");
+  if (op.op === "applyCondition" && op.stack !== undefined && !["refresh","independent","ignore"].includes(op.stack))
+    errors.push(path + ".stack：未知叠加方式");
   if (op.op === "manual" && !text(op.raw)) errors.push(path + ".raw：需要人工裁定原文");
   if (op.op === "heal" && (!finite("amount") || op.amount < 0)) errors.push(path + ".amount：治疗量无效");
   if (op.op === "moveForced" && (!Number.isSafeInteger(op.dx) || !Number.isSafeInteger(op.dy))) errors.push(path + "：位移需要整数 dx、dy");
@@ -149,7 +184,7 @@ function validateOp(op: Op, path: string, errors: string[], depth = 0) {
   if (op.op === "setTempHp" && (!anyOp.target || !finite("amount"))) errors.push(`${path}：setTempHp 需要 target 与数值 amount`);
   if (op.op === "adjustDefense") {
     if (!anyOp.target || !finite("value")) errors.push(`${path}：adjustDefense 需要 target 与数值 value`);
-    if (!new Set(["ac", "fort", "ref", "will", "all"]).has(String(anyOp.defense))) errors.push(`${path}：defense 无效`);
+    if (!new Set(["ac", "fort", "ref", "will", "all"]).has(anyOp.defense as string)) errors.push(`${path}：defense 无效`);
     if (!validExpires()) errors.push(`${path}：expires 时点无效`);
   }
   if (op.op === "adjustAttack") {
@@ -175,6 +210,7 @@ export function validateWorkflow(data: unknown): { workflow?: Workflow; errors: 
   const d = data as Partial<Workflow>;
   if (!d || typeof d !== "object") return { errors: ["输出不是对象"] };
   if (!Array.isArray(d.steps) || d.steps.length === 0) return { errors: ["steps 为空或不是数组"] };
+  checkFields(d, ["id","name","trigger","sourceText","steps"], "workflow", errors);
   if (d.trigger !== undefined && !TRIGGERS.has(d.trigger)) errors.push(`未知 trigger：${d.trigger}`);
   if (d.name !== undefined && typeof d.name !== "string") errors.push("name 必须为字符串");
   if (d.sourceText !== undefined && typeof d.sourceText !== "string") errors.push("原文必须为字符串");

@@ -158,3 +158,15 @@ describe("工作流统一试运行",()=>{
     }finally{fail.mockRestore()}
   });
 });
+
+it("拒绝执行器会忽略的条件及错误类型，包含未走到的分支", () => {
+  const damage = { op:"dealDamage", target:"$target", expr:"10" };
+  for (const extra of [{when:{has:"slowed"}}, {halfAfterMods:"false"}]) {
+    const result = checkWorkflow({steps:[{op:"if",when:{has:"slowed"},then:[{...damage,...extra}]}]});
+    expect(result.errors.join(" ")).toContain("steps[0].then[0]." + Object.keys(extra)[0]);
+    expect(result.workflow).toBeUndefined();
+  }
+  expect(checkWorkflow({steps:[{...damage,halfAfterMods:false}]}).ok).toBe(true);
+  expect(checkWorkflow({...good, oncePerTurn:true}).ok).toBe(false);
+  expect(checkWorkflow({steps:[{...good.steps[1],expires:{kind:"save",owner:"source"}}]}).ok).toBe(false);
+});
