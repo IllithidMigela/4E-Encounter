@@ -1,0 +1,161 @@
+// Run from the project root with Playwright installed or --pw=<absolute Playwright module path>.
+// Use --desktop for Electron. All data and downloads are isolated.
+import { createRequire } from 'node:module'
+import { mkdtemp, rm, readFile } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { createServer } from 'vite'
+import assert from 'node:assert/strict'
+const { chromium, _electron } = createRequire(import.meta.url)(process.argv.find(a=>a.startsWith('--pw='))?.slice(5) || 'playwright')
+const desktop = process.argv.includes('--desktop')
+const server = await createServer({server:{host:'127.0.0.1',port:0,open:false}})
+await server.listen()
+const url = server.resolvedUrls.local[0]
+const dir = await mkdtemp(join(tmpdir(),'fightflow-baseline-'))
+let app
+try {
+  app = desktop ? await _electron.launch({
+    executablePath:createRequire(import.meta.url)('electron'),
+    args:['--user-data-dir='+dir, 'desktop/main.cjs'],
+    env:{...process.env,PORTABLE_EXECUTABLE_DIR:dir,FIGHTFLOW_DEV_URL:url}
+  }) : await chromium.launch({channel:'msedge'})
+  const page = desktop ? await app.firstWindow() : await app.newPage({viewport:{width:1600,height:960}})
+  if(desktop) assert.equal(await app.evaluate(({app})=>app.getPath('userData')),join(dir,'4E-FightFlow-Data'))
+  else await page.goto(url)
+  page.setDefaultTimeout(10000)
+  const errors=[]
+  page.on('pageerror',e=>{errors.push(e.message);console.error(e.message)})
+  page.on('dialog',d=>d.accept())
+  const attack={key:'ice',name:'冰针',kind:'standard',range:'远程 10',target:'一个生物',attack:20,defense:'ac',damageExpr:'12',damageType:'cold',effectText:''}
+  const combatants=['冬鸦','木靶','石靶'].map((name,i)=>({
+    name,cid:'test'+i,kind:'monster',team:i?'B':'A',hp:40,maxHp:40,tempHp:i===1?3:0,
+    resistances:{cold:i===1?5:0},bloodied:20,size:1,ac:10,fort:10,ref:10,will:10,
+    init:5,initResult:20-i,speed:6,conditions:[],pos:{x:2+i*2,y:3},attacks:i?[]:[attack]
+  }))
+  const data={version:1,combatants,map:{cols:12,rows:10},turnOrder:combatants.map(c=>c.cid),round:1,turnIndex:0,phase:'action'}
+  const upload=async obj=>page.locator('input[accept=".json,application/json"]').first().setInputFiles({name:'冰原.enc.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(obj))})
+  if(desktop) await app.evaluate(({session},path)=>session.defaultSession.on('will-download',(_,item)=>item.setSavePath(path)),join(dir,'sample.enc.json'))
+  const click=async text=>page.getByText(text,{exact:true}).filter({visible:true}).first().click()
+  combatants[1].attacks.push({...attack,key:'reply',name:'回声',kind:'immediate',attack:null,trigger:'你被攻击命中',range:'自身',effectText:'记录回声'})
+  combatants[2].vulnerabilities={cold:6}
+  combatants[2].immunities=['fire']
+  combatants[0].attacks.push({...attack,key:'fire',name:'火针',damageType:'fire'})
+  await upload(data)
+  await page.getByText('加载怪物数据…').waitFor({state:'hidden',timeout:30000})
+  await page.locator('.es-token').first().waitFor()
+  const token=i=>page.locator('.es-token').filter({hasText:combatants[i].name})
+  const power=async(target=1,slot=0)=>{
+    await token(0).click()
+    await page.locator('.estk-attack').nth(slot).click()
+    await token(target).click()
+  }
+  await page.getByLabel('玩家展示',{exact:true}).first().click()
+  await page.locator('.player-picks label').filter({hasText:'石靶'}).click()
+  const win=desktop?app.waitForEvent('window'):page.context().waitForEvent('page')
+  await page.locator('.player-primary').click()
+  const players=await win
+  players.setDefaultTimeout(5000)
+  await players.getByText('木靶',{exact:false}).first().waitFor()
+  assert.doesNotMatch(await players.locator('body').innerText(),/石靶|40\/40/)
+  await click('自动')
+  await power()
+  const hp=async value=>page.getByText(value+'/40',{exact:true}).first().waitFor()
+  await page.getByLabel('判定',{exact:true}).first().selectOption({label:'命中'})
+  await click('使用')
+  await page.locator('.manual-attack header').filter({hasText:'回声'}).waitFor()
+  await click('确认并记录')
+  await page.getByLabel('最终伤害').first().fill('7')
+  await click('确认并记录')
+  await hp(36)
+  await players.getByText(/-4/).first().waitFor()
+  console.log('manual, response and player view ok')
+  await token(1).click()
+  await click('回复 ¼')
+  const life=page.locator('.estk-hp-edit input')
+  assert.equal(await life.first().inputValue(),'40')
+  await life.nth(1).fill('3')
+  await life.first().fill('36')
+  assert.equal(await life.nth(1).inputValue(),'3')
+  await life.first().fill('40')
+  console.log('heal and adjust ok')
+  await click('手动')
+  const apply=page.locator('button').filter({hasText:'应用（'}).first()
+  // Natural 1 misses. Cancel misses only, never retry an incorrect damage value.
+  async function hit(target,slot=0){
+    for(let i=0;i<8;i++){
+      await power(target,slot)
+      if((await apply.innerText()).includes('1/1 命中')) return
+      await page.keyboard.press('Escape')
+    }
+    assert.fail('连续未命中，未取得对照样本')
+  }
+  await hit(1)
+  assert.match(await apply.innerText(),/4 伤害/)
+  await apply.click()
+  await hp(36)
+  console.log('auto ok')
+  await page.keyboard.press('Control+z')
+  await page.getByText('36/40',{exact:true}).first().waitFor({state:'hidden'})
+  await power()
+  await apply.waitFor()
+  await page.keyboard.press('Escape')
+  await page.locator('[title="保存当前遭遇并返回管理阶段"]').click()
+  const download=desktop?null:page.waitForEvent('download')
+  await page.locator('.es-card-export').first().click()
+  const exported=download?await (await download).path():join(dir,'sample.enc.json')
+  for(let i=0;i<50 && !existsSync(exported);i++) await page.waitForTimeout(100)
+  const saved=JSON.parse(await readFile(exported,'utf8'))
+  assert.equal(saved.combatants[1].hp,40)
+  assert.equal(saved.combatants[1].tempHp,3)
+  assert.ok(saved.branches.length)
+  await upload(saved)
+  await token(1).click()
+  await page.locator('.es-side-namebar-name').filter({hasText:'木靶'}).first().waitFor()
+  assert.equal(await life.nth(1).inputValue(),'3')
+  console.log('undo, export and restore ok')
+  await hit(2)
+  assert.match(await apply.innerText(),/18 伤害/)
+  await apply.click()
+  await hp(22)
+  await page.keyboard.press('Control+z')
+  await page.getByText('22/40',{exact:true}).first().waitFor({state:'hidden'})
+  await hit(2,1)
+  assert.match(await apply.innerText(),/应用（1\/1 命中/)
+  await apply.click()
+  await token(2).click()
+  await page.locator('.es-side-namebar-name').filter({hasText:'石靶'}).first().waitFor()
+  assert.equal(await life.first().inputValue(),'40')
+  console.log('vulnerability, immunity ok')
+  await click('自动')
+  await power()
+  await page.getByLabel('判定',{exact:true}).first().selectOption({label:'命中'})
+  await click('再攻一次')
+  assert.equal(await page.getByText('确认并记录',{exact:true}).isDisabled(),true)
+  for(const i of [0,1]){
+    await page.getByLabel('判定',{exact:true}).nth(i).selectOption({label:'命中'})
+    await page.getByLabel('最终伤害').nth(i).fill('7')
+  }
+  await click('确认并记录')
+  await hp(29)
+  console.log('two manual hits ok')
+  if(desktop) {
+    await page.bringToFront()
+    await page.locator('.es-float-win--roster [title*="拖出到独立窗口"]').press('Enter')
+    const findPanel=()=>app.windows().find(w=>w.url().includes('panel=roster'))
+    for(let n=0;n<80 && !findPanel();n++) await page.waitForTimeout(100)
+    const panel=findPanel()
+    assert.ok(panel)
+    panel.setDefaultTimeout(8000)
+    await panel.getByText('29/40',{exact:true}).first().waitFor()
+    await page.keyboard.press('Control+z')
+    await panel.getByText('29/40',{exact:true}).first().waitFor({state:'hidden'})
+    await panel.getByText('+3',{exact:true}).first().waitFor()
+    console.log('detached roster sync ok')
+  }
+  assert.deepEqual(errors,[])
+} finally {
+  await app?.close()
+  await server.close()
+  await rm(dir,{recursive:true,force:true,maxRetries:3})
+}
