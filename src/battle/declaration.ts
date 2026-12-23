@@ -21,6 +21,15 @@ export type PowerRecord = {
   charges:PowerCharge[]
   outcome:"declared"|"resolved"|"interrupted"|"abandoned"
   reviewed?:boolean
+  protection?:{
+    owner:string; key:string; reason:string
+    from:{x:number;y:number}; to:{x:number;y:number}
+    zones:string[]; auras:string[]
+    before:{hp:number;tempHp:number}
+    landed?:{hp:number;tempHp:number}
+    retained?:string[]
+  }
+  invalidTargets?:string[]
 }
 
 export function paymentIntact(record:PowerRecord, actor:Pick<Combatant,"cid"|"powerUses">,key:string){

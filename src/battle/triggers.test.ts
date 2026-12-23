@@ -1,4 +1,5 @@
-import {planProtection} from "./protection";
+import {invalidTarget} from "./recheckAttack";
+import {planProtection,retainedOpportunities} from "./protection";
 import {teamOf} from "../engine";
 // 逐格移动的借机检测（D-053/D-054）：同一步离开多个敌人的威胁必须一次全部检出，
 // 供 App 在同一个弹窗里排序结算；同一步只离开部分敌人时不能多报。
@@ -192,6 +193,23 @@ describe("保护位移 · DM 已确认触发条件",()=>{
   const guard=mk("owner",{team:"p",attacks:[power],pos:{x:4,y:4}});
   const choice={owner:"owner",power:power.key,x:2,y:2,reason:"救援"};
   const ctx={combatants:[mage,guard],cols:8,rows:8,obstacles:new Set(["6,6"])};
+  it("仍有借机时改用落点，不增加新威胁者或改变原次序",()=>{
+    const row=(enemyCid:string,x:number)=>({enemyCid,power,atIndex:0,fromCell:{x,y:2}})
+    const before=[row("a",1),row("b",1),row("gone",1)]
+    const now=[row("new",3),row("b",3),row("a",3)]
+    expect(retainedOpportunities(before,now)).toEqual([now[2],now[1]])
+    expect(before[0].fromCell.x).toBe(1)
+  })
+  it("按落点逐个复核，排除离场、死亡和超距目标",()=>{
+    const actor=mk("caster",{pos:{x:1,y:1},size:1})
+    const units=[mk("near",{pos:{x:2,y:1}}),mk("far",{pos:{x:7,y:1}}),
+      mk("dead",{kind:"monster",hp:0,pos:{x:2,y:2}})]
+    const check=(cid:string)=>invalidTarget(cid,actor,"远程3",units,{},new Set())
+    expect(check("near")).toBeUndefined()
+    expect(check("far")).toContain("射程")
+    expect(check("dead")).toContain("失效")
+    expect(check("gone")).toContain("失效")
+  })
   it("只产生支付计划，无效尝试不突变原始棋子",()=>{
     const result=planProtection(ctx,"mage","mage",choice,true);
     expect(result).toMatchObject({payment:{count:1},budget:{immediate:false},to:{x:2,y:2}});

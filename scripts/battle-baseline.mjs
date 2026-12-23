@@ -47,7 +47,8 @@ try {
     combatants[1].attacks=[]
     attack.freq='每遭遇2次'
   }
-  const interrupt=process.argv.includes('--interrupt')
+  const protect=process.argv.includes('--protect')
+  const interrupt=protect||process.argv.includes('--interrupt')
   if(interrupt){
     await page.evaluate(()=>localStorage.setItem('es.settings',JSON.stringify({auto:{trigger:{oppResolve:false}}})))
     await page.reload()
@@ -55,6 +56,15 @@ try {
     combatants[1].attacks=[]
     combatants[2].pos={x:3,y:3}
     combatants[2].attacks=[{...attack,key:'bite',name:'反咬',kind:'immediate',trigger:'借机',range:'近战1',damageExpr:'5'}]
+  }
+  if(protect){
+    attack.range='远程 3'
+    combatants.push({...combatants[0],cid:'guard',name:'守卫',pos:{x:1,y:1},initResult:10,
+      attacks:[{...attack,key:'guard',name:'援护',kind:'immediate',freq:'每日',trigger:'盟友遇险'}]})
+    data.turnOrder.push('guard')
+    data.zones=[7,50].map((damage,i)=>({id:'fire'+i,kind:'zone',cells:[(4+i)+',6'],
+      source:{name:'火池',powerKey:'fire'},effect:{kind:'auto',target:{cid:'',conditions:[],damage,damageType:'fire'}},
+      trigger:'enter',duration:'encounter',ownerCid:'test2'}))
   }
   await upload(data)
   await page.getByText('加载怪物数据…').waitFor({state:'hidden',timeout:30000})
@@ -71,6 +81,77 @@ try {
     })
     const oa=page.locator('.es-oa-dialog')
     const apply=page.locator('button').filter({hasText:'应用（'}).first()
+    if(protect){
+      const inspect=async()=>{
+        const current=await state()
+        const extra=await page.evaluate(async()=>{
+          const {loadHotSession}=await import('/src/storage/hotSession.ts')
+          const {snapshot}=await loadHotSession()
+          const guard=snapshot.combatants.find(c=>c.cid==='guard')
+          return {pos:snapshot.combatants[0].pos,spent:guard.powerUses?.guard??0,immediate:guard.actionBudget?.immediate}
+        })
+        return {...current,...extra}
+      }
+      for(const [x,y,hp,valid,retained] of [[1,3,40,true,0],[10,3,40,false,0],[4,6,33,true,0],[5,6,0,false,0],[3,4,40,true,1]]){
+        await token(0).click()
+        await page.locator('.estk-attack').first().click()
+        await token(1).click()
+        const die=page.locator('.es-settle-row-dice b').first()
+        const rolled=await die.innerText()
+        await apply.click()
+        await click('保护位移')
+        const form=page.getByRole('dialog',{name:'保护位移'})
+        await form.getByLabel('裁决依据').fill('盟友遇险')
+        const col=form.locator('[name=x]')
+        const row=form.locator('[name=y]')
+        await col.fill('5')
+        await form.getByText('确认保护位移').click()
+        await form.getByRole('alert').filter({hasText:'占用'}).waitFor()
+        await col.fill(String(x+1))
+        await row.fill(String(y+1))
+        const text=await form.locator('output').innerText()
+        assert.ok(text.includes('预计保留 '+retained),text)
+        if(x===10)assert.match(text,/超出射程/)
+        if(y===6)assert.match(text,/进入效果/)
+        await form.evaluate(el=>{el.requestSubmit();el.requestSubmit()})
+        await form.waitFor({state:'hidden'})
+        if(retained)await oa.locator('.es-settle-manual').click()
+        if(valid){
+          await page.getByText(/中断后复核（沿用原骰）/).first().waitFor()
+          assert.equal(await die.innerText(),rolled)
+          await apply.click()
+        }
+        await page.waitForFunction(()=>window.__FIGHTFLOW_HOT__.save(),null,{timeout:3000})
+        const after=await inspect()
+        assert.deepEqual(after.pos,{x,y})
+        assert.equal(after.spent,1)
+        assert.equal(after.immediate,false)
+        assert.deepEqual(after.uses,[1,0])
+        assert.equal(after.record.outcome,valid?'resolved':'interrupted')
+        assert.deepEqual(after.record.charges.map(c=>c.role),['original','protection'])
+        const landing=after.record.protection
+        assert.equal(landing.landed.hp,hp)
+        assert.equal(landing.retained.length,retained)
+        assert.equal(after.hp[0],hp)
+        if(!valid)assert.deepEqual(after.hp.slice(1),[40,3])
+        if(x===10)assert.deepEqual(after.record.invalidTargets,['test1'])
+        if(y===6)assert.deepEqual(landing.zones,['fire'+(x-4)])
+        if(hp===0){
+          await page.reload()
+          await token(1).waitFor({timeout:30000})
+          assert.deepEqual(await inspect(),after)
+        }
+        await page.keyboard.press('Control+z')
+        const restored=await inspect()
+        assert.deepEqual(restored.pos,{x:2,y:3})
+        assert.deepEqual(restored.hp,[40,40,3])
+        assert.deepEqual(restored.uses,[0,0])
+        assert.equal(restored.spent,0)
+        assert.notEqual(restored.immediate,false)
+        assert.equal(restored.record,undefined)
+        console.log('protection',x,y,'ok')
+      }
+    }else{
     for(const mode of ['cancel','skip','hit','review','fatal']){
       await token(0).click()
       await page.locator('.estk-attack').first().click()
@@ -138,6 +219,7 @@ try {
     assert.equal(before.reply,0)
     assert.deepEqual(before.uses,[0,0])
     console.log('hit reaction and undo ok')
+    }
   }else if(process.argv.includes('--quick')){
     const form=page.locator('.quick-health')
     const read=()=>page.evaluate(async()=>{

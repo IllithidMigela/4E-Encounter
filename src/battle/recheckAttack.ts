@@ -1,5 +1,5 @@
-import {losBlocked,parseRange,rangeStatus,tokenDistance} from "../engine";
-import type {Combatant} from "../types";
+import {isDead,losBlocked,parseRange,rangeStatus,tokenDistance} from "../engine";
+import {isObjectCid,type Combatant,type ObjectTarget} from "../types";
 
 type Token=Pick<Combatant,"pos"|"size">;
 type Cell=NonNullable<Token["pos"]>;
@@ -34,6 +34,21 @@ export function recheckAttack(range:string,actor:Token,target:Token,blocked:Set<
   const origin=pr.type==="area" ? anchor! : a;
   if(losBlocked(origin,t,blocked,pr.type==="area"?1:actor.size,target.size))
     return "起点与目标间效果线被阻断";
+}
+
+/** Use the same geometry before and after the landing. A targeted wall does not block itself. */
+export function invalidTarget(cid:string,actor:Combatant,range:string,units:Combatant[],
+  objects:Record<string,ObjectTarget>,blocked:Set<string>,anchor?:Cell,footprint?:ReadonlySet<string>){
+  if(isObjectCid(cid)){
+    const obj=objects[cid];
+    if(!obj || obj.hp<=0)return "物体已失效";
+    const line=new Set(blocked);
+    line.delete(obj.x+","+obj.y);
+    return recheckAttack(range,actor,{pos:{x:obj.x,y:obj.y},size:1},line);
+  }
+  const target=cid===actor.cid?actor:units.find(c=>c.cid===cid);
+  if(!target || isDead(target))return "目标已失效";
+  return recheckAttack(range,actor,target,blocked,anchor,footprint);
 }
 
 /** 只比较影响攻击计算的状态，普通扣血与扣次不应强制重复打开面板。 */

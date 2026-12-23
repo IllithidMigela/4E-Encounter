@@ -5,9 +5,9 @@ import { readColorNotes, isCellColor } from "./battle/colorLegend";
 import { visionBetween } from "./battle/vision";
 import { placeLowWall } from "./battle/lowWall";
 import { reachableCells } from "./battle/effectLine";
-import {planProtection,type ProtectionChoice} from "./battle/protection";
+import {inspectDestination,retainedOpportunities,planProtection,type ProtectionChoice} from "./battle/protection";
 import {BranchHistory} from "./battle/BranchHistory";
-import {recheckAttack,attackBasis} from "./battle/recheckAttack";
+import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
 import { paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
 import {forkTimeline,readBranches,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
@@ -4459,24 +4459,13 @@ export default function App() {
     }
     const reasons:string[]=[];
     const targets=job.attack.targets.filter(t=>{
-      if(isObjectCid(t.cid)){
-        const obj=objects[t.cid];
-        if(obj && obj.hp>0 && actor){
-          const line=new Set(obstacles);
-          line.delete(obj.x+","+obj.y);
-          const reason=recheckAttack(job.attack.attack.range,actor,{pos:{x:obj.x,y:obj.y},size:1},line);
-          if(!reason)return true;
-          reasons.push(obj.name+"："+reason);
-        }else reasons.push("物体已失效");
-        return false;
+      if(!actor)return false;
+      const reason=invalidTarget(t.cid,actor,job.attack.attack.range,combatants,objects,obstacles,pendingAttack.anchor,pendingAttack.footprint);
+      if(reason){
+        const name=objects[t.cid]?.name??combatants.find(c=>c.cid===t.cid)?.name;
+        reasons.push(name?name+"："+reason:reason);
+        (record.invalidTargets??=[]).push(t.cid);
       }
-      const target=combatants.find(c=>c.cid===t.cid);
-      if(!target || isDead(target)){
-        reasons.push((target?.name??t.cid)+"已失效");
-        return false;
-      }
-      const reason=actor && recheckAttack(job.attack.attack.range,actor,target,obstacles,pendingAttack.anchor,pendingAttack.footprint);
-      if(reason)reasons.push(target.name+"："+reason);
       return !reason;
     });
     if(actor && (actor.hp<=0 || !canAct(actor).ok))reasons.push(actor.name+"无法行动");
@@ -4663,9 +4652,32 @@ export default function App() {
 
   /** 批 2-3：借机结算条回调——应用（结算伤害 + 继续原动作）/ 跳过（DM 裁决，继续原动作）/ 取消（放弃原动作） */
   const protectionLock=useRef<typeof pendingOA>(null);
+  function previewProtection(choice:Omit<ProtectionChoice,"reason">){
+    const record=undoRef.current?.powerRecord;
+    if(!pendingAttack || !pendingOA || !record)return "原攻击已变化";
+    const ctx={combatants,cols:mapCols,rows:mapRows,obstacles};
+    const plan=inspectDestination(ctx,pendingOA.mover.cid,turnOrder[turnIndex],choice,settings.auto.turn.actionBudget);
+    if(typeof plan==="string")return plan;
+    const {target,from,to,payment}=plan;
+    const moved={...target,pos:to};
+    const eligible=detectPowerOA(moved,pendingAttack.attack,ctx);
+    const count=retainedOpportunities(pendingOA.provokers,eligible).length;
+    const reasons=record.targets.map(cid=>invalidTarget(cid,moved,pendingAttack.attack.range,
+      combatants,objects,obstacles,pendingAttack.anchor,pendingAttack.footprint)).filter(Boolean);
+    const entry=zoneEnterDetect(from,to,target.size,zones).length+
+      auraEnterDetect(moved,from,to,combatants,mapCols,mapRows,obstacles).length;
+    const fee=payment.count===undefined?"":"确认后保护威能剩余 "+(payment.limit-payment.count)+"/"+payment.limit+" 次。";
+    const range=reasons.length?reasons.length+" 个原目标失效（"+[...new Set(reasons)].join("、")+"）。":"";
+    return fee+"预计保留 "+count+" 项原借机。"+range+(entry?"落点有 "+entry+" 项进入效果，请核对。":"");
+  }
+
   function protectMover(choice:ProtectionChoice) {
     if (!pendingOA || liveOA.current!==pendingOA || pendingOA.kind!=="power" || pendingOA.protectedOnce ||
         !oaDeferredRef.current || protectionLock.current===pendingOA) return "本次中断已处理";
+    const record=undoRef.current?.powerRecord;
+    const original=combatants.find(c=>c.cid===pendingOA.mover.cid);
+    if(!record || !pendingAttack || !original || !paymentIntact(record,original,pendingAttack.attack.key))
+      return "原攻击或扣次记录已变化，请返回借机面板核对";
     const result=planProtection({combatants,cols:mapCols,rows:mapRows,obstacles},
       pendingOA.mover.cid,turnOrder[turnIndex],choice,settings.auto.turn.actionBudget);
     if(typeof result==="string")return result;
@@ -4684,6 +4696,8 @@ export default function App() {
       "，瞬移至 ("+(to.x+1)+","+(to.y+1)+")。DM 裁决："+reason,
       "normal","interrupt",owner.cid,{targetIds:[target.cid],power:power.name});
     const enter=applyEnterSideEffects(target,from,to,{...target,pos:to});
+    record.protection={owner:owner.cid,key:power.key,reason,from,to,...enter.firedNow,
+      before:{hp:target.hp,tempHp:target.tempHp}};
     if(enter.notices.length)enqueueNotices(enter.notices);
     setPendingOA({...pendingOA,protecting:true,protectedOnce:true});
   }
@@ -4693,7 +4707,12 @@ export default function App() {
     const actor=combatants.find(c=>c.cid===pendingOA.mover.cid);
     const eligible=actor && actor.hp>0 && canAct(actor).ok ?
       detectPowerOA(actor,pendingAttack.attack,{combatants,cols:mapCols,rows:mapRows,obstacles}) : [];
-    const retained=pendingOA.provokers.filter(p=>eligible.some(e=>e.enemyCid===p.enemyCid && e.power.key===p.power.key));
+    const retained=filterTriggersByEconomy(retainedOpportunities(pendingOA.provokers,eligible),"opportunity");
+    const protection=undoRef.current?.powerRecord?.protection;
+    if(protection){
+      if(actor)protection.landed={hp:actor.hp,tempHp:actor.tempHp};
+      protection.retained=retained.map(p=>p.enemyCid);
+    }
     pushTurnLog("保护后复核：原借机 "+pendingOA.provokers.length+" 项，仍有效 "+retained.length+" 项。",
       "normal","interrupt",pendingOA.mover.cid);
     if(actor && retained.length){
@@ -4704,7 +4723,7 @@ export default function App() {
       setPendingOA(null);
       resume(null);
     }
-  },[pendingOA,notices.length,pendingAttack,combatants,mapCols,mapRows,obstacles,pushTurnLog]);
+  },[pendingOA,notices.length,pendingAttack,combatants,mapCols,mapRows,obstacles,pushTurnLog,filterTriggersByEconomy]);
 
   const onOaApply = useCallback((results: OAResult[]) => {
     const d = oaDeferredRef.current;
@@ -7001,6 +7020,7 @@ export default function App() {
       {pendingOA && !pendingOA.protecting && (
         <OABar
           declared={pendingOA.kind==="power" ? undoRef.current?.powerRecord?.charges.find(c=>c.role==="original") : undefined}
+          previewProtection={previewProtection}
           onProtect={pendingOA.kind==="power" && !pendingOA.protectedOnce ? protectMover : undefined}
           key={`${pendingOA.kind}|${pendingOA.mover.cid}|${pendingOA.mover.pos?.x},${pendingOA.mover.pos?.y}|${pendingOA.provokers
             .map((p) => `${p.enemyCid}@${p.fromCell.x},${p.fromCell.y}#${p.atIndex}`)

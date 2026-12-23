@@ -10,6 +10,7 @@ import type {ProtectionChoice} from "./protection";
 import {sameTeam} from "../engine";
 
 interface Props {
+  previewProtection?:(choice:Omit<ProtectionChoice,"reason">)=>string;
   onProtect?: (choice:ProtectionChoice)=>string | undefined;
   declared?:{after:number;limit:number};
   kind: "move" | "power" | "reaction";
@@ -28,7 +29,7 @@ interface Props {
   onCancel: () => void;
 }
 
-export default function OABar({ declared,onProtect,kind, mover, provokers, ctx, autoResolve, enforceBudget, onApply, onSkip, onCancel }: Props) {
+export default function OABar({ previewProtection,declared,onProtect,kind, mover, provokers, ctx, autoResolve, enforceBudget, onApply, onSkip, onCancel }: Props) {
   const [declined, setDeclined] = useState<number[]>([]);
   const [autoResults, setAutoResults] = useState<OAResult[] | null>(null);
   // 多触发排序：多个借机/反应同时发生，由 DM 决定结算顺序（▲/▼ 调整，应用时按此顺序写入）
@@ -75,27 +76,36 @@ export default function OABar({ declared,onProtect,kind, mover, provokers, ctx, 
   const powers=onProtect && !autoResults ? ctx.combatants.flatMap(owner=>
     owner.cid!==mover.cid && owner.pos && sameTeam(owner,mover,byId) ?
       owner.attacks.filter(p=>p.kind==="immediate").map(power=>({owner,power})) : []) : [];
+  const [destination,setDestination]=useState<Omit<ProtectionChoice,"reason">>();
+  function readChoice(form:HTMLFormElement){
+    const values=new FormData(form);
+    const entry=powers.find(p=>JSON.stringify([p.owner.cid,p.power.key])===values.get("power"));
+    if(!entry)return;
+    return {owner:entry.owner.cid,power:entry.power.key,x:Number(values.get("x"))-1,y:Number(values.get("y"))-1};
+  }
   if(protecting && powers.length && onProtect) return <div className="es-overlay">
     <form className="es-dialog" role="dialog" aria-label="保护位移" style={{maxWidth:540,padding:20,display:"grid",gap:12}}
+      onChange={event=>{setError("");setDestination(readChoice(event.currentTarget))}}
       onSubmit={event=>{
         event.preventDefault();
-        const values=new FormData(event.currentTarget);
-        const entry=powers[Number(values.get("power"))];
-        if(!entry)return;
-        const reason=onProtect({owner:entry.owner.cid,power:entry.power.key,
-          x:Number(values.get("x"))-1,y:Number(values.get("y"))-1,reason:String(values.get("reason")??"")});
+        const choice=readChoice(event.currentTarget);
+        if(!choice || (destination && JSON.stringify(choice)!==JSON.stringify(destination))){
+          setError("保护者或落点变化，请重新选择");return;
+        }
+        const reason=onProtect({...choice,reason:String(new FormData(event.currentTarget).get("reason")??"")});
         if(reason)setError(reason);
       }}>
       <strong>保护位移 · DM 裁决</strong>
       <span>仅处理保护 {mover.name} 的瞬移。请核对触发时机、距离和效果线。确认后消耗威能及启用的即时动作额度，重新检查原借机。</span>
       <select name="power" aria-label="保护威能">{powers.map(({owner,power},i)=>
-        <option key={i} value={i}>{owner.name} · {power.name} · {power.trigger}</option>)}</select>
+        <option key={i} value={JSON.stringify([owner.cid,power.key])}>{owner.name} · {power.name} · {power.trigger}</option>)}</select>
       <label>落点列 <input type="number" required name="x" min={1} max={ctx.cols} defaultValue={(mover.pos?.x??0)+1}/></label>
       <label>落点行 <input type="number" required name="y" min={1} max={ctx.rows} defaultValue={(mover.pos?.y??0)+1}/></label>
+      {destination && previewProtection && <output>{previewProtection(destination)}</output>}
       <input required name="reason" placeholder="填写裁决依据" aria-label="裁决依据"/>
       {error && <span role="alert">{error}</span>}
       <button type="submit">确认保护位移</button>
-      <button type="button" onClick={()=>{setProtecting(false);setError("")}}>返回借机</button>
+      <button type="button" onClick={()=>{setProtecting(false);setDestination(undefined);setError("")}}>返回借机</button>
     </form>
   </div>;
 

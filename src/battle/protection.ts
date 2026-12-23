@@ -2,14 +2,24 @@ import {sameTeam} from "../engine";
 import {canAct} from "./conditionRules";
 import {powerPayment} from "./declaration";
 import {spendAction,freshActionBudget} from "./resolve";
-import type {TriggerCtx} from "./triggers";
+import type {OAProvoker,TriggerCtx} from "./triggers";
 
 export type ProtectionChoice = {owner:string; power:string; x:number; y:number; reason:string};
 
 /** DM 确认触发、距离与瞬移规则。这里只执行已裁决的单次位移。 */
 export function planProtection(ctx:TriggerCtx, actorId:string, activeId:string|undefined,
   choice:ProtectionChoice, enforceBudget:boolean){
+  if(!choice.reason.trim()) return "请记录允许本次保护位移的依据";
+  const result=inspectDestination(ctx,actorId,activeId,choice,enforceBudget);
+  return typeof result==="string"?result:{...result,reason:choice.reason.trim()};
+}
+
+/** Review the landing before the DM supplies the ruling. Does not pay or move. */
+export function inspectDestination(ctx:TriggerCtx,actorId:string,activeId:string|undefined,
+  choice:Omit<ProtectionChoice,"reason">,enforceBudget:boolean){
   const byId=new Map(ctx.combatants.map(c=>[c.cid,c]));
+  if(ctx.combatants.filter(c=>c.cid===actorId).length!==1 ||
+    ctx.combatants.filter(c=>c.cid===choice.owner).length!==1)return "行动者或保护者缺失或重复";
   const target=byId.get(actorId), owner=byId.get(choice.owner);
   if(!target?.pos || target.hp<=0 || !canAct(target).ok) return "原行动者已失效";
   if(!owner?.pos || owner===target || !sameTeam(owner,target,byId)) return "必须由在场的另一名盟友发动";
@@ -17,7 +27,6 @@ export function planProtection(ctx:TriggerCtx, actorId:string, activeId:string|u
     owner.conditions.some(k=>k==="dazed" || k==="surprised" || k==="helpless")) return "保护者当前无法使用即时动作";
   const powers=owner.attacks.filter(p=>p.key===choice.power);
   if(powers.length!==1 || powers[0].kind!=="immediate" || !choice.power.trim()) return "即时威能缺失或编号重复";
-  if(!choice.reason.trim()) return "请记录允许本次保护位移的依据";
   const power=powers[0];
   const payment=powerPayment(power,owner.powerUses);
   if(payment.status==="exhausted") return "保护威能次数不足";
@@ -31,5 +40,13 @@ export function planProtection(ctx:TriggerCtx, actorId:string, activeId:string|u
     if(ctx.obstacles.has((x+dx)+","+(y+dy)))return "落点有障碍";
   if(ctx.combatants.some(c=>c!==target && c.pos && x<c.pos.x+c.size && x+size>c.pos.x &&
     y<c.pos.y+c.size && y+size>c.pos.y))return "落点已被占用";
-  return {target,owner,power,payment,budget,from:target.pos,to:{x,y},reason:choice.reason.trim()};
+  return {target,owner,power,payment,budget,from:target.pos,to:{x,y}};
+}
+
+/** Retain original order, with the current origin and power, never a newly adjacent enemy. */
+export function retainedOpportunities(original:OAProvoker[],eligible:OAProvoker[]){
+  return original.flatMap(p=>{
+    const match=eligible.find(e=>e.enemyCid===p.enemyCid && e.power.key===p.power.key);
+    return match?[match]:[];
+  });
 }
