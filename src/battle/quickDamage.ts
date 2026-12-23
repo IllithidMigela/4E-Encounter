@@ -9,24 +9,25 @@ type Ready = Extract<LifePreview,{status:"ready"}>
 const state = (c:Combatant)=>({hp:c.hp,tempHp:c.tempHp,bloodied:c.conditions.includes("bloodied"),dead:isDead(c)})
 export type DamageReceipt = Receipt<LifeOperation,Ready["result"]> & {
   type:Entry["type"]
+  declaration?:{key:string; before:number; after:number; limit:number; verdict:string; total:string|null; versus:string|null}
   before:ReturnType<typeof state>
   after:ReturnType<typeof state>
 }
 
 // DM supplies the amount after attacker-side adjustments. Never borrow the victim's weakened condition.
-export function prepareDamage(units:readonly Combatant[],target:string,moment:Moment,id:string,input:Entry){
+export function prepareDamage(units:readonly Combatant[],target:string,moment:Moment,id:string,input:Entry,power?:{actor:string;rule:LifeOperation["rule"]}){
   const c=units.find(x=>x.cid===target)
   const {kind,amount,type}=input
-  if(!c || isDead(c) || !Number.isSafeInteger(amount)||amount<1||amount>999999 ||
+  if(!c || isDead(c) || !Number.isSafeInteger(amount)||amount<(power?0:1)||amount>999999 ||
     !["raw","finalDamage","hpLoss"].includes(kind) || (kind==="raw" && type===null) ||
     (type!==null && type!=="untyped" && !Object.hasOwn(DAMAGE_TYPE_LABEL,type)))return
-  const actor="dm:quick"
-  const rule={id:"quick-damage",revision:"1",binding:target}
+  const actor=power?.actor??"dm:quick"
+  const rule=power?.rule??{id:"quick-damage",revision:"1",binding:target}
   const base={actor,target,id,rule}
   const op:LifeOperation=kind==="raw" ? {...base,kind:"attack",independentEffects:[],
     packets:[{id,amount,types:type && type!=="untyped"?[type]:[],outcome:"hit",evidence:{kind:"manual"}}]}
     : {...base,kind,amount,origin:"dm"}
-  const p=previewLife({...moment,rule,units:[...units,{...c,cid:actor,conditions:[]}],unresolved:[]},op)
+  const p=previewLife({...moment,rule,units:power?units:[...units,{...c,cid:actor,conditions:[]}],unresolved:[]},op)
   if(p.status!=="ready")return
   const next={...c,conditions:[...c.conditions]}
   for(const change of p.result.changes)next[change.field]=change.after
@@ -34,7 +35,7 @@ export function prepareDamage(units:readonly Combatant[],target:string,moment:Mo
     syncBloodied(next)
     syncDying(next)
   }
-  const receipt:DamageReceipt={operation:p.operation,moment,result:p.result,source:null,paid:[],
+  const receipt:DamageReceipt={operation:p.operation,moment,result:p.result,source:power?.actor??null,paid:[],
     type:kind==="hpLoss"?null:type,before:state(c),after:state(next)}
   return {receipt,next}
 }

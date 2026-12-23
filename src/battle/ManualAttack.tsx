@@ -1,5 +1,6 @@
 import { ResponsePreview } from "./ResponsePreview";
 import { useEffect,useState } from "react";
+import type {DamageReceipt} from "./quickDamage";
 import { loadPowers } from "./manualResponses";
 import { markerOf,responseOptions,type ResponsePick,type PowerBook } from "./manualResponses";
 import { ALL_CONDITIONS, CONDITION_LABEL, KIND_LABEL, isObjectCid, type AttackOption, type ConditionKey, type Combatant } from "../types";
@@ -116,14 +117,17 @@ export function ResponseList({possible,all,book,setReply,disabled}:{
     </aside>;
 }
 
-export default function ManualAttack({attack,actor,targets,onClose,onApply,all=targets,preset,source,current,ctx,pick,picking,parent}:{
+export default function ManualAttack({preview,attack,actor,targets,onClose,onApply,all=targets,preset,source,current,ctx,pick,picking,parent}:{
+  preview?:(row:Entry,id:string)=>DamageReceipt|undefined;
   picking?:boolean;pick?:(cid:string,power:AttackOption,callback:(cid:string)=>void)=>void;
   parent?:string;
   source:Combatant; current:string;ctx:Parameters<typeof responseOptions>[6];
   preset?:string;
   all?:Combatant[];
-  attack:AttackOption; actor:string; targets:Combatant[]; onClose:()=>void; onApply:(rows:Entry[],picks:ResponsePick[],response?:ResponsePick)=>void;
+  attack:AttackOption; actor:string; targets:Combatant[]; onClose:()=>void; onApply:(rows:Entry[],picks:ResponsePick[],response?:ResponsePick,proof?:DamageReceipt)=>void;
 }) {
+  const [intent]=useState(()=>crypto.randomUUID());
+  const [responded,setResponded]=useState(false);
   const [reply,setReply]=useState<ResponsePick>();
   const [mini,setMini]=useState(false);
   const [collapsed,setCollapsed]=useState(false);
@@ -143,6 +147,18 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
   useEffect(()=>{void loadPowers().then(setBook)},[]);
   const marker=markerOf(source,all);
   const possible=responseOptions(source,attack,active,all,current,book,ctx);
+  const missingResponses=all.some(c=>c.char?.equipmentNames?.some(key=>!book?.has("item:"+key)) ||
+    c.char?.powerNames?.some(key=>!book?.has(key)));
+  const proof=!missingResponses && !responded && !possible.length && rows.length===1 && active.length===1
+    ?preview?.(active[0],intent):undefined;
+  const fee=proof?.declaration;
+  // Keep manual edits local. An external change after the first paid preview requires a fresh intent.
+  const [basis,setBasis]=useState<string>();
+  const currentBasis=proof || basis ? JSON.stringify([source,targets,current]) : undefined;
+  useEffect(()=>{
+    if(proof && !basis)setBasis(currentBasis);
+  },[proof,basis,currentBasis]);
+  const stale=!!basis && currentBasis!==basis && !responded && !possible.length;
   const responder=all.find(c=>c.cid===reply?.cid);
   if(responder && reply?.power){
     const p=reply.power;
@@ -151,13 +167,14 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
       parent={actor+" · "+attack.name} targets={[all.find(c=>c.cid===reply.targetId)??(effect?responder:source)]} all={all} current={current} ctx={ctx}
       preset={effect?"0":undefined} pick={pick} picking={picking}
       onClose={()=>setReply(undefined)} onApply={(entries,choices,nested)=>{
+        setResponded(true);
         onApply(entries,choices,nested??reply);
         if(!nested)setReply(undefined);
       }}/>;
   }
   if(picking)return <div className="ff-picking">{actor} · {attack.name}　选择目标 · 右键返回</div>;
   if(mini)return <button className="ff-picking" onClick={()=>setMini(false)}>恢复结算　{actor} · {attack.name}</button>;
-  return <form className="manual-attack ff-resolution" onSubmit={e=>{e.preventDefault();if(active.length && active.every(r=>r.result))onApply(active.map(r=>r.damage ? r : {...r,damage:"0"}),[])}}>
+  return <form className="manual-attack ff-resolution" onSubmit={e=>{e.preventDefault();if(!stale && active.length && active.every(r=>r.result))onApply(active.map(r=>r.damage ? r : {...r,damage:"0"}),[],undefined,proof)}}>
     <header onPointerDown={e=>{
       if((e.target as HTMLElement).closest("button"))return;
       const panel=e.currentTarget.parentElement!,rect=panel.getBoundingClientRect();
@@ -283,8 +300,10 @@ export default function ManualAttack({attack,actor,targets,onClose,onApply,all=t
     </section>
     {possible.length>0 && !collapsed && <ResponseList {...{possible,all,book,setReply}}/>}
     </div>
+    {stale && <small role="alert">参战者已变化，请取消后重新选择。尚未扣次。</small>}
+    {!stale && proof && fee && <small className="manual-payment">确认后剩余 {fee.limit-fee.after}/{fee.limit} 次 · HP {proof.before.hp} → {proof.after.hp} · 临时 {proof.before.tempHp} → {proof.after.tempHp}</small>}
     <div className="manual-target"><span>{rows.filter(r=>!r.result).length} 待判定 · {active.filter(r=>r.result && !r.damage).length} 空白按 0 · 共 {active.reduce((sum,r)=>sum+rowDamage(r),0)} 伤害</span>
       <button type="button" onClick={onClose}>取消</button>
-      <button className="md-btn" disabled={!active.length || active.some(r=>!r.result)}>确认并记录</button></div>
+      <button className="md-btn" disabled={stale || !active.length || active.some(r=>!r.result)}>确认并记录</button></div>
   </form>;
 }

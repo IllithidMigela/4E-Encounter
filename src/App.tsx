@@ -13,7 +13,8 @@ import {forkTimeline,readBranches,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
 // 战斗引擎与交互保留；界面框架改为 六视图(遭遇/怪物/角色卡/万律/设置/导出) + 顶部操作栏 + 左导航。
 import {claim,type Moment} from "./core/preview/commit";
-import {prepareDamage} from "./battle/quickDamage";
+import {prepareDamage,type DamageReceipt} from "./battle/quickDamage";
+import {previewPower} from "./battle/manualPower";
 import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AppView,
@@ -4488,7 +4489,15 @@ export default function App() {
 
   const reviewed=useRef(new WeakSet<object>());
   const declarations = useRef(new PowerDeclarations());
-  function recordManual(rows:ManualEntry[],picks:import("./battle/manualResponses").ResponsePick[],response?:import("./battle/manualResponses").ResponsePick) {
+  function manualPlan(row:ManualEntry,id:string){
+    if(!manual || !pendingAttack || pendingAttack.manualDamage!==undefined || pendingAttack.review ||
+      pendingAttack.targetIds.length!==1 || pendingAttack.targetIds[0]!==row.cid ||
+      pendingAttack.responses?.length || pendingAttack.forced || aim || pendingOA || pendingEffect ||
+      moveSessionRef.current || undoRef.current || view!=="battle" || stage!=="run")return;
+    const actor=combatants.find(c=>c.cid===pendingAttack.attackerId);
+    if(actor)return previewPower(combatants,actor,pendingAttack.attack,row,moment,id);
+  }
+  function recordManual(rows:ManualEntry[],picks:import("./battle/manualResponses").ResponsePick[],response?:import("./battle/manualResponses").ResponsePick,proof?:DamageReceipt) {
     if (!pendingAttack || (!manual && !response && pendingAttack.manualDamage===undefined)) return;
     const {attackerId,attack}=response?.power?{attackerId:response.cid,attack:response.power}:pendingAttack;
     const actor=combatants.find(c=>c.cid===attackerId);
@@ -4501,6 +4510,12 @@ export default function App() {
       const reason=responseUnavailable(response,actor,settings.auto.turn.actionBudget,pendingAttack.responses);
       if(reason){pushLog(actor.name+" · "+response.name+"："+reason,"warn");return;}
     }
+    const plan=proof && !response && !picks.length && rows.length===1
+      ?manualPlan(rows[0],proof.operation.id):undefined;
+    if(proof && (!plan || !claim(liveMoment,proof,plan.receipt,id=>undoStack.some(u=>u.damage?.operation.id===id)))){
+      if(liveMoment.current)pushLog("战场或威能已变化，请重新核对。","warn");
+      return;
+    }
     const payment=declarations.current.declare(response??pendingAttack,attack,actor.powerUses);
     if (payment.status==="duplicate") return;
     if (payment.status==="exhausted") {
@@ -4510,6 +4525,7 @@ export default function App() {
     }
     const title=tokenName(actor,combatants)+" · "+KIND_LABEL[attack.kind]+"【"+attack.name+"】";
     beginUndo(round,response?turnOrder[turnIndex]:attackerId,title);
+    if(plan && undoRef.current)undoRef.current.damage=plan.receipt;
     const immediate=response?.slot==="immediate" || attack.kind==="immediate" || rows.some(r=>r.followup==="即时动作");
     const opportunity=response?.slot==="opportunity" || rows.some(r=>r.followup==="借机动作");
     if((immediate || opportunity) && attackerId!==turnOrder[turnIndex]){
@@ -4542,7 +4558,7 @@ export default function App() {
       const object=objects[row.cid];
       if (target) {
         snapBefore(row.cid);
-        patchCombatant(row.cid,c=>manualResult(c,row,attackerId,turnOrder[turnIndex],origin));
+        patchCombatant(row.cid,c=>plan?.next??manualResult(c,row,attackerId,turnOrder[turnIndex],origin));
       } else if (object && Number(row.damage)>0) {
         setObjects(prev=>{
           const next={...prev}, hp=object.hp-Number(row.damage);
@@ -6859,6 +6875,7 @@ export default function App() {
       {pendingAttack && !pendingOA && !resumePower.current && combatants.some(c=>c.cid===pendingAttack.attackerId) && (
         (manual || pendingAttack.manualDamage!==undefined) && !pendingAttack.review ?
         <ManualAttack key={JSON.stringify([pendingAttack.attackerId,pendingAttack.attack.key,pendingAttack.targetIds])}
+          preview={(row,id)=>manualPlan(row,id)?.receipt}
           picking={!!aim}
           pick={(id,power,callback)=>{
             extraPick.current=callback;

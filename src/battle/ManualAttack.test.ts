@@ -3,11 +3,30 @@ import {tickNotes} from "./ManualAttack";
 import {markerOf} from "./manualResponses";
 import {effectGroups,manualHints} from "./ManualDesk";
 import { clearExpiredAuraConditions as expire } from "../engine";
-import type { Combatant } from "../types";
+import {previewPower} from "./manualPower";
+import type { AttackOption, Combatant } from "../types";
 import { manualResult, describeManual, shareDamage, type Entry } from "./ManualAttack";
 
 const target = {cid:"b",kind:"pc",hp:30,maxHp:30,bloodied:15,tempHp:3,conditions:[]} as unknown as Combatant;
 const row:Entry={cid:"b",result:"命中",damage:"10",condition:"slowed",duration:"sourceEnd"};
+it("有限威能只预览单段终值，费用、附加效果和过期规则不能混用",()=>{
+  const attack:AttackOption={key:"ice",name:"冰针",kind:"standard",range:"远程 10",target:"一个生物",
+    attack:10,defense:"ac",damageExpr:"12",effectText:"",freq:"每遭遇2次"}
+  const actor:Combatant={...target,cid:"a",kind:"monster",attacks:[attack],powerUses:{ice:1}}
+  const simple:Entry={...row,condition:""}
+  const moment={encounter:"e",branch:"b",version:1,round:1,phase:"action"}
+  const plan=(r=simple,a=actor,p=attack)=>previewPower([a,target],a,p,r,moment,"id")
+  const preview=plan()!
+  expect(preview.receipt.declaration).toMatchObject({before:1,after:2,limit:2})
+  expect(preview.next.hp).toBe(23)
+  expect(actor.powerUses?.ice).toBe(1)
+  expect(target.tempHp).toBe(3)
+  expect(plan(row)).toBeUndefined()
+  expect(plan({...simple,segment:"追击"})).toBeUndefined()
+  expect(plan(simple,{...actor,powerUses:{ice:2}})).toBeUndefined()
+  expect(plan(simple,actor,{...attack,freq:"每日"})).toBeUndefined()
+  expect(plan(simple,{...actor,attacks:[attack,attack]})).toBeUndefined()
+})
 it("同目标追加攻击逐段扣血，临时生命只抵扣一次",()=>{
   const first={...row,bonus:{name:"强力打击",amount:"4"}};
   const extra:Entry={...row,segment:"双武器攻击",followup:"自由动作",damage:""};

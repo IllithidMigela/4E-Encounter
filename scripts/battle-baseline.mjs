@@ -45,6 +45,7 @@ try {
     combatants[0].name='巨魔'
     combatants[1].name='鲜血魔像'
     combatants[1].attacks=[]
+    attack.freq='每遭遇2次'
   }
   await upload(data)
   await page.getByText('加载怪物数据…').waitFor({state:'hidden',timeout:30000})
@@ -62,6 +63,44 @@ try {
         fire:damageSince(undo,'test0',end,'fire'),hurt:damageSince(undo,'test1',end)}
     })
     await click('自动')
+    const cast=async()=>{
+      await token(0).click()
+      await page.locator('.estk-attack').first().click()
+      await token(1).click()
+      await page.getByLabel('判定',{exact:true}).first().waitFor()
+    }
+    const paid=()=>page.evaluate(async()=>{
+      if(!await window.__FIGHTFLOW_HOT__.save())throw Error('save blocked')
+      const {loadHotSession}=await import('/src/storage/hotSession.ts')
+      const {undo,snapshot}=await loadHotSession()
+      const [actor,target]=snapshot.combatants
+      return [actor.powerUses?.ice??0,target.hp,target.tempHp,undo.filter(u=>u.damage).length]
+    })
+    await cast()
+    await click('取消')
+    assert.deepEqual(await paid(),[0,40,3,0])
+    for(const [result,n,remaining] of [['命中',7,1],['未命中',0,0]]){
+      await cast()
+      await page.getByLabel('判定',{exact:true}).first().selectOption({label:result})
+      if(n)await page.getByLabel('最终伤害').first().fill(String(n))
+      assert.match(await page.locator('.manual-payment').innerText({timeout:2000}),new RegExp('剩余 '+remaining+'/2'))
+      assert.equal(await page.evaluate(()=>window.__FIGHTFLOW_HOT__.save()),false)
+      await page.locator('.manual-attack').evaluate(el=>{el.requestSubmit();el.requestSubmit()})
+      await page.locator('.manual-attack').waitFor({state:'hidden'})
+      assert.deepEqual(await paid(),[2-remaining,36,0,2-remaining])
+      const last=(await read()).facts.at(-1)
+      assert.equal(last.declaration.verdict,result)
+      assert.equal(last.paid.length,1)
+      assert.equal(last.source,'test0')
+    }
+    await page.reload()
+    await token(1).waitFor({timeout:30000})
+    assert.deepEqual(await paid(),[2,36,0,2])
+    await page.keyboard.press('Control+z')
+    assert.deepEqual(await paid(),[1,36,0,1])
+    await page.keyboard.press('Control+z')
+    assert.deepEqual(await paid(),[0,40,3,0])
+    console.log('paid manual power and undo ok')
     await page.locator('.es-init-next').click()
     let previous
     for(const [kind,n,type,temp,i,hp] of [
