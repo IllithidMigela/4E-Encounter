@@ -1,17 +1,20 @@
 # 通用规则参考库
 
-本地数据库为 `rules-db/rules.sqlite`。Git 保存接口与构建工具。克隆后需提供本地资料才能重建，单独克隆不会获得数据库内容。
+仓库包含 [SQLite 参考库](rules.sqlite)、[规则正文](source/通用规则依据.md)、[疑点说明](source/十二个规则疑点详解.md)和[生成工具](../scripts/rules-reference.mjs)。克隆 develop 后可直接只读查询，无需原书或模型。外部贡献请通过 Fork 和 Pull Request 提交，由项目负责人审批合并。
 
-在仓库根目录使用 Node 22.13 或更新版本。默认源目录为仓库外的 `../../说明文档/02 工程与规则`，也可以在 build 后追加源目录路径。需要通用规则依据、二阶段逐条对照、二阶段验证、第三阶段任务索引四份同名 Markdown 文档。
+在仓库根目录使用 Node 22.13 或更新版本。默认从 source 下五份 Markdown 和一份 CSV 重建。可在 build 后追加自定义源目录。请修改源表后再生成数据库。重建会替换当前库，校验失败时事务回滚。源码行号指向此版本的快照。
 
 ```sh
 node scripts/rules-reference.mjs build
 node scripts/rules-reference.mjs find ACT-02
 node scripts/rules-reference.mjs find S001
 node scripts/rules-reference.mjs find 即时动作
+node scripts/rules-reference.mjs xp 1
 ```
 
 ## AI 调用约定
+
+版本 2 新增 refs（规则正文显式引用）、issues（争议提示）、xp（1–40 级经验表，空值表示未给出）。find 的 references 只表示文字引用。cautions 列出相关疑点，retained 为已保留口径，pending 为待裁决范围。没有提示不意味着没有例外。xp 的 budget、standard、minion、elite、solo 分别为每人预算、标准、杂兵、精英、强者，complexity1–5 为技能挑战复杂度。
 
 用参数数组传入单个查询，读取标准输出 JSON。rules 是规则列表，场景号查询另含 scenario。无匹配时列表为空。关键词按正文子串匹配，多个结果需要核对适用条件。直接访问 SQLite 时使用只读连接和参数绑定。
 
