@@ -569,7 +569,7 @@ export interface TokenArt {
 export interface DamageTrigger {
   id: string;
   event: "takeDamage";
-  when: { recipient: "holder" };
+  when: { recipient: "holder"; hpLossAtLeast?: number };
   effect: { op: "setTempHp"; amount: number };
 }
 

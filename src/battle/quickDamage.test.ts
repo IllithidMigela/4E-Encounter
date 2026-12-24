@@ -3,6 +3,7 @@ import type {Combatant,UndoUnit} from "../types"
 import {claim} from "../core/preview/commit"
 import {prepareDamage,damageSince} from "./quickDamage"
 import {damageEvents} from "./events"
+import {checkDamageCondition} from "./damageCondition"
 
 const moment={encounter:"e",branch:"b",version:1,round:2,phase:"action"}
 const target={cid:"t",kind:"monster",hp:11,maxHp:20,tempHp:0,bloodied:10,conditions:["weakened"],
@@ -14,6 +15,40 @@ const guarded:Combatant={...target,tempHp:3,damageTrigger:{
   id:"自定义规则",event:"takeDamage",when:{recipient:"holder"},effect:{op:"setTempHp",amount:2}
 }}
 const finalHit={kind:"finalDamage",amount:7,type:null} as const
+it("各条只读原包实际扣血，阈值改变即使终值相同也要重新确认",()=>{
+  const project=(threshold:number,amount=7)=>{
+    const damageTriggers=[4,threshold,12].map((hpLossAtLeast,i)=>({
+      ...guarded.damageTrigger!,id:String(i),when:{recipient:"holder" as const,hpLossAtLeast},
+      effect:{op:"setTempHp" as const,amount:5+i}
+    }))
+    return prepareDamage([{...guarded,damageTriggers}],"t",moment,"a",{...finalHit,amount})!.receipt
+  }
+  const receipt=project(5)
+  expect(receipt.triggers).toMatchObject([
+    {check:{status:"met",actual:4,minimum:4},before:0,after:5},
+    {check:{status:"unmet",actual:4,minimum:5},before:5,after:5},
+    {check:{status:"unmet",actual:4,minimum:12},before:5,after:5}
+  ])
+  expect(claim({current:moment},receipt,project(6),()=>false)).toBe(false)
+  expect(project(11,30).triggers?.[2].check).toEqual({status:"unmet",actual:11,minimum:12})
+})
+
+it("未知条件和损坏阈值不退化为无条件，未满足不标成主动跳过",()=>{
+  const binding=guarded.damageTrigger!
+  for(const condition of [{other:true,hpLossAtLeast:1},...[null,"1",-1,1.2,NaN,Infinity].map(hpLossAtLeast=>({hpLossAtLeast}))]){
+    const bad={...binding,when:{...binding.when,...condition}} as typeof binding
+    const damageTriggers=[bad,{...binding,id:"B",when:{...binding.when,hpLossAtLeast:5}},{...binding,id:"C"}]
+    const {receipt}=prepareDamage([{...guarded,damageTriggers}],"t",moment,"a",
+      {...finalHit,skippedIds:[binding.id,"B"]})!
+    expect(receipt.triggers).toMatchObject([
+      {check:{status:"unknown"},skipped:false,after:0},
+      {check:{status:"unmet"},skipped:false,after:0},
+      {skipped:false,after:2}
+    ])
+  }
+  expect(checkDamageCondition({recipient:"holder",hpLossAtLeast:1},{hpLoss:NaN})?.status).toBe("unknown")
+})
+
 it("先消耗临时生命再触发，预览无写入，二次受伤使用上次结算后的临时生命",()=>{
   const first=prepareDamage([guarded],"t",moment,"a",finalHit)!
   expect(guarded).toMatchObject({hp:11,tempHp:3})

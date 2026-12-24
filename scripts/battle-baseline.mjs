@@ -97,7 +97,10 @@ try {
       source:{name:'火池',powerKey:'fire'},effect:{kind:'auto',target:{cid:'',conditions:[],damage,damageType:'fire'}},
       trigger:'enter',duration:'encounter',ownerCid:'test2'}))
   }
-  const dual=process.argv.includes('--dual') && JSON.parse(await readFile('docs/examples/dual-shield.enc.json','utf8'))
+  const threshold=process.argv.includes('--threshold')
+  const dual=(threshold || process.argv.includes('--dual')) && JSON.parse(await readFile(
+    threshold?'docs/examples/threshold-shield.enc.json':'docs/examples/dual-shield.enc.json','utf8'))
+  if(threshold && process.argv.includes('--five'))dual.combatants[1].damageTriggers[1].when.hpLossAtLeast=5
   await upload(dual || data)
   await page.getByText('加载怪物数据…').waitFor({state:'hidden',timeout:30000})
   await page.locator('.es-token').first().waitFor()

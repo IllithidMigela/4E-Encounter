@@ -1,4 +1,4 @@
-// Run with node scripts/battle-baseline.mjs --dual [--desktop]
+// Run with node scripts/battle-baseline.mjs (--dual | --threshold [--five]) [--desktop]
 import assert from 'node:assert/strict'
 
 export async function verifyDual(page,sample,click){
@@ -28,23 +28,27 @@ export async function verifyDual(page,sample,click){
     await form.evaluate(el=>{el.requestSubmit();el.requestSubmit()})
     await form.waitFor({state:'hidden'})
   }
-  const expected=(low,high)=>[
+  const minimum=sample.combatants[1].damageTriggers[1].when.hpLossAtLeast
+  const hit=minimum===5?8:7
+  const expected=(low,high,blocked=false)=>[
     ['应激护盾',low,0,low?0:2,true],
-    ['守护屏障',high,low?0:2,high?(low?0:2):5,true]
+    ['守护屏障',high,low?0:2,high||blocked?(low?0:2):5,true]
   ]
   await click('自动')
   for(const [low,high,temp] of [[false,false,5],[false,true,2],[true,false,5],[true,true,0],[false,false,5]]){
     await guard.click({button:'right'})
     assert.equal(await quick.locator('.damage-steps').count(),0)
-    await quick.getByLabel('快速记账数值').fill('7')
+    await quick.getByLabel('快速记账数值').fill(String(hit))
+    if(minimum)assert.ok((await quick.innerText()).includes(`实际扣血 ${hit-3} ≥ ${minimum}`))
     if(low)await quick.getByLabel('应激护盾 本次跳过').check()
     if(high)await quick.getByLabel('守护屏障 本次跳过').check()
     assert.deepEqual(await read(),start)
     await submit(quick)
     const steps=expected(low,high)
-    assert.deepEqual(await read(),{state:[40,0,36,temp,0],count:1,steps,exposed:false})
+    assert.deepEqual(await read(),{state:[40,0,43-hit,temp,0],count:1,steps,exposed:false})
     await guard.click({button:'right'})
     const detail=await quick.getByLabel('上笔受伤规则').innerText()
+    if(minimum && high)assert.ok(detail.includes('主动跳过'),detail)
     for(const [id,skip,before,after] of steps){
       assert.ok(detail.includes(id) && detail.includes((skip?'跳过':'已执行')+' '+before+' → '+after),detail)
     }
@@ -53,7 +57,8 @@ export async function verifyDual(page,sample,click){
     await undo()
   }
   for(const [who,kind,n,state,steps] of [
-    [guard,'finalDamage',3,[40,0,40,5,0],expected(false,false)],
+    [guard,'finalDamage',3,[40,0,40,minimum?2:5,0],expected(false,false,!!minimum)],
+    ...(minimum===5?[[guard,'finalDamage',7,[40,0,36,2,0],expected(false,false,true)]]:[]),
     [guard,'hpLoss',4,[40,0,36,3,0],[]],
     [guard,'raw',7,[40,0,40,3,0],[]],
     [caster,'finalDamage',7,[33,0,40,3,0],[]]
@@ -62,20 +67,33 @@ export async function verifyDual(page,sample,click){
     await quick.getByLabel('伤害口径').selectOption(kind)
     if(kind==='raw')await quick.getByLabel('伤害类型').selectOption('fire')
     await quick.getByLabel('快速记账数值').fill(String(n))
+    const blocked=minimum && steps.length
+    if(blocked){
+      assert.ok((await quick.innerText()).includes(`实际扣血 ${n-3} < ${minimum}`))
+      assert.equal(await quick.getByLabel('守护屏障 本次跳过').count(),0)
+    }
     await submit(quick)
     assert.deepEqual(await read(),{state,count:1,steps,exposed:false})
+    if(blocked){
+      await guard.click({button:'right'})
+      assert.match(await quick.getByLabel('上笔受伤规则').innerText(),/条件未满足 2 → 2/)
+      await quick.getByLabel('快速记账数值').press('Escape')
+      await quick.waitFor({state:'hidden'})
+    }
     await undo()
   }
-  for(const skip of [false,true]){
+  for(const [n,skip] of [[hit,false],[hit,true],...(minimum?[[3,false]]:[])]){
     await caster.click()
     await page.locator('.estk-attack').first().click()
     await guard.click()
     await manual.getByLabel('判定',{exact:true}).first().selectOption({label:'命中'})
-    await manual.getByLabel('最终伤害').first().fill('7')
+    await manual.getByLabel('最终伤害').first().fill(String(n))
+    const blocked=n===3
+    if(blocked)assert.match(await manual.innerText(),/条件未满足/)
     if(skip)await manual.getByLabel('守护屏障 本次跳过').check()
     await submit(manual)
-    assert.deepEqual(await read(),{state:[40,0,36,skip?2:5,1],count:1,steps:expected(false,skip),exposed:false})
+    assert.deepEqual(await read(),{state:[40,0,43-n,skip||blocked?2:5,1],count:1,steps:expected(false,skip,blocked),exposed:false})
     await undo()
   }
-  console.log('dual shield: quick, DM review, exceptions, manual power and undo ok')
+  console.log('dual shield',minimum??'unconditional','quick, DM review, exceptions, manual power and undo ok')
 }

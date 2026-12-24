@@ -4,10 +4,11 @@ import { DAMAGE_TYPE_LABEL } from "../types"
 import { previewLife, type LifeOperation, type LifePreview } from "../core/preview/life"
 import type { Moment, Receipt } from "../core/preview/commit"
 import { damageEvents, damagePackets } from "./events"
+import { checkDamageCondition, type DamageCheck } from "./damageCondition"
 import { grantTempHp } from "../core/rules/hp"
 
 export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null; skippedIds?:string[]}
-type TriggerStep = {rule:DamageTrigger; packetId:string; before:number; after:number; skipped:boolean}
+type TriggerStep = {rule:DamageTrigger; packetId:string; before:number; after:number; skipped:boolean; check?:DamageCheck}
 type Ready = Extract<LifePreview,{status:"ready"}>
 const state = (c:Combatant)=>({hp:c.hp,tempHp:c.tempHp,bloodied:c.conditions.includes("bloodied"),dead:isDead(c)})
 export type DamageReceipt = Receipt<LifeOperation,Ready["result"]> & {
@@ -29,15 +30,17 @@ function projectTriggers(next:Combatant, receipt:DamageReceipt, skippedIds:strin
   const skip=new Set(skippedIds)
   for(const rule of rules){
     if(!rule || typeof rule.id!=="string" || !rule.id.trim() || seen.has(rule.id) ||
-      rule.event!==event.type || rule.when?.recipient!=="holder" || Object.keys(rule.when).length!==1 ||
+      rule.event!==event.type || rule.when?.recipient!=="holder" ||
       rule.effect?.op!=="setTempHp" || !Number.isSafeInteger(rule.effect.amount) ||
       rule.effect.amount<=0 || rule.effect.amount>999999)continue
     // 同一包内重复的绑定只认首条有效配置，DM 跳过也不能让后面的同 ID 再执行。
     seen.add(rule.id)
-    const before=next.tempHp, skipped=skip.has(rule.id)
-    if(!skipped)next.tempHp=grantTempHp(before,rule.effect.amount)
+    const check=checkDamageCondition(rule.when,event)
+    const eligible=!check || check.status==="met"
+    const before=next.tempHp, skipped=eligible && skip.has(rule.id)
+    if(eligible && !skipped)next.tempHp=grantTempHp(before,rule.effect.amount)
     const steps=receipt.triggers??=[]
-    steps.push({rule:structuredClone(rule),packetId:event.packetId,before,after:next.tempHp,skipped})
+    steps.push({rule:structuredClone(rule),packetId:event.packetId,before,after:next.tempHp,skipped,check})
   }
   receipt.after=state(next)
 }
