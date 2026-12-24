@@ -10,6 +10,45 @@ const target={cid:"t",kind:"monster",hp:11,maxHp:20,tempHp:0,bloodied:10,conditi
 const input={amount:3,kind:"raw",type:"fire"} as const
 const plan=()=>prepareDamage([target],"t",moment,"a",input)!
 
+const guarded:Combatant={...target,tempHp:3,damageTrigger:{
+  id:"自定义规则",event:"takeDamage",when:{recipient:"holder"},effect:{op:"setTempHp",amount:2}
+}}
+const finalHit={kind:"finalDamage",amount:7,type:null} as const
+it("先消耗临时生命再触发，预览无写入，二次受伤使用上次结算后的临时生命",()=>{
+  const first=prepareDamage([guarded],"t",moment,"a",finalHit)!
+  expect(guarded).toMatchObject({hp:11,tempHp:3})
+  expect(first.receipt).toMatchObject({result:{absorbed:3,hpLoss:4},trigger:{before:0,packetId:"a",skipped:false}})
+  expect(first.next).toMatchObject({hp:7,tempHp:2})
+  const second=prepareDamage([first.next],"t",moment,"b",{...finalHit,amount:2})!
+  expect(second.receipt.result.hpLoss).toBe(0)
+  expect(second.receipt.trigger?.before).toBe(0)
+  expect(second.next).toMatchObject({hp:7,tempHp:2})
+  const higher=prepareDamage([{...guarded,tempHp:11}],"t",moment,"c",finalHit)!
+  expect(higher.next.tempHp).toBe(4)
+  expect(higher.receipt.trigger?.before).toBe(4)
+})
+
+it("只有自身匹配才取高，裁决或绑定改变须重新确认",()=>{
+  const preview=prepareDamage([guarded],"t",moment,"a",finalHit)!
+  const live={current:moment}
+  const manual=prepareDamage([guarded],"t",moment,"a",{...finalHit,skipTrigger:true})!
+  expect(manual.next).toMatchObject({hp:7,tempHp:0})
+  expect(claim(live,preview.receipt,manual.receipt,()=>false)).toBe(false)
+  const changed=structuredClone(guarded)
+  changed.damageTrigger!.effect.amount=5
+  const updated=prepareDamage([changed],"t",moment,"a",finalHit)!
+  expect(updated.next.tempHp).toBe(5)
+  expect(claim(live,preview.receipt,updated.receipt,()=>false)).toBe(false)
+  expect(claim(live,updated.receipt,updated.receipt,()=>false)).toBe(true)
+  expect(claim(live,updated.receipt,updated.receipt,()=>false)).toBe(false)
+  const other={...target,cid:"u"}
+  expect(prepareDamage([guarded,other],"u",moment,"b",finalHit)!.receipt.trigger).toBeUndefined()
+  for(const patch of [{event:"move"},{when:{recipient:"other"}},{effect:{op:"setTempHp",amount:-1}},{effect:{op:"heal",amount:5}}]){
+    const bad={...guarded,damageTrigger:{...guarded.damageTrigger,...patch}} as Combatant
+    expect(prepareDamage([bad],"t",moment,"a",finalHit)!.receipt.trigger).toBeUndefined()
+  }
+})
+
 it("临时生命全吸收仍算受伤，过量伤害只读实际扣血，分支不继承撤回包",()=>{
   const end={cid:"t",round:1}
   const entry={kind:"finalDamage",type:"fire",amount:3} as const

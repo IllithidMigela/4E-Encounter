@@ -3,16 +3,32 @@ import type { Combatant, DamageType, UndoUnit } from "../types"
 import { DAMAGE_TYPE_LABEL } from "../types"
 import { previewLife, type LifeOperation, type LifePreview } from "../core/preview/life"
 import type { Moment, Receipt } from "../core/preview/commit"
-import { damageEvents } from "./events"
+import { damageEvents, damagePackets } from "./events"
+import { grantTempHp } from "../core/rules/hp"
 
-export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null}
+export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null; skipTrigger?:boolean}
 type Ready = Extract<LifePreview,{status:"ready"}>
 const state = (c:Combatant)=>({hp:c.hp,tempHp:c.tempHp,bloodied:c.conditions.includes("bloodied"),dead:isDead(c)})
 export type DamageReceipt = Receipt<LifeOperation,Ready["result"]> & {
+  trigger?:{rule:NonNullable<Combatant["damageTrigger"]>; packetId:string; before:number; skipped:boolean}
   type:Entry["type"]
   declaration?:{key:string; before:number; after:number; limit:number; verdict:string; total:string|null; versus:string|null}
   before:ReturnType<typeof state>
   after:ReturnType<typeof state>
+}
+
+// 当前两条入口只提交一包。只匹配本次受伤的持有者，不能从历史补发。
+function projectTrigger(next:Combatant, receipt:DamageReceipt, skipped:boolean){
+  const rule=next.damageTrigger
+  if(!rule || typeof rule.id!=="string" || !rule.id.trim() ||
+    rule.when?.recipient!=="holder" || Object.keys(rule.when).length!==1 ||
+    rule.effect?.op!=="setTempHp" || !Number.isSafeInteger(rule.effect.amount) ||
+    rule.effect.amount<=0 || rule.effect.amount>999999)return
+  const event=damagePackets(receipt).next().value
+  if(!event || rule.event!==event.type || event.cid!==next.cid)return
+  receipt.trigger={rule:structuredClone(rule),packetId:event.packetId,before:next.tempHp,skipped}
+  if(!skipped)next.tempHp=grantTempHp(next.tempHp,rule.effect.amount)
+  receipt.after=state(next)
 }
 
 // DM supplies the amount after attacker-side adjustments. Never borrow the victim's weakened condition.
@@ -38,6 +54,7 @@ export function prepareDamage(units:readonly Combatant[],target:string,moment:Mo
   }
   const receipt:DamageReceipt={operation:p.operation,moment,result:p.result,source:power?.actor??null,paid:[],
     type:kind==="hpLoss"?null:type,before:state(c),after:state(next)}
+  projectTrigger(next,receipt,input.skipTrigger===true)
   return {receipt,next}
 }
 

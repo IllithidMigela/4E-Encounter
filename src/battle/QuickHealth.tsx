@@ -28,12 +28,13 @@ export default function QuickHealth({actor,close}:{actor:Combatant;close:()=>voi
   const [amount,setAmount]=useState("");
   const [kind,setKind]=useState<Entry["kind"]>("finalDamage");
   const [type,setType]=useState<Entry["type"]>(null);
+  const [skipTrigger,setSkipTrigger]=useState(false);
   const [id]=useState(()=>crypto.randomUUID());
   const [opening]=useState(()=>JSON.stringify([actor,tools?.moment.branch,tools?.moment.round,tools?.moment.active,tools?.moment.phase]));
   const [failed,setFailed]=useState(false);
   if(!tools)return null;
   const n=Number(amount);
-  const entry={kind,amount:n,type};
+  const entry={kind,amount:n,type,skipTrigger};
   const damage=mode==="伤害";
   const stale=damage && opening!==JSON.stringify([actor,tools.moment.branch,tools.moment.round,tools.moment.active,tools.moment.phase]);
   const plan=damage&&!stale?prepareDamage(tools.units,actor.cid,tools.moment,id,entry):undefined;
@@ -71,6 +72,10 @@ export default function QuickHealth({actor,close}:{actor:Combatant;close:()=>voi
     {(failed||stale) && <small role="alert">未提交，请重新打开核对</small>}
     {damage && !stale && n>0 && !plan && <small>请核对目标、类型和数值，特殊修正请改填终值</small>}
     {plan && kind==="raw" && <small>修正后 {plan.receipt.result.parts[0].afterMods}</small>}
+    {plan?.receipt.trigger && <label>
+      受伤后临时生命取高 {plan.receipt.trigger.rule.effect.amount}
+      <input type="checkbox" checked={skipTrigger} onChange={e=>setSkipTrigger(e.target.checked)}/>本次跳过
+    </label>}
     <small>HP {actor.hp}{actor.hp!==next.hp?" → "+next.hp:""}/{actor.maxHp}　临时 {actor.tempHp}{actor.tempHp!==next.tempHp?" → "+next.tempHp:""}</small>
     <div><button type="button" onClick={()=>{close();tools.desk(actor.cid)}}>使用威能</button>
       {tools.undo?.cid===actor.cid && <button type="button" title={tools.undo.label} onClick={()=>{close();tools.undo?.run()}}>撤回上笔</button>}</div>

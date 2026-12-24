@@ -38,21 +38,29 @@ export function* damageEvents(history: readonly UndoUnit[],
   matches?: (fact: DamageReceipt) => boolean): Generator<ConfirmedDamage> {
   for (const unit of history) {
     const fact = unit.damage;
-    const op = fact?.operation;
-    if (!fact || !op?.target || !op.id || (op.kind !== "attack" && op.kind !== "finalDamage") ||
-        !Array.isArray(fact.result?.parts)) continue;
-    for (const part of fact.result.parts) {
-      if (!part?.packetId || !Number.isSafeInteger(part.afterMods) || part.afterMods <= 0 ||
-          !Number.isSafeInteger(part.absorbed) || part.absorbed < 0 ||
-          !Number.isSafeInteger(part.hpLoss) || part.hpLoss < 0 ||
-          part.absorbed + part.hpLoss > part.afterMods || (matches && !matches(fact))) continue;
-      yield {
-        type: "takeDamage", cid: op.target, amount: part.afterMods,
-        source: fact.source ?? undefined, damageType: fact.type ?? undefined,
-        undoId: unit.id, operationId: op.id, packetId: part.packetId,
-        absorbed: part.absorbed, hpLoss: part.hpLoss,
-      };
+    if (!fact) continue;
+    for (const packet of damagePackets(fact)) {
+      if (!matches || matches(fact)) yield {...packet, undoId: unit.id};
     }
+  }
+}
+
+/** 单笔结果的纯投影。预览和历史共用判定，预览本身不能发事件。 */
+export function* damagePackets(fact: DamageReceipt): Generator<Omit<ConfirmedDamage, "undoId">> {
+  const op = fact.operation;
+  if (!op?.target || !op.id || (op.kind !== "attack" && op.kind !== "finalDamage") ||
+      !Array.isArray(fact.result?.parts)) return;
+  for (const part of fact.result.parts) {
+    if (!part?.packetId || !Number.isSafeInteger(part.afterMods) || part.afterMods <= 0 ||
+        !Number.isSafeInteger(part.absorbed) || part.absorbed < 0 ||
+        !Number.isSafeInteger(part.hpLoss) || part.hpLoss < 0 ||
+        part.absorbed + part.hpLoss > part.afterMods) continue;
+    yield {
+      type: "takeDamage", cid: op.target, amount: part.afterMods,
+      source: fact.source ?? undefined, damageType: fact.type ?? undefined,
+      operationId: op.id, packetId: part.packetId,
+      absorbed: part.absorbed, hpLoss: part.hpLoss,
+    };
   }
 }
 

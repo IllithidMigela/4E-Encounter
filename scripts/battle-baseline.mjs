@@ -42,7 +42,15 @@ try {
   combatants[2].vulnerabilities={cold:6}
   combatants[2].immunities=['fire']
   combatants[0].attacks.push({...attack,key:'fire',name:'火针',damageType:'fire'})
+  const shield=Number(process.argv.find(a=>a.startsWith('--shield='))?.split('=')[1]??0)
   if(process.argv.includes('--quick')){
+    if(shield){
+      const sample=JSON.parse(await readFile('docs/examples/stress-shield.enc.json','utf8'))
+      const binding=sample.combatants[1].damageTrigger
+      binding.effect.amount=shield
+      combatants[1].damageTrigger=binding
+      combatants[2].damageTrigger=binding
+    }
     combatants[0].name='巨魔'
     combatants[1].name='鲜血魔像'
     combatants[1].attacks=[]
@@ -505,13 +513,21 @@ try {
       await cast()
       await page.getByLabel('判定',{exact:true}).first().selectOption({label:result})
       if(n)await page.getByLabel('最终伤害').first().fill(String(n))
+      if(n && shield){
+        const skip=page.locator('.manual-attack').getByLabel(/本次跳过/)
+        await skip.check()
+        assert.match(await page.locator('.manual-payment').innerText(),/临时 3 → 0/)
+        await skip.uncheck()
+        assert.ok((await page.locator('.manual-payment').innerText()).includes('临时 3 → '+shield))
+      }
       assert.match(await page.locator('.manual-payment').innerText({timeout:2000}),new RegExp('剩余 '+remaining+'/2'))
       assert.equal(await page.evaluate(()=>window.__FIGHTFLOW_HOT__.save()),false)
       await page.locator('.manual-attack').evaluate(el=>{el.requestSubmit();el.requestSubmit()})
       await page.locator('.manual-attack').waitFor({state:'hidden'})
-      assert.deepEqual(await paid(),[2-remaining,36,0,2-remaining])
+      assert.deepEqual(await paid(),[2-remaining,36,shield,2-remaining])
       const {facts,events}=await read()
       const last=facts.at(-1)
+      assert.equal(last.trigger?.rule.effect.amount,n && shield ? shield : undefined)
       if(n){
         hit=events[0]
         assert.equal(hit.operationId,last.operation.id)
@@ -525,10 +541,10 @@ try {
     }
     await page.reload()
     await token(1).waitFor({timeout:30000})
-    assert.deepEqual(await paid(),[2,36,0,2])
+    assert.deepEqual(await paid(),[2,36,shield,2])
     assert.deepEqual((await read()).events,[hit])
     await page.keyboard.press('Control+z')
-    assert.deepEqual(await paid(),[1,36,0,1])
+    assert.deepEqual(await paid(),[1,36,shield,1])
     assert.deepEqual((await read()).events,[hit])
     await page.keyboard.press('Control+z')
     assert.deepEqual(await paid(),[0,40,3,0])
@@ -536,16 +552,19 @@ try {
     console.log('paid manual power and undo ok')
     await page.locator('.es-init-next').click()
     let previous
-    for(const [kind,n,type,temp,i,hp] of [
-      ['raw',12,'cold',0,1,36],['finalDamage',7,'',0,1,36],['hpLoss',4,'',3,1,36],
+    for(const [kind,n,type,temp,i,hp,skip] of [
+      ['raw',12,'cold',shield,1,36],['finalDamage',7,'',shield,1,36],['hpLoss',4,'',3,1,36],
+      ...(shield ? [['finalDamage',7,'',0,1,36,true]] : []),
       ['raw',12,'fire',0,2,40],['finalDamage',7,'fire',0,0,33]
     ]){
       await token(i).click({button:'right'})
       await form.getByLabel('伤害口径').selectOption(kind)
       if(type)await form.getByLabel('伤害类型').selectOption(type)
-      await form.locator('input').fill(String(n))
+      await form.getByLabel('快速记账数值').fill(String(n))
+      if(skip)await form.getByLabel(/本次跳过/).check()
       assert.ok((await form.innerText()).includes(hp===40?'修正后 0':'40 → '+hp))
       assert.equal((await read()).facts.length,0)
+      assert.deepEqual(await paid(),[0,40,3,0])
       await form.evaluate(el=>{el.requestSubmit();el.requestSubmit()})
       await form.waitFor({state:'hidden'})
       const {events,facts,logs,fire,hurt}=await read()
@@ -555,6 +574,13 @@ try {
       assert.equal(logs,1)
       assert.equal(facts[0].after.hp,hp)
       assert.equal(facts[0].after.tempHp,temp)
+      assert.equal(facts[0].trigger?.skipped,shield && i===1 && kind!=='hpLoss' ? !!skip : undefined)
+      if(i===1)assert.deepEqual(await paid(),[0,hp,temp,1])
+      if(skip){
+        await page.reload()
+        await token(1).waitFor({timeout:30000})
+        assert.deepEqual(await paid(),[0,hp,0,1])
+      }
       assert.equal(fire,i===0?'yes':'unknown')
       assert.equal(hurt,i===1 && kind!=='hpLoss'?'yes':'unknown')
       assert.notEqual(facts[0].moment.branch,previous)
@@ -567,6 +593,7 @@ try {
       await page.keyboard.press('Control+z')
       if(hp!==40)await page.getByText(hp+'/40',{exact:true}).first().waitFor({state:'hidden'})
       assert.deepEqual(await read(),{events:[],facts:[],logs:0,fire:'unknown',hurt:'unknown'})
+      assert.deepEqual(await paid(),[0,40,3,0])
     }
     console.log('quick damage, history, restore and undo ok')
   }else{

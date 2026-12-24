@@ -569,6 +569,13 @@ export interface TokenArt {
 /** 战斗中一个参战者 */
 export interface Combatant extends CombatantStats {
   cid: string;
+  /** 仅绑定到当前实例。未配置时不自动处理受伤效果。 */
+  damageTrigger?: {
+    id: string;
+    event: "takeDamage";
+    when: { recipient: "holder" };
+    effect: { op: "setTempHp"; amount: number };
+  };
   pos: { x: number; y: number } | null;
   conditions: ConditionKey[];
   initResult: number | null;
