@@ -468,6 +468,10 @@ const ACTION_SLOT_LABEL: Record<string, string> = {
   immediate: "反应",
 };
 
+function triggeredCost({triggerAction,kind}: AttackOption) {
+  return triggerAction && (kind==="immediate" || kind==="opportunity" || kind==="free") ? kind : null;
+}
+
 export default function App() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [movePreview, setMovePreview] = useState<MovePreview | null>(null);
@@ -4241,14 +4245,15 @@ export default function App() {
           {power:r.attack.name,dice:r.dice,targetIds:r.targets.map(t=>t.cid)});
       }
       if (!interrupted) battleBus.emit({ type: "usePower", cid: attacker.cid, power: r.attack, targetIds: r.targets.map((t) => t.cid) });
-      // 批 3-3a：动作型威能结算 → 消耗对应动作槽（仅当前行动者；自由/触发/灵气/特性不消耗）
-      const slot = actionSlotOf(r.attack.kind);
-      if (slot && r.attack.key!=="es-act-charge" && attacker.cid === turnOrder[turnIndex]) {
+      // 从卡片直接发起的触发攻击也可能在其他生物的回合支付。
+      const cost = triggeredCost(r.attack);
+      const slot = cost ?? actionSlotOf(r.attack.kind);
+      if (slot && r.attack.key!=="es-act-charge" && (attacker.cid === turnOrder[turnIndex] || cost)) {
         const spent = spendAction(attacker.actionBudget ?? freshActionBudget(), slot);
         if (spent) {
           // P0-6：晕眩只能做一个动作 → 支付后清空主动作槽位（借机/即时/自由额度保留）
           const budget =
-            maxActionsPerTurn(attacker) <= 1
+            !cost && maxActionsPerTurn(attacker) <= 1
               ? { ...spent, standard: false, move: false, minor: false }
               : spent;
           snapBefore(attacker.cid);
@@ -4584,12 +4589,14 @@ export default function App() {
     beginUndo(round,response?turnOrder[turnIndex]:attackerId,title);
     if(plan && undoRef.current)undoRef.current.damage=plan.receipt;
     const immediate=response?.slot==="immediate" || attack.kind==="immediate" || rows.some(r=>r.followup==="即时动作");
-    const opportunity=response?.slot==="opportunity" || rows.some(r=>r.followup==="借机动作");
-    if((immediate || opportunity) && attackerId!==turnOrder[turnIndex]){
+    const opportunity=response?.slot==="opportunity" || attack.kind==="opportunity" || rows.some(r=>r.followup==="借机动作");
+    const freeAttack=triggeredCost(attack)==="free";
+    if(((immediate || opportunity) && attackerId!==turnOrder[turnIndex]) || freeAttack){
       snapBefore(attackerId);
       const budget={...actor.actionBudget??freshActionBudget()};
       if(immediate)budget.immediate=false;
       if(opportunity)budget.opportunity=false;
+      if(freeAttack)budget.freeAttack=false;
       writeEconomy(attackerId,{actionBudget:budget});
     }
     for(const cid of new Set(picks.map(p=>p.cid))){
@@ -5167,8 +5174,28 @@ export default function App() {
         settings.auto.turn.actionBudget &&
         !canSpendAction(attacker.actionBudget ?? freshActionBudget(), slot)
       ) {
-        pushLog(`${attacker.name} 已无可用${slot === "standard" ? "标准" : slot === "move" ? "移动" : "次要"}动作（动作预算用尽）。`, "warn");
+        pushLog(`${attacker.name} 已无可用${ACTION_SLOT_LABEL[slot]}动作（动作预算用尽）。`, "warn");
         return;
+      }
+      if (attack.triggerAction) {
+        const cost = triggeredCost(attack);
+        if (!settings.manualMode && (cost==="immediate" || cost==="opportunity") &&
+            (attackerId===turnOrder[turnIndex] || !canAct(attacker).ok || attacker.conditions.includes("dazed"))) {
+          pushLog("自己的回合、晕眩或无法行动时不能使用即时或借机动作。","warn");
+          return;
+        }
+        if (!settings.manualMode && settings.auto.turn.actionBudget && cost &&
+            !canSpendAction(attacker.actionBudget,cost)) {
+          pushLog("本次所需的动作额度已用尽。","warn");
+          return;
+        }
+        // ACT-01～08：DM 确认实际事件与窗口，未确认不进入瞄准、不扣费。
+        const timing = /打断|中断|借机/.test(attack.triggerAction) ? "触发事件完成前" :
+          /反应/.test(attack.triggerAction) ? "触发事件完成后" : "按原文判定时点";
+        const details = attacker.rosterHidden ? "请核对隐藏卡片原文" :
+          [attack.name,attack.freq,attack.effectText].filter(Boolean).join("\n");
+        if (!window.confirm([attack.triggerAction+" · "+timing,details,
+          "请 DM 确认触发条件、目标和使用限制。额外费用、特殊时序及未支持的效果需手动处理。确认后瞄准。"].join("\n"))) return;
       }
       // 效果型（特性/灵气等无攻击动作，attack=null 且非召唤兽加成）：
       // 不进入「地图点目标」瞄准流；灵气带上半径并在地图高亮，其余仅展示描述。

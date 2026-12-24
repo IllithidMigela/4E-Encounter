@@ -84,7 +84,7 @@ export interface OAResult {
 
 /** 借机威能选择：优先 kind=immediate 且 trigger 含「借机」条目；回退近战基本攻击；无 → null（DM 裁决）。 */
 export function oaPowerOf(c: Pick<Combatant, "attacks">): AttackOption | null {
-  const attacks = c.attacks ?? [];
+  const attacks = (c.attacks ?? []).filter(a=>!a.triggerAction);
   const imm = attacks.find((a) => a.kind === "immediate" && (a.trigger ?? "").includes("借机") && a.attack !== null);
   if (imm) return imm;
   // 回退：射程最近战、有攻加的威能（视作基本攻击）；射程大的优先
@@ -568,6 +568,8 @@ export function specTriggerPhase(trigger?: EffectSpec["trigger"]): BattlePhase |
  * 含「开始其回合/开始回合」→ turnStart；含「结束其回合/结束回合」→ turnEnd；
  * 其余（「攻击你」中断类、「受到X伤害」类、无时点）→ null（DM 裁决，避免错误时点）。 */
 export function immediateTriggerPhase(power: AttackOption): BattlePhase | "oa" | null {
+  // 仅有触发关键词不能证明时点、对象和使用条件已满足。
+  if (power.triggerAction) return null;
   const t = power.trigger ?? "";
   if (/借机/.test(t)) return "oa";
   if (/命中/.test(t)) return "hit";

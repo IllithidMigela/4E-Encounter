@@ -7,7 +7,10 @@ import assert from 'node:assert/strict'
 const {chromium}=createRequire(import.meta.url)(process.argv.find(x=>x.startsWith('--pw='))?.slice(5) || 'playwright')
 const read=name=>JSON.parse(readFileSync('public/data/'+name+'.json','utf8'))
 // 预期值只用于断言。进入页面的数据只有一条完整的 MM2 或 MM3 原卡、对应分类和空白木靶。
-const cases=[
+const triggered=process.argv.includes('--triggered')
+const cases=triggered ? [
+  {source:'MM3',id:'地妖地精石盾兵 Norker Stone Shield',stats:[124,28,25,23,23,12,6],count:4}
+] : [
   {source:'MM3',id:'春仙女 Spring Nymph',stats:[63,19,16,17,18,6,6],count:5,power:'热情之吻',
     bonus:8,defense:'will',mod:3,type:'psychic',key:'dazed',label:'晕眩'},
   {source:'MM3',id:'食尸鬼猎肉者 Ghoul Flesh Seeker',stats:[45,18,14,16,15,10,8],count:4,power:'爪击',
@@ -31,7 +34,7 @@ async function verify(monster,test){
   assert.ok(monster)
   const page=await browser.newPage({viewport:{width:1600,height:960}})
   page.setDefaultTimeout(4000)
-  page.on('dialog',d=>d.accept())
+  if(!triggered)page.on('dialog',d=>d.accept())
   page.on('pageerror',e=>console.error(e.message))
   const classes={[monster.name]:read('creature-class')[monster.name]}
   await page.route(/\/(creature|creature-class|monsters|powers|mm1)\.json/,route=>{
@@ -41,6 +44,11 @@ async function verify(monster,test){
   await page.goto(server.resolvedUrls.local[0])
   const target={name:'木靶',cid:'test1',kind:'pc',hp:100,maxHp:100,tempHp:0,bloodied:50,size:1,
     ac:20,ref:20,fort:20,will:20,init:-20,initResult:null,speed:6,conditions:[],pos:{x:3,y:3},attacks:[]}
+  if(triggered){
+    target.ac=25
+    target.attacks.push({key:'test',name:'近战测试',kind:'standard',range:'近战1',target:'一个生物',
+      attack:20,defense:'ac',damageExpr:'3',effectText:''})
+  }
   const data={version:1,combatants:[target],map:{cols:12,rows:10},turnOrder:[],round:1,turnIndex:0,phase:'setup'}
   await page.locator('input[accept=".json,application/json"]').first().setInputFiles({name:'木靶.enc.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})
   const token=name=>page.locator('.es-token').filter({hasText:name})
@@ -64,6 +72,12 @@ async function verify(monster,test){
   assert.deepEqual([a.id,a.source,a.pos,snapshot.turnOrder],[monster.id,test.source,{x:2,y:3},[a.cid,target.cid]])
   assert.deepEqual([a.hp,a.ac,a.fort,a.ref,a.will,a.init,a.speed],test.stats)
   assert.equal(a.attacks.length,test.count)
+  if(triggered){
+    const {verifyTriggered}=await import('./triggered-attack.mjs')
+    await verifyTriggered(page,a,target,state,token)
+    await page.close()
+    return
+  }
   if(test.trait)assert.equal(a.attacks.find(x=>x.name===test.trait)?.effectText,test.body)
   const attack=a.attacks.find(p=>p.name.startsWith(power))
   const hit='1d6 + '+mod+(type?'心灵':'')+'伤害，且目标'+label+'（豁免终止）。'

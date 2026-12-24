@@ -1083,6 +1083,7 @@ const KIND_BY_CATEGORY: Record<string, AttackKind> = {
   次要动作: "minor",
   移动动作: "move",
   触发动作: "immediate",
+  借机动作: "opportunity",
   免费动作: "free",
   自由动作: "free",
   // 魔宠/伙伴的增益区（固有/被动/主动 增益、怪癖）——均非攻击，归为特性展示
@@ -1386,7 +1387,19 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       let defense: DefenseKey = "ac";
       let damageExpr = "";
       let target = "一个生物";
-      const atkMatch = desc.match(/攻击：(.*?)\s*(你的等级\s*[+-]\s*\d+|[+-]\s*\d+)\s*vs\.?\s*(AC|强韧|反射|意志)/);
+      // 只在字段边界读取主攻击。动作说明与射程后的目标括号是两个独立字段。
+      const action = desc.match(/(?:^|[\s。；;])攻击\s*[（(]([^（）()<>：:]+)[）)]\s*[：:]/);
+      const triggerAction = action?.[1].trim();
+      if (triggerAction) {
+        const timing = triggerAction.replace(/\s/g, "");
+        if (/^(?:直觉|即时)(?:打断|中断|反应)$/.test(timing)) attackKind = "immediate";
+        else if (timing === "无动作") attackKind = "none";
+        else attackKind = KIND_BY_CATEGORY[timing] ?? "immediate";
+      }
+      const attackText = action ? desc.slice(action.index! + action[0].length) : undefined;
+      const atkMatch = attackText === undefined
+        ? desc.match(/攻击：(.*?)\s*(你的等级\s*[+-]\s*\d+|[+-]\s*\d+)\s*vs\.?\s*(AC|强韧|反射|意志)/)
+        : attackText.match(/^([^：:]*?)\s*(你的等级\s*[+-]\s*\d+|[+-]\s*\d+)\s*vs\.?\s*(AC|强韧|反射|意志)/);
       if (atkMatch) {
         const rangeTarget = atkMatch[1].trim();
         const rm = rangeTarget.match(/^([^\（(]+)/);
@@ -1395,12 +1408,12 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         if (/^你的等级/.test(bonusTxt)) attackVar = true;
         else attack = parseInt(bonusTxt, 10);
         defense = DEFENSE_MAP[atkMatch[3]] ?? "ac";
-        const hitMatch = desc.match(/命中：([^。；\n]+)/);
+        const hitMatch = (attackText ?? desc).match(/命中[：:]([^。；\n]+)/);
         if (hitMatch) {
           const dm = hitMatch[1].match(DAMAGE_EXPR_RE);
           if (dm) damageExpr = dm[1].replace(/\s+/g, "");
         }
-      } else {
+      } else if (!action) {
         // 紧凑格式（召唤兽等无「攻击：」前缀，批 4-4a-2）：[目标/触及2]；+14 vs. AC；1d10 + 6的伤害
         const cRe = desc.match(/^([^，。]*?)?(?:；|;)?\s*([+-]\s*\d+)\s*vs\.?\s*(AC|强韧|反射|意志)/);
         if (cRe) {
@@ -1441,7 +1454,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         else if (rm2) rangeStr = `远程${rm2[1]}`;
       }
 
-      const targetMatch = desc.match(/攻击：[^\（(]*（([^）)]*)）/);
+      const targetMatch = action ? atkMatch?.[1].match(/[（(]([^）)]*)[）)]/) : desc.match(/攻击：[^\（(]*（([^）)]*)）/);
       if (targetMatch) target = targetMatch[1];
 
       // 结构化分段：命中/次命中/未命中/效果/维持，供回合日志精确撰写「威能→命中→伤害→效果」
@@ -1449,7 +1462,9 @@ export function parseCreature(entry: Entry): CombatantStats | null {
 
       // 触发条件（「触发：」段，到「攻击：/效果：」前为止；借机/即时反应/中断威能）
       let trigger: string | undefined;
-      const tm = desc.match(/触发：([\s\S]*?)(?=(?:攻击(?:（[^）]*）)?：|效果(?:（[^）]*）)?：|$))/);
+      const tm = action
+        ? desc.match(/触发[：:]([\s\S]*?)(?=(?:攻击|效果|要求|需求)\s*(?:[（(][^）)]*[）)])?\s*[：:]|$)/)
+        : desc.match(/触发：([\s\S]*?)(?=(?:攻击(?:（[^）]*）)?：|效果(?:（[^）]*）)?：|$))/);
       if (tm && tm[1].trim()) trigger = tm[1].trim();
 
       // 效果语义化（第 2 层）：把命中/次命中/未命中/效果 段合并解析成可执行效果
@@ -1601,6 +1616,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         key,
         name,
         kind: attackKind,
+        triggerAction,
         range: rangeStr || (attack !== null ? "近战1" : ""),
         target,
         attack,
@@ -1619,7 +1635,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         damageType,
         forcedDist,
         effectSpecs,
-        coverage,
+        coverage: triggerAction && coverage === "fully" ? "partial" : coverage,
         unparsed,
         multiHits,
         multiCond: multiCond || undefined,

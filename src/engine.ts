@@ -677,7 +677,7 @@ export function longRest(c: Combatant): Combatant {
  * 找不到则合成默认条目（攻加/伤害取攻击列表首个近战威能，否则 0 / 1d8，DM 可在结算条手调）。
  */
 export function basicAttackOf(c: Pick<Combatant, "attacks">): AttackOption {
-  const attacks = c.attacks ?? [];
+  const attacks = (c.attacks ?? []).filter(a=>!a.triggerAction);
   const named = attacks.filter((a) => a.name.includes("基本攻击") || a.name.includes("基本近战") || a.name.includes("基本远程"));
   const melee = named.find((a) => a.range.startsWith("近战")) ?? named[0];
   if (melee) return melee;

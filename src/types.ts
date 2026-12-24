@@ -92,7 +92,7 @@ export const DEFENSE_LABEL: Record<DefenseKey, string> = {
 };
 
 /** 攻击类型（对应 wiki 怪物的动作分区） */
-export type AttackKind = "standard" | "move" | "minor" | "free" | "immediate" | "aura" | "trait" | "none";
+export type AttackKind = "standard" | "move" | "minor" | "free" | "immediate" | "opportunity" | "aura" | "trait" | "none";
 
 export const KIND_LABEL: Record<AttackKind, string> = {
   standard: "标准",
@@ -100,6 +100,7 @@ export const KIND_LABEL: Record<AttackKind, string> = {
   minor: "次要",
   free: "自由",
   immediate: "触发",
+  opportunity: "借机",
   aura: "灵气",
   trait: "特性",
   none: "无动作",
@@ -363,6 +364,8 @@ export interface AttackOption {
   aura?: boolean;
   /** 触发条件（「触发：」段内容；借机/即时反应/中断威能） */
   trigger?: string;
+  /** 攻击栏明示的动作。须由 DM 核对触发事件与时点后发起。 */
+  triggerAction?: string;
   /** 命中伤害类型（标准键；如 "fire"） */
   damageType?: string;
   /** 强制移动（推/拉/滑）距离汇总：供结算条/强制移动模式预知 */

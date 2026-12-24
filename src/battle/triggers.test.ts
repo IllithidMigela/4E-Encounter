@@ -8,6 +8,34 @@ import type { AttackOption, Combatant } from "../types";
 import { detectMoveOA, detectPowerOA, settleOABatch } from "./triggers";
 import { freshActionBudget, refreshOpportunity, spendAction } from "./resolve";
 import { planReactions, settleReactions } from "./reactionOrder";
+import { readFileSync } from "node:fs";
+import { parseCreature, type Entry } from "../monsterParse";
+import { immediateTriggerPhase, oaPowerOf } from "./triggers";
+import { basicAttackOf } from "../engine";
+
+it("整卡括号动作保留时点、频率与命中附效，不能自动用作被命中响应或基本攻击",()=>{
+  const entries:Entry[]=JSON.parse(readFileSync("public/data/creature.json","utf8"));
+  function power(id:string,name:string){
+    const card=entries.find(x=>x.source==="MM2" && x.id===id)!;
+    return parseCreature(card)!.attacks.find(a=>a.name===name)!;
+  }
+  const interrupt=power("成年铁龙 Adult Iron Dragon","翼阻");
+  expect(interrupt).toMatchObject({kind:"immediate",triggerAction:"直觉打断",attack:16,
+    defense:"ac",target:"一个生物",range:"近战 1",damageExpr:"1d10+3",freq:"随意"});
+  expect(interrupt.trigger).toBe("当该成年铁龙被攻击命中时。");
+  expect(interrupt.effect).toContain("对触发攻击的 5 点全伤害抗性");
+  expect(interrupt.effectText).toContain("攻击（直觉打断）：");
+  expect(immediateTriggerPhase(interrupt)).toBeNull();
+  const attacks=[{...interrupt,range:"近战1"}];
+  expect(oaPowerOf({attacks})).toBeNull();
+  expect(basicAttackOf({attacks}).attack).not.toBe(16);
+  const free=power("电潮螺纹魔 Arctide Runespiral Demon","重伤放电（闪电）");
+  expect(free).toMatchObject({kind:"free",triggerAction:"自由动作",freq:"遭遇",damageExpr:"1d8+5"});
+  expect(free.effectSpecs).toContainEqual(expect.objectContaining({condition:"dazed",when:"hit",saveOn:"end"}));
+  expect(refreshOpportunity({...freshActionBudget(),freeAttack:false,immediate:false})).toMatchObject({freeAttack:true,immediate:false});
+  expect(power("纽吉怪大长老 Neogi Great Old Master","幼体爆发（结界）")).toMatchObject({
+    kind:"none",triggerAction:"无动作",freq:"遭遇",damageExpr:"2d10+5",defense:"ref",target:"范围内所有敌人"});
+});
 
 it("未命中也消耗借机，下一个人的回合只刷新借机", () => {
   const b = { ...freshActionBudget(), immediate: false, move: false };

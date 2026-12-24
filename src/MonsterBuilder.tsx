@@ -289,6 +289,7 @@ const CAT_CN: Record<AttackKind, string> = {
   minor: "次要动作",
   free: "自由动作",
   immediate: "触发动作",
+  opportunity: "借机动作",
   aura: "灵气",
   trait: "特性",
   none: "无动作",

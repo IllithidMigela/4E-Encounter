@@ -36,9 +36,10 @@ export function toggleActionSlot(b:ActionBudget,slot:ActionSlot):ActionBudget {
   return {...b,[key]:b[key]===false};
 }
 
-/** 每个别人的新回合都可再次借机，不恢复即时动作或主动作。 */
+/** ACT-06、08：每个新回合刷新借机与自由攻击，不恢复即时动作或主动作。 */
 export function refreshOpportunity(b: ActionBudget): ActionBudget {
-  return b.opportunity === false ? { ...b, opportunity: true } : b;
+  return b.opportunity === false || b.freeAttack === false
+    ? { ...b, opportunity: true, freeAttack: true } : b;
 }
 
 /** 动作类型 → 消耗槽位；自由/触发/灵气/特性不消耗主动作。返回 null = 不走主槽位。
