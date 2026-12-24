@@ -1,5 +1,5 @@
 import { isDead, syncBloodied, syncDying } from "../engine"
-import type { Combatant, DamageTrigger, DamageType, UndoUnit } from "../types"
+import type { Burst, Combatant, DamageTrigger, DamageType, UndoUnit } from "../types"
 import { DAMAGE_TYPE_LABEL } from "../types"
 import { previewLife, type LifeOperation, type LifePreview } from "../core/preview/life"
 import type { Moment, Receipt } from "../core/preview/commit"
@@ -9,18 +9,21 @@ import { resolveDamageAmount, type AmountResult } from "./damageAmount"
 import { readResource, reachedFull, type ResourceFull } from "./customResource"
 import { grantTempHp } from "../core/rules/hp"
 
-export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null; skippedIds?:string[]; skippedResets?:string[]}
+export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null; skippedIds?:string[]; skippedResets?:string[]; rolls?:Record<string,number>}
 type TriggerStep = {
   rule:DamageTrigger; packetId:string; before:number|null; after:number|null; skipped:boolean
   resource?:{id:string; error:string}|{id:string; max:number; delta:number; capped:boolean}
   full?:ResourceFull
   reset?:{before:number; after:number; skipped:boolean}
+  burst?:Burst
   fullNote?:string
   check?:DamageCheck; amount?:AmountResult // 旧回执只有固定值
 }
 type Ready = Extract<LifePreview,{status:"ready"}>
 const state = (c:Combatant)=>({hp:c.hp,tempHp:c.tempHp,bloodied:c.conditions.includes("bloodied"),dead:isDead(c)})
 export type DamageReceipt = Receipt<LifeOperation,Ready["result"]> & {
+  blocked?:string
+  burst?:{resource:string; spec:Burst; targets:{cid:string; name:string; distance:number; roll?:number; hit?:DamageReceipt}[]}
   triggers?:TriggerStep[]
   trigger?:Omit<TriggerStep,"after"> // 旧热恢复记录，只读
   type:Entry["type"]
@@ -73,11 +76,16 @@ function projectTriggers(next:Combatant, receipt:DamageReceipt, {skippedIds,skip
       const record:TriggerStep={...step,before,after,resource:{id,max,delta,capped:delta<gain},full}
       // 按绑定顺序立即响应。同一资源在此包内再次充满，或 DM 跳过，都不能补发。
       if(full && value.onFull!==undefined){
-        if(value.onFull!=="reset")record.fullNote="不支持此满层响应，未执行"
+        const burst=value.onFull!=="reset" ? value.onFull : undefined
+        if(value.onFull!=="reset" && burst?.op!=="resetBurst"){
+          record.fullNote="不支持此满层响应，未执行"
+          receipt.blocked="满层响应未知，请 DM 裁决"
+        }
         else if(responded.has(id))record.fullNote="本包已处理，不重复清零"
         else{
           responded.add(id)
           const skipReset=skippedResets?.includes(id)??false
+          if(burst)record.burst=structuredClone(burst)
           record.reset={before:after,after:skipReset?after:0,skipped:skipReset}
         }
       }
@@ -117,6 +125,8 @@ export function prepareDamage(units:readonly Combatant[],target:string,moment:Mo
   const receipt:DamageReceipt={operation:p.operation,moment,result:p.result,source:power?.actor??null,paid:[],
     type:kind==="hpLoss"?null:type,before:state(c),after:state(next)}
   projectTriggers(next,receipt,input)
+  if(power && receipt.triggers?.some(s=>s.burst && !s.reset?.skipped))
+    receipt.blocked="满层爆炸请改用快速记账，或跳过响应后人工处理"
   return {receipt,next}
 }
 

@@ -177,7 +177,7 @@ export default function ManualAttack({preview,attack,actor,targets,onClose,onApp
   }
   if(picking)return <div className="ff-picking">{actor} · {attack.name}　选择目标 · 右键返回</div>;
   if(mini)return <button className="ff-picking" onClick={()=>setMini(false)}>恢复结算　{actor} · {attack.name}</button>;
-  return <form className="manual-attack ff-resolution" onSubmit={e=>{e.preventDefault();if(!stale && active.length && active.every(r=>r.result))onApply(active.map(r=>r.damage ? r : {...r,damage:"0"}),[],undefined,proof)}}>
+  return <form className="manual-attack ff-resolution" onSubmit={e=>{e.preventDefault();if(!stale && !proof?.blocked && active.length && active.every(r=>r.result))onApply(active.map(r=>r.damage ? r : {...r,damage:"0"}),[],undefined,proof)}}>
     <header onPointerDown={e=>{
       if((e.target as HTMLElement).closest("button"))return;
       const panel=e.currentTarget.parentElement!,rect=panel.getBoundingClientRect();
@@ -304,12 +304,18 @@ export default function ManualAttack({preview,attack,actor,targets,onClose,onApp
     {possible.length>0 && !collapsed && <ResponseList {...{possible,all,book,setReply}}/>}
     </div>
     {stale && <small role="alert">参战者已变化，请取消后重新选择。尚未扣次。</small>}
+    {proof?.blocked && <small role="alert">{proof.blocked}</small>}
+    {!proof && active.some(row=>{
+      const c=targets.find(t=>t.cid===row.cid)??all.find(t=>t.cid===row.cid);
+      return !c?.rosterHidden && Object.values(c?.customResources??{}).some(r=>r?.onFull && r.onFull!=="reset");
+    }) &&
+      <small role="alert">此手动威能不自动处理满层爆炸，请改用快速记账或人工处理。</small>}
     {!stale && proof && fee && <small className="manual-payment">确认后剩余 {fee.limit-fee.after}/{fee.limit} 次 · HP {proof.before.hp} → {proof.after.hp} · 临时 {proof.before.tempHp} → {proof.after.tempHp}</small>}
     {!stale && proof && <DamageSteps receipt={proof}
       onChange={skippedIds=>setRows(old=>old.map(row=>({...row,skippedIds})))}
       onResets={skippedResets=>setRows(old=>old.map(row=>({...row,skippedResets})))}/>}
     <div className="manual-target"><span>{rows.filter(r=>!r.result).length} 待判定 · {active.filter(r=>r.result && !r.damage).length} 空白按 0 · 共 {active.reduce((sum,r)=>sum+rowDamage(r),0)} 伤害</span>
       <button type="button" onClick={onClose}>取消</button>
-      <button className="md-btn" disabled={stale || !active.length || active.some(r=>!r.result)}>确认并记录</button></div>
+      <button className="md-btn" disabled={stale || !!proof?.blocked || !active.length || active.some(r=>!r.result)}>确认并记录</button></div>
   </form>;
 }

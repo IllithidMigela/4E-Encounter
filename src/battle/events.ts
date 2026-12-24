@@ -37,10 +37,14 @@ export type ConfirmedDamage = Extract<BattleEvent, {type:"takeDamage"}> & {
 export function* damageEvents(history: readonly UndoUnit[],
   matches?: (fact: DamageReceipt) => boolean): Generator<ConfirmedDamage> {
   for (const unit of history) {
-    const fact = unit.damage;
-    if (!fact) continue;
-    for (const packet of damagePackets(fact)) {
-      if (!matches || matches(fact)) yield {...packet, undoId: unit.id};
+    const root = unit.damage;
+    if (!root || root.blocked) continue;
+    const hits = Array.isArray(root.burst?.targets) ? root.burst.targets.map(t=>t?.hit) : [];
+    for (const fact of [root,...hits]) {
+      if (!fact) continue;
+      for (const packet of damagePackets(fact)) {
+        if (!matches || matches(fact)) yield {...packet, undoId: unit.id};
+      }
     }
   }
 }

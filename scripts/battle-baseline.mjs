@@ -107,6 +107,8 @@ try {
     if(process.argv.includes('--third'))Object.assign(amount,{denominator:3,cap:8})
     if(process.argv.includes('--invalid'))amount.denominator=0
   }
+  const burst=process.argv.includes('--burst') && JSON.parse(await readFile('docs/examples/blood-burst.enc.json','utf8'))
+  if(burst && process.argv.includes('--chain'))burst.combatants[2].customResources.鲜血.current=4
   const reset=process.argv.includes('--reset')
   const charge=(reset || process.argv.includes('--charge')) && JSON.parse(await readFile(
     reset?'docs/examples/blood-reset.enc.json':'docs/examples/blood-charge.enc.json','utf8'))
@@ -122,11 +124,14 @@ try {
     })
     if(process.argv.includes('--missing'))delete target.customResources
   }
-  await upload(charge || barrier || dual || data)
+  await upload(burst || charge || barrier || dual || data)
   await page.getByText('加载怪物数据…').waitFor({state:'hidden',timeout:30000})
   await page.locator('.es-token').first().waitFor()
   const token=i=>page.locator('.es-token').filter({hasText:combatants[i].name})
-  if(charge){
+  if(burst){
+    const {verifyBurst}=await import('./blood-burst.mjs')
+    await verifyBurst(page,burst,click)
+  }else if(charge){
     const {verifyCharge}=await import('./blood-charge.mjs')
     await verifyCharge(page,charge,click)
   }else if(barrier){

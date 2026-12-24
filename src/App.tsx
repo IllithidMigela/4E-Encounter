@@ -13,7 +13,8 @@ import {forkTimeline,readBranches,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
 // 战斗引擎与交互保留；界面框架改为 六视图(遭遇/怪物/角色卡/万律/设置/导出) + 顶部操作栏 + 左导航。
 import {claim,type Moment} from "./core/preview/commit";
-import {prepareDamage,type DamageReceipt} from "./battle/quickDamage";
+import {prepareQuick} from "./battle/quickBurst";
+import {type DamageReceipt} from "./battle/quickDamage";
 import {previewPower} from "./battle/manualPower";
 import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -1314,11 +1315,15 @@ export default function App() {
   }, []);
 
   // 撤回：回滚到指定操作单元之前（丢弃该单元及之后所有单元，按反序还原快照并清除其日志）。
+  const correction=useRef<{branch:string;receipt:DamageReceipt}|null>(null);
   const rewindUndo = useCallback(
     (fromUnitId: number) => {
       const idx = undoStack.findIndex((u) => u.id === fromUnitId);
       if (idx < 0) {pushLog("此记录已超出可撤回范围。","warn");return;}
-      setLineage(old=>({...old,branch:crypto.randomUUID()}));
+      const newBranch=crypto.randomUUID();
+      setLineage(old=>({...old,branch:newBranch}));
+      const prior=undoStack[idx].damage;
+      correction.current=prior?.burst?{branch:newBranch,receipt:prior}:null;
       const dropped = undoStack.slice(idx); // 含目标单元
       logEvt("op", `用户执行【撤回】，回滚到 "${dropped[0].label}" 操作之前（撤掉了 ${dropped.length} 个单元）`);
       // 反序还原受影响棋子的「操作前」快照（最后应用最先的快照=回到目标单元前）
@@ -4563,7 +4568,7 @@ export default function App() {
     }
     const plan=proof && !response && !picks.length && rows.length===1
       ?manualPlan(rows[0],proof.operation.id):undefined;
-    if(proof && (!plan || !claim(liveMoment,proof,plan.receipt,id=>undoStack.some(u=>u.damage?.operation.id===id)))){
+    if(proof && (!plan || plan.receipt.blocked || !claim(liveMoment,proof,plan.receipt,id=>undoStack.some(u=>u.damage?.operation.id===id)))){
       if(liveMoment.current)pushLog("战场或威能已变化，请重新核对。","warn");
       return;
     }
@@ -6578,20 +6583,22 @@ export default function App() {
         {viewBranches && <BranchHistory branches={branches}/>}
       </dialog>
       <QuickContext.Provider value={manual && view==="battle" && stage==="run" && !initReview && !desk && !pendingAttack && !pendingEffect && !pendingOA && !startOrderPrompt && !zoneBuild && !aim && !effectMove && !pendingPlace && !teleportMode && !moveSessionRef.current ? {
-        moment,units:combatants,lastDamage:undoStack.at(-1)?.damage,
+        moment,units:combatants,walls:obstacles,
+        correction:correction.current?.branch===moment.branch?correction.current.receipt:undefined,
+        lastDamage:undoStack.at(-1)?.damage,
         desk:cid=>setDesk(cid),
         undo:(()=>{
           const last=undoStack.at(-1);
           if(!last?.label.startsWith("快速记账 · ")||last.round!==round||last.activeCid!==turnOrder[turnIndex])return;
-          return {cid:Object.keys(last.before)[0],label:last.label,run:()=>undoUnit(last.id)};
+          return {cid:last.damage?.operation.target??Object.keys(last.before)[0],label:last.label,run:()=>undoUnit(last.id)};
         })(),
         record:(cid,mode,n,entry,proof)=>{
           if(liveMoment.current!==moment || moveSessionRef.current || undoRef.current)return false;
           const actor=combatants.find(c=>c.cid===cid);
           if(!actor || entry.amount!==n)return false;
           const plan=mode==="伤害" && proof ?
-            prepareDamage(combatants,cid,moment,proof.operation.id,entry):undefined;
-          if(mode==="伤害" && (!plan || !proof || !claim(liveMoment,proof,plan.receipt,
+            prepareQuick(combatants,obstacles,cid,moment,proof.operation.id,entry):undefined;
+          if(mode==="伤害" && (!plan || plan.receipt.blocked || !proof || !claim(liveMoment,proof,plan.receipt,
             id=>undoStack.some(u=>u.damage?.operation.id===id))))return false;
           const next=plan?.next??previewHealth(actor,mode,n);
           const type=plan?.receipt.type;
@@ -6606,8 +6613,10 @@ export default function App() {
           const unit=undoRef.current as UndoUnit|null;
           if(!unit)return false;
           if(plan)unit.damage=plan.receipt;
-          snapBefore(cid);
-          patchCombatant(cid,()=>next);
+          correction.current=null;
+          const changes=new Map([next,...(plan?.others??[])].map(c=>[c.cid,c]));
+          for(const key of changes.keys())snapBefore(key);
+          setCombatants(prev=>prev.map(c=>changes.get(c.cid)??c));
           pushTurnLog(label,mode==="伤害"?"warn":"normal","action",turnOrder[turnIndex]??cid,{targetIds:[cid]});
           commitUndo();
           return true;
