@@ -178,6 +178,19 @@ export function parsePowerEffects(text: string): { specs: EffectSpec[]; allParse
   return { specs, allParsed };
 }
 
+/** SEQ-03：只消费失手栏开头独立的半伤条款，保留附加条款及原卡文本。 */
+export function parseMissClause(text = "") {
+  const match = text.match(/^\s*(?:(?:目标)?受到)?(?:一半(?:的)?伤害|半额伤害|半数伤害|半伤|伤害减半)\s*(?:[，,。；;.]|$)/);
+  return { half: !!match, rest: text.slice(match?.[0].length ?? 0).trim() };
+}
+
+export function timedEffects(text: string, when?: "hit" | "miss"): EffectSpec[] {
+  return parsePowerEffects(text).specs.map(spec => {
+    if (when) spec.when ??= when;
+    return spec;
+  });
+}
+
 /** 灵气回合触发句的句首前缀（用于排除通用治疗/持续伤害/标记等模式，由 17b 系灵气时点模式承接）。 */
 const AURA_TURN_PREFIX = /^(?:(?:此外|另外)[，,]?\s*)?(?:在该[^，。；]{0,12}?(?:处于)?重伤(?:期间|时)[,，]?\s*)?任何(?:进入(?:或(?:在)?(?:该|此)灵气内|该灵气或在其内)?|(?:在该灵气内|在此灵气内|在灵气内))(?:开始和结束回合|开始回合|开始其回合|结束其回合|结束回合)/;
 
@@ -1419,9 +1432,8 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       if (tm && tm[1].trim()) trigger = tm[1].trim();
 
       // 效果语义化（第 2 层）：把命中/次命中/未命中/效果 段合并解析成可执行效果
-      // 批 4c-1：失手段为「一半伤害/半额伤害」→ 归入 AttackOption.halfDamageOnMiss（未命中仍受一半伤害），不再走语义化
-      const halfDamageOnMiss = !!seg.miss && /一半伤害|半额伤害|半数伤害|受到一半/.test(seg.miss);
-      const specTexts = [seg.hit, seg.second, halfDamageOnMiss ? undefined : seg.miss, seg.effect].filter((x): x is string => !!x);
+      const { half: halfDamageOnMiss, rest: missRest } = parseMissClause(seg.miss);
+      const specTexts = [seg.hit, seg.second, missRest, seg.effect].filter((x): x is string => !!x);
       // 紧凑格式攻击（无「命中：」分段，批 4-4a-2）：伤害之后「，且…」或防御之后「；…」为效果从句，并入语义化
       let compClause: string | undefined;
       if (attack !== null && !seg.hit) {
@@ -1450,20 +1462,11 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         // 批：按 4e 分段语义标注生效时机——命中/次命中/紧凑从句 → hit（仅命中生效）；
         // 未命中 → miss；效果 → 恒生效（缺省 when，命中/未命中都挂载）
         const hitParts = [seg.hit, seg.second, compClause].filter((x): x is string => !!x);
-        const missParts = halfDamageOnMiss ? [] : [seg.miss].filter((x): x is string => !!x);
-        const bothParts = [seg.effect].filter((x): x is string => !!x);
-        const allSpecs: EffectSpec[] = [];
-        const consume = (texts: string[], when: "hit" | "miss" | undefined): void => {
-          if (texts.length === 0) return;
-          const r = parsePowerEffects(texts.join("；"));
-          for (const s of r.specs) {
-            if (when) s.when = s.when ?? when;
-            allSpecs.push(s);
-          }
-        };
-        consume(hitParts, "hit");
-        consume(missParts, "miss");
-        consume(bothParts, undefined);
+        const allSpecs = [
+          ...timedEffects(hitParts.join("；"), "hit"),
+          ...timedEffects(missRest, "miss"),
+          ...timedEffects(seg.effect ?? ""),
+        ];
         if (allSpecs.length > 0) {
           effectSpecs = allSpecs;
           const manuals = allSpecs.filter((s) => s.kind === "manual");

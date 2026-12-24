@@ -1,4 +1,6 @@
 import { augmentChoices } from "./augment";
+import { parseMissClause } from "../monsterParse";
+import { splitAttackSpecs } from "./resolve";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Entry } from "../4ebuild/data/types";
@@ -128,6 +130,19 @@ describe("pcPowerToAttack 真实威能格式", () => {
 describe("遭遇速览威能",()=>{
   const library=(name:string)=>new Map((JSON.parse(readFileSync(new URL("../../public/data/categories/"+name+".json",import.meta.url),"utf8")) as Entry[]).map(e=>[e.id,e]));
   const powers=library("power"),items=library("equipment");
+  it("失手半伤不带命中附效，保留失手附效和原文",()=>{
+    const ray=encounterPower(powers.get("衰弱射线 Ray of Enfeeblement")!,glance,[]);
+    expect(ray.halfDamageOnMiss).toBe(true);
+    expect(splitAttackSpecs(ray.effectSpecs!).missSpecs).toEqual([]);
+    const stars=encounterPower(powers.get("十三凶星 Thirteen Baleful Stars")!,glance,[]);
+    expect(stars.miss).toContain("伤害减半，同时目标晕眩");
+    const {hitSpecs,missSpecs}=splitAttackSpecs(stars.effectSpecs!);
+    expect(hitSpecs.map(s=>s.raw).join()).toContain("震慑");
+    expect(missSpecs.map(s=>s.raw).join()).toContain("晕眩");
+    expect(missSpecs.map(s=>s.raw).join()).not.toContain("震慑");
+    for(const text of ["若目标重伤，则受到一半伤害。","不受到一半伤害","一半伤害改为全部伤害"])
+      expect(parseMissClause(text)).toEqual({half:false,rest:text});
+  });
   const chain={...pcPowerToAttack(powers.get("双武器攻击 Dual Weapon Attack")!,glance)!,key:"basic-melee",range:"近战2"};
   it("眼镜蛇打击各档独立选择目标和效果，共享使用次数",()=>{
     const p=powers.get("眼镜蛇打击 Vicious Cobra Strike")!;

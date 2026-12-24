@@ -1,12 +1,15 @@
-import type {TargetResolution} from "../types";
+import type {Combatant, TargetResolution} from "../types";
 import type {DamageResult} from "../engine";
 
 /** 分段检定各自适用抗力、易伤和失手半伤。旧存档缺少完整值时沿用旧总值。 */
-export function damagePackets(t:TargetResolution):TargetResolution[]{
+export function damagePackets(t:TargetResolution, target: Pick<Combatant, "tier">):TargetResolution[]{
+  // MON-09：杂兵免除失手段的伤害，保留同次攻击的命中段及非伤害效果。
+  const minion = target.tier === "杂兵";
+  if (minion && !t.hit) return [];
   if(!t.segments?.length || !t.segments.every(s=>s.fullDamage!==undefined))return [t];
   return t.segments.flatMap(s=>{
     const value=s.fullDamage!;
-    if(value<=0)return [];
+    if(value<=0 || (minion && !s.hit))return [];
     return [{...t,segments:undefined,hit:s.hit,crit:s.crit,fumble:s.fumble,
       half:!s.hit,halfAfterMods:!s.hit,damageTotal:value}];
   });

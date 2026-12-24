@@ -127,7 +127,7 @@ function DmgCell({ eff, half }: { eff: { raw: number; eff: number; adj: string[]
       {eff.raw} 伤害
       {eff.dmgMod ? `（骰 ${eff.raw - eff.dmgMod} ${fmtMod(eff.dmgMod)}）` : ""}
       {typeLabel ? ` ${typeLabel}` : ""}
-      {half ? "（失手半伤）" : ""}
+      {half && !diff ? "（失手半伤）" : ""}
       {diff && (
         <span className="es-settle-row-adj">
           （{[...eff.adj, ...(eff.absorbed ? [`临时生命-${eff.absorbed}`] : [])].join(" · ")}→ 实扣 {eff.eff}）
@@ -546,7 +546,12 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
         out[t.cid] = { raw, eff: raw, adj: [], ...(type ? { type } : {}) };
         continue;
       }
-      const r=sumDamage(damagePackets({...t,damageTotal:raw,halfAfterMods:!t.hit && halfOnMiss})
+      const packets = damagePackets({...t,damageTotal:raw,halfAfterMods:!t.hit && halfOnMiss}, target);
+      if (!packets.length) {
+        out[t.cid] = { raw, eff: 0, adj: ["杂兵失手免伤"] };
+        continue;
+      }
+      const r=sumDamage(packets
         .map(packet=>computeDamage(target,packet.damageTotal,{type,weakened,noMod,halfAfterMods:packet.halfAfterMods})));
       const adj: string[] = [];
       if (r.immune) adj.push("免疫");
@@ -864,6 +869,7 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
             previewTargets.map((t) => {
               const shared = !independentDmg;
               const dmg = dmgResults[t.cid] ?? 0;
+              const missLabel = dmg > 0 && targets.find(c => c.cid === t.cid)?.tier !== "杂兵" ? "未命中（半伤）" : "未命中";
               return (
                 <div key={t.cid} className={"es-settle-row" + (rowEdit === t.cid ? " edit" : "") + (t.hit ? " hit" : " miss")}>
                   <div className="es-settle-row-line" onClick={() => setRowEdit(rowEdit === t.cid ? null : t.cid)}>
@@ -877,7 +883,7 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
                             {t.crit ? "⚡重击" : t.hit ? `${t.segments.filter((x) => x.hit).length}/${t.segments.length} 命中` : "未命中"}
                           </span>
                         ) : (
-                          <span className="es-settle-row-state miss">{dmg > 0 ? "未命中（半伤）" : "未命中"}</span>
+                          <span className="es-settle-row-state miss">{missLabel}</span>
                         )}
                         {dmg > 0 && <DmgCell eff={effDamage[t.cid]} half={!t.hit && halfOnMiss} />}
                       </>
@@ -892,7 +898,7 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
                         <span className="es-settle-row-total">{t.total}</span></>}
                         <span className="es-settle-row-vs">vs {t.defenseLabel} {showDefense(t.cid,t.defense)}</span>
                         <span className={"es-settle-row-state " + (t.hit ? "hit" : "miss")}>
-                          {t.crit ? "⚡重击" : t.fumble ? "✗失手" : t.hit ? "命中" : dmg > 0 ? "未命中（半伤）" : "未命中"}
+                          {t.crit ? "⚡重击" : t.fumble ? "✗失手" : t.hit ? "命中" : missLabel}
                         </span>
                         {dmg > 0 && <DmgCell eff={effDamage[t.cid]} half={!t.hit && halfOnMiss} />}
                       </>

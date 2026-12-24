@@ -255,7 +255,7 @@ function applyCombatantHitDamageFor(
   if (!c) return undefined;
   let current=c;
   const parts:DamageResult[]=[];
-  for(const packet of damagePackets(t)){
+  for(const packet of damagePackets(t,c)){
     const hit=applyCombatantHitDamage(current,packet.damageTotal,halfDamage,{...damageOpts,halfAfterMods:packet.halfAfterMods});
     current=hit.next;
     parts.push(hit.result);
@@ -313,7 +313,7 @@ export function resolveCombatantHitDamagesWithFlow(
     if ((!t.hit && !t.half) || t.damageTotal <= 0) continue;
     const c = findByCid(t.cid);
     if (!c) continue;
-    const packets=damagePackets(t);
+    const packets=damagePackets(t,c);
     if(!packets.length)continue;
     const source = flowTokenOf(attacker);
     if (damageOpts?.weakened && !source.states.some((s) => s.condition === "weakened")) {

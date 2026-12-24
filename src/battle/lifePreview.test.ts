@@ -38,7 +38,7 @@ function compare(extra: Partial<Combatant>, r: TargetResolution, type: DamageTyp
   const effects = splitAttackSpecs([{kind:"condition",raw:"减速",when:"miss",condition:"slowed"}])
   const input: LifeOperation = {...op,kind:"attack",
     independentEffects:r.hit ? [] : effects.missSpecs.map(s=>s.raw),
-    packets:damagePackets(r).map((p,i)=>({
+    packets:damagePackets(r,{}).map((p,i)=>({
       id:"part"+i,amount:p.damageTotal,types:[type],evidence:{kind:"fixed"},
       outcome:p.hit?"hit":"miss-half"
     }))}
@@ -48,7 +48,7 @@ function compare(extra: Partial<Combatant>, r: TargetResolution, type: DamageTyp
   const old = resolveCombatantHitDamagesWithFlow([r],()=>target,()=>null,actor,{type}).outcomes[0]
   const actual = old?.c ?? target
   // AttackDialog 的计算入口。只比较减免后、临时生命吸收之前的量。
-  const windowAmount = damagePackets(r).reduce((sum,p)=>sum+computeDamage(target,p.damageTotal,
+  const windowAmount = damagePackets(r,target).reduce((sum,p)=>sum+computeDamage(target,p.damageTotal,
     {type,halfAfterMods:p.halfAfterMods}).actual,0)
   return {result,windowAmount,actualLoss:target.hp-actual.hp,absorbed:target.tempHp-actual.tempHp}
 }
@@ -76,12 +76,13 @@ it("A–C 与自动、手动和直接改值对照",()=>{
   expect(c).toMatchObject({status:"ready",result:{changes:[{field:"hp",after:36}],absorbed:0}})
 })
 
-// D/E 的正式偏差只打印实测，不将错值写成期望。修复后提升为三路相等断言。
+// 独立预览自行判断杂兵例外，正式窗口与执行结果应一致。
 it("D/E 核对规则目标并报告当前差异",()=>{
   const fire = compare({resistances:{fire:8},vulnerabilities:{fire:6}},row(3),"fire")
   const miss = compare({maxHp:1,hp:1,bloodied:0,tier:"杂兵"},row(12,false),"cold")
   expect(fire.result.hpLoss).toBe(1)
   expect(miss.result).toMatchObject({hpLoss:0,pendingEffects:["减速"]})
+  expect(miss).toMatchObject({windowAmount:0,actualLoss:0})
   for(const [scenario,m] of Object.entries({fire,miss})) {
     console.info(scenario,{windowAmount:m.windowAmount,actualLoss:m.actualLoss,previewLoss:m.result.hpLoss})
   }

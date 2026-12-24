@@ -8,7 +8,7 @@ import type { GlanceData } from "../4ebuild/overview/derive";
 import type { AbilityKey } from "../4ebuild/sheet/character";
 import type { AttackKind, AttackOption, DefenseKey } from "../types";
 import { DAMAGE_TYPE_ZH } from "../types";
-import { stripTags, parsePowerEffects } from "../monsterParse";
+import { stripTags, parseMissClause, timedEffects } from "../monsterParse";
 
 /** 中文属性名 → AbilityKey（与 character.ts 同口径） */
 const ABIL_ZH: Record<string, AbilityKey> = {
@@ -183,7 +183,7 @@ export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
 
   // 解析前把「等同于{属性}调整值的(加值|减值)」代成字面数值（原始 effectText 仍作展示）。
   // 例：魅力mod=+4 → 「在伤害骰上受到等同于你魅力调整值的减值」→「在伤害骰上受到-4减值」，由 monsterParse 正则 12c 解析。
-  const parsedText = rulesText
+  const substitute = (text: string) => text
     // 加值/减值：带上符号（减值取负），交 parsePowerEffects 按「加值/减值」再判号
     .replace(/等同于(?:你|其)?(力量|敏捷|体质|智力|感知|魅力)调整值的(加值|减值)/g, (_m, zh: string, modType: string) => {
       const mod = statMod(ABIL_ZH[zh], d);
@@ -194,10 +194,15 @@ export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
       return `${Math.abs(statMod(ABIL_ZH[zh], d))}点全伤害抗力`;
     });
 
+  const miss = map["未命中"] || map["失手"];
+  const { half, rest } = parseMissClause(miss);
   let specs: AttackOption["effectSpecs"] = [];
   try {
-    const r = parsePowerEffects(parsedText);
-    if (r.specs.length) specs = r.specs;
+    specs = [
+      ...timedEffects(substitute([hit, map["次命中"]].filter(Boolean).join("；")), "hit"),
+      ...timedEffects(substitute(rest), "miss"),
+      ...timedEffects(substitute([map["效果"], map["维持"], map["特殊"]].filter(Boolean).join("；"))),
+    ];
   } catch {
     /* 解析异常不阻断攻击 */
   }
@@ -216,7 +221,8 @@ export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
     freq,
     hit,
     second: map["次命中"],
-    miss: map["未命中"] || map["失手"],
+    miss,
+    halfDamageOnMiss: half || undefined,
     effect: map["效果"],
     sustain: map["维持"],
     trigger: map["触发"],
