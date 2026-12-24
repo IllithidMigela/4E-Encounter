@@ -3,6 +3,16 @@ import type { Combatant, CustomResource } from "../types"
 type Pool = Combatant["customResources"]
 type Lookup = {id:string; value:CustomResource} | {id:string; error:string}
 
+/** 本包中某次有效增加造成的到顶事实，独立于是否配置、执行清零。 */
+export type ResourceFull = {
+  cid:string; resourceId:string; packetId:string; ruleId:string
+  before:number; delta:number; max:number
+}
+
+export function reachedFull(fact:ResourceFull):ResourceFull|undefined {
+  if(fact.delta>0 && fact.before<fact.max && fact.before+fact.delta===fact.max)return fact
+}
+
 export function readResource(pool:Pool,id:string):Lookup {
   if(typeof id!=="string" || !id.trim())return {id:"未指定",error:"资源标识无效"}
   if(!pool || typeof pool!=="object" || Array.isArray(pool) || !Object.hasOwn(pool,id))

@@ -10,8 +10,40 @@ const unit={cid:"a",name:"卫士",kind:"monster",hp:40,maxHp:40,tempHp:3,bloodie
 const gain=(id:string,resourceId:string,amount:DamageAmount):DamageTrigger=>({
   id,event:"takeDamage",when:{recipient:"holder"},effect:{op:"gainResource",resourceId,amount}
 })
-const project=(actor:Combatant,damageTriggers:DamageTrigger[],skippedIds:string[]=[],amount=10)=>
-  prepareDamage([{...actor,damageTriggers},{...unit,cid:"b"}],"a",moment,"hit",{kind:"finalDamage",type:null,amount,skippedIds})!
+const project=(actor:Combatant,damageTriggers:DamageTrigger[],skippedIds:string[]=[],amount=10,skippedResets:string[]=[])=>
+  prepareDamage([{...actor,damageTriggers},{...unit,cid:"b"}],"a",moment,"hit",{kind:"finalDamage",type:null,amount,skippedIds,skippedResets})!
+
+it("充满事实独立于清零，只有有效增量跨到上限才响应",()=>{
+  const actor:Combatant={...unit,customResources:{怒气:{current:4,max:5,onFull:"reset"}}}
+  const rule=gain("充能","怒气",2)
+  rule.when.hpLossAtLeast=4
+  const fact={cid:"a",packetId:"hit",ruleId:"充能",resourceId:"怒气",before:4,delta:1,max:5}
+  const plan=project(actor,[rule],[],7)
+  expect(plan.receipt.triggers?.[0]).toMatchObject({full:fact,reset:{before:5,after:0,skipped:false}})
+  expect(plan.next.customResources?.怒气.current).toBe(0)
+  const skip=project(actor,[rule],[],7,["怒气"])
+  expect(skip.receipt.triggers?.[0]).toMatchObject({full:fact,reset:{before:5,after:5,skipped:true}})
+  expect(claim({current:moment},plan.receipt,skip.receipt,()=>false)).toBe(false)
+  for(const p of [project(actor,[rule],[],6),project(actor,[rule],["充能"]),project(skip.next,[rule]),
+    project(actor,[gain("充能","怒气",{source:"hpLoss",numerator:1,denominator:9,cap:5})])]){
+    expect(p.receipt.triggers?.[0].full).toBeUndefined()
+    expect(p.receipt.triggers?.[0].reset).toBeUndefined()
+  }
+  const old=project({...unit,customResources:{怒气:{current:4,max:5}}},[rule])
+  expect(old.receipt.triggers?.[0].full).toEqual(fact)
+  expect(old.receipt.triggers?.[0].reset).toBeUndefined()
+  expect(old.next.customResources?.怒气.current).toBe(5)
+})
+
+it("同包同资源只响应一次，其他资源独立，后续包可再次响应",()=>{
+  const actor:Combatant={...unit,customResources:{怒气:{current:4,max:5,onFull:"reset"},专注:{current:0,max:2,onFull:"reset"}}}
+  const rules=[gain("甲","怒气",2),gain("乙","怒气",5),gain("丙","专注",2)]
+  const {receipt,next}=project(actor,rules)
+  expect(receipt.triggers?.map(s=>s.reset?.after)).toEqual([0,undefined,0])
+  expect(next.customResources).toMatchObject({怒气:{current:5},专注:{current:0}})
+  expect(project(next,rules).receipt.triggers?.[2].reset?.after).toBe(0)
+  expect(project(actor,rules,["甲"]).receipt.triggers?.[1].reset?.after).toBe(0)
+})
 
 it("同一伤害包叠加、分资源封顶，条件和动态数值不受前一护盾干扰",()=>{
   const shield:DamageTrigger={...gain("盾","怒气",1),effect:{op:"setTempHp",amount:8}}

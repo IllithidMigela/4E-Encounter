@@ -32,12 +32,13 @@ export default function QuickHealth({actor,close}:{actor:Combatant;close:()=>voi
   const [kind,setKind]=useState<Entry["kind"]>("finalDamage");
   const [type,setType]=useState<Entry["type"]>(null);
   const [skippedIds,setSkippedIds]=useState<string[]>([]);
+  const [skippedResets,setSkippedResets]=useState<string[]>([]);
   const [id]=useState(()=>crypto.randomUUID());
   const [opening]=useState(()=>JSON.stringify([actor,tools?.moment.branch,tools?.moment.round,tools?.moment.active,tools?.moment.phase]));
   const [failed,setFailed]=useState(false);
   if(!tools)return null;
   const n=Number(amount);
-  const entry={kind,amount:n,type,skippedIds};
+  const entry={kind,amount:n,type,skippedIds,skippedResets};
   const damage=mode==="伤害";
   const stale=damage && opening!==JSON.stringify([actor,tools.moment.branch,tools.moment.round,tools.moment.active,tools.moment.phase]);
   const plan=damage&&!stale?prepareDamage(tools.units,actor.cid,tools.moment,id,entry):undefined;
@@ -77,7 +78,7 @@ export default function QuickHealth({actor,close}:{actor:Combatant;close:()=>voi
     {damage && !stale && n>0 && !plan && <small>请核对目标、类型和数值，特殊修正请改填终值</small>}
     {plan && kind==="raw" && <small>修正后 {plan.receipt.result.parts[0].afterMods}</small>}
     {resources && <small style={{overflowWrap:"anywhere"}}>当前资源 · {resources}</small>}
-    <DamageSteps receipt={plan?.receipt} onChange={setSkippedIds}/>
+    <DamageSteps receipt={plan?.receipt} onChange={setSkippedIds} onResets={setSkippedResets}/>
     {!amount && tools.lastDamage?.operation.target===actor.cid && <DamageSteps receipt={tools.lastDamage}/>}
     <small>HP {actor.hp}{actor.hp!==next.hp?" → "+next.hp:""}/{actor.maxHp}　临时 {actor.tempHp}{actor.tempHp!==next.tempHp?" → "+next.tempHp:""}</small>
     <div><button type="button" onClick={()=>{close();tools.desk(actor.cid)}}>使用威能</button>

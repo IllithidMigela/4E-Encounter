@@ -107,9 +107,12 @@ try {
     if(process.argv.includes('--third'))Object.assign(amount,{denominator:3,cap:8})
     if(process.argv.includes('--invalid'))amount.denominator=0
   }
-  const charge=process.argv.includes('--charge') && JSON.parse(await readFile('docs/examples/blood-charge.enc.json','utf8'))
+  const reset=process.argv.includes('--reset')
+  const charge=(reset || process.argv.includes('--charge')) && JSON.parse(await readFile(
+    reset?'docs/examples/blood-reset.enc.json':'docs/examples/blood-charge.enc.json','utf8'))
   if(charge){
     const target=charge.combatants[1]
+    if(reset && process.argv.includes('--seven'))target.customResources.鲜血.max=7
     if(process.argv.includes('--cap')){
       target.customResources.鲜血.current=4
       target.damageTriggers[0].effect.amount=2

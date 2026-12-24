@@ -1,0 +1,52 @@
+{
+  "version": 1,
+  "round": 1,
+  "phase": "action",
+  "turnIndex": 0,
+  "turnOrder": ["caster", "guard", "second"],
+  "map": {"cols": 12, "rows": 10},
+  "combatants": [
+    {
+      "cid": "caster", "name": "施法者", "kind": "monster", "team": "A",
+      "hp": 40, "maxHp": 40, "tempHp": 0, "bloodied": 20, "size": 1,
+      "ac": 10, "fort": 10, "ref": 10, "will": 10, "init": 5, "initResult": 20,
+      "speed": 6, "conditions": [], "pos": {"x": 2, "y": 3},
+      "attacks": [
+        {"key":"ice","name":"冰针","kind":"standard","freq":"每遭遇2次","range":"远程 10",
+         "target":"一个生物","attack":20,"defense":"ac","damageExpr":"12","damageType":"cold","effectText":""}
+      ]
+    },
+    {
+      "cid": "guard", "name": "魔像甲", "kind": "monster", "team": "B",
+      "hp": 40, "maxHp": 40, "tempHp": 3, "bloodied": 20, "size": 1,
+      "ac": 10, "fort": 10, "ref": 10, "will": 10, "init": 5, "initResult": 19,
+      "speed": 6, "conditions": [], "pos": {"x": 4, "y": 3}, "attacks": [],
+      "immunities": ["fire"],
+      "customResources": {"鲜血":{"current":4,"max":5,"onFull":"reset"}},
+      "damageTriggers": [
+        {
+          "id": "受伤充能",
+          "event": "takeDamage",
+          "when": {"recipient": "holder"},
+          "effect": {"op": "gainResource", "resourceId": "鲜血", "amount": 2}
+        }
+      ]
+    },
+    {
+      "cid": "second", "name": "魔像乙", "kind": "monster", "team": "B",
+      "hp": 40, "maxHp": 40, "tempHp": 3, "bloodied": 20, "size": 1,
+      "ac": 10, "fort": 10, "ref": 10, "will": 10, "init": 5, "initResult": 18,
+      "speed": 6, "conditions": [], "pos": {"x": 4, "y": 6}, "attacks": [],
+      "immunities": ["fire"],
+      "customResources": {"鲜血":{"current":0,"max":5}},
+      "damageTriggers": [
+        {
+          "id": "受伤充能",
+          "event": "takeDamage",
+          "when": {"recipient": "holder"},
+          "effect": {"op": "gainResource", "resourceId": "鲜血", "amount": 1}
+        }
+      ]
+    }
+  ]
+}

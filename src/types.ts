@@ -581,7 +581,7 @@ export interface DamageTrigger {
     | { op: "gainResource"; resourceId: string; amount: DamageAmount };
 }
 
-export type CustomResource = { current: number; max: number };
+export type CustomResource = { current: number; max: number; onFull?: "reset" };
 
 /** 战斗中一个参战者 */
 export interface Combatant extends CombatantStats {

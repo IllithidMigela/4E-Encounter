@@ -1,4 +1,5 @@
 // node scripts/battle-baseline.mjs --charge [--cap | --shield | --missing] [--desktop]
+// node scripts/battle-baseline.mjs --reset [--seven] [--desktop]
 import assert from 'node:assert/strict'
 
 export async function verifyCharge(page,sample,click){
@@ -13,7 +14,7 @@ export async function verifyCharge(page,sample,click){
     const [caster,a,b]=snapshot.combatants
     const records=undo.filter(u=>u.damage)
     return [a.hp,a.tempHp,a.customResources?.鲜血.current,b.hp,b.tempHp,b.customResources.鲜血.current,
-      records.length,caster.powerUses?.ice??0,log.some(l=>/受伤充能|鲜血|应激护盾/.test(l.text))]
+      records.length,caster.powerUses?.ice??0,log.some(l=>/受伤充能|鲜血|应激护盾|清零/.test(l.text))]
   })
   const check=async(hp,temp,current,count,uses=0)=>
     assert.deepEqual(await read(),[hp,temp,current,40,3,0,count,uses,false])
@@ -34,7 +35,7 @@ export async function verifyCharge(page,sample,click){
     await quick.getByLabel('伤害口径').selectOption(kind)
     if(kind==='raw')await quick.getByLabel('伤害类型').selectOption('fire')
     await quick.getByLabel('快速记账数值').fill(String(n))
-    if(skip)await quick.getByLabel(skip+' 本次跳过').check()
+    if(skip)await quick.getByLabel(skip==='清零'?'鲜血 本次跳过清零':skip+' 本次跳过').check()
     if(expected)assert.ok((await quick.innerText()).includes(expected),await quick.innerText())
     else assert.equal(await quick.locator('.damage-steps').count(),0)
     await submit(quick)
@@ -49,7 +50,47 @@ export async function verifyCharge(page,sample,click){
   await click('自动')
   const start=[40,3,initial,0]
   await check(...start)
-  if(initial===undefined){
+  const blood=sample.combatants[1].customResources?.鲜血
+  if(blood?.onFull==='reset' && blood.max===7){
+    await hit(7,'4/7 → 6/7')
+    await check(36,0,6,1)
+    await hit(7,'达到上限 7 · 清零将执行 7 → 0')
+    await check(29,0,0,2)
+    await undo(36,0,6,1)
+    await undo(...start)
+  }else if(blood?.onFull==='reset'){
+    for(let i=0;i<2;i++){
+      await hit(7,'4/5 → 5/5（实际 +1，封顶）')
+      await check(36,0,0,1)
+      await review(0,'达到上限 5 · 清零已执行 5 → 0')
+      await undo(...start)
+    }
+    await hit(7,'主动跳过','受伤充能')
+    await check(36,0,4,1)
+    await undo(...start)
+    await hit(7,'清零已跳过 5 → 5','清零')
+    await check(36,0,5,1)
+    await review(5,'达到上限 5 · 清零已跳过 5 → 5')
+    await hit(7,'5/5 → 5/5（实际 +0，封顶）')
+    await check(29,0,5,2)
+    await undo(36,0,5,1)
+    await undo(...start)
+    await hit(7,null,null,'raw')
+    await check(40,3,4,1)
+    await undo(...start)
+    for(const skip of [false,true]){
+      await caster.click()
+      await page.locator('.estk-attack').first().click()
+      await first.click()
+      await manual.getByLabel('判定',{exact:true}).first().selectOption({label:'命中'})
+      await manual.getByLabel('最终伤害').first().fill('7')
+      assert.match(await manual.innerText(),/清零将执行 5 → 0/)
+      if(skip)await manual.getByLabel('鲜血 本次跳过清零').check()
+      await submit(manual)
+      await check(36,0,skip?5:0,1,1)
+      await undo(...start)
+    }
+  }else if(initial===undefined){
     await hit(7,'此棋子未配置该资源，未执行')
     await check(36,0,undefined,1)
     await undo(...start)

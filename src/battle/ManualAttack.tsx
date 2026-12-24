@@ -20,6 +20,7 @@ type Status = {
 };
 export type Entry = Status & {
   skippedIds?:string[];
+  skippedResets?:string[];
   healing?:string; total?:string; versus?:string; override?:boolean;
   parts?:{name:string;amount:string;type:string}[];
   mods?:Partial<Record<DefenseKey,number>>;
@@ -304,8 +305,9 @@ export default function ManualAttack({preview,attack,actor,targets,onClose,onApp
     </div>
     {stale && <small role="alert">参战者已变化，请取消后重新选择。尚未扣次。</small>}
     {!stale && proof && fee && <small className="manual-payment">确认后剩余 {fee.limit-fee.after}/{fee.limit} 次 · HP {proof.before.hp} → {proof.after.hp} · 临时 {proof.before.tempHp} → {proof.after.tempHp}</small>}
-    {!stale && proof && <DamageSteps receipt={proof} onChange={skippedIds=>
-      setRows(old=>old.map(row=>({...row,skippedIds})))}/>}
+    {!stale && proof && <DamageSteps receipt={proof}
+      onChange={skippedIds=>setRows(old=>old.map(row=>({...row,skippedIds})))}
+      onResets={skippedResets=>setRows(old=>old.map(row=>({...row,skippedResets})))}/>}
     <div className="manual-target"><span>{rows.filter(r=>!r.result).length} 待判定 · {active.filter(r=>r.result && !r.damage).length} 空白按 0 · 共 {active.reduce((sum,r)=>sum+rowDamage(r),0)} 伤害</span>
       <button type="button" onClick={onClose}>取消</button>
       <button className="md-btn" disabled={stale || !active.length || active.some(r=>!r.result)}>确认并记录</button></div>

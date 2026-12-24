@@ -6,13 +6,16 @@ import type { Moment, Receipt } from "../core/preview/commit"
 import { damageEvents, damagePackets } from "./events"
 import { checkDamageCondition, type DamageCheck } from "./damageCondition"
 import { resolveDamageAmount, type AmountResult } from "./damageAmount"
-import { readResource } from "./customResource"
+import { readResource, reachedFull, type ResourceFull } from "./customResource"
 import { grantTempHp } from "../core/rules/hp"
 
-export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null; skippedIds?:string[]}
+export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null; skippedIds?:string[]; skippedResets?:string[]}
 type TriggerStep = {
   rule:DamageTrigger; packetId:string; before:number|null; after:number|null; skipped:boolean
   resource?:{id:string; error:string}|{id:string; max:number; delta:number; capped:boolean}
+  full?:ResourceFull
+  reset?:{before:number; after:number; skipped:boolean}
+  fullNote?:string
   check?:DamageCheck; amount?:AmountResult // 旧回执只有固定值
 }
 type Ready = Extract<LifePreview,{status:"ready"}>
@@ -27,13 +30,14 @@ export type DamageReceipt = Receipt<LifeOperation,Ready["result"]> & {
 }
 
 // 当前两条入口只提交一包。只匹配本次受伤的持有者，不能从历史补发。
-function projectTriggers(next:Combatant, receipt:DamageReceipt, skippedIds:string[]=[]){
+function projectTriggers(next:Combatant, receipt:DamageReceipt, {skippedIds,skippedResets}:Entry){
   const rules=next.damageTriggers ?? (next.damageTrigger ? [next.damageTrigger] : [])
   if(!Array.isArray(rules) || !rules.length)return
   const event=damagePackets(receipt).next().value
   if(!event || event.cid!==next.cid)return
   const selected=new Map<string,{rule:DamageTrigger;amount:AmountResult}>()
   const skip=new Set(skippedIds)
+  const responded=new Set<string>()
   for(const rule of rules){
     if(!rule || typeof rule.id!=="string" || !rule.id.trim() ||
       rule.event!==event.type || rule.when?.recipient!=="holder" ||
@@ -65,9 +69,21 @@ function projectTriggers(next:Combatant, receipt:DamageReceipt, skippedIds:strin
       const {current:before,max}=value
       const delta=Math.min(gain,max-before)
       const after=before+delta
+      const full=reachedFull({cid:next.cid,resourceId:id,packetId:event.packetId,ruleId:rule.id,before,delta,max})
+      const record:TriggerStep={...step,before,after,resource:{id,max,delta,capped:delta<gain},full}
+      // 按绑定顺序立即响应。同一资源在此包内再次充满，或 DM 跳过，都不能补发。
+      if(full && value.onFull!==undefined){
+        if(value.onFull!=="reset")record.fullNote="不支持此满层响应，未执行"
+        else if(responded.has(id))record.fullNote="本包已处理，不重复清零"
+        else{
+          responded.add(id)
+          const skipReset=skippedResets?.includes(id)??false
+          record.reset={before:after,after:skipReset?after:0,skipped:skipReset}
+        }
+      }
       // 撤回快照和同模板实例可能仍引用原对象，不能就地改层数。
-      if(delta)next.customResources={...next.customResources,[id]:{...value,current:after}}
-      steps.push({...step,before,after,resource:{id,max,delta,capped:delta<gain}})
+      if(delta)next.customResources={...next.customResources,[id]:{...value,current:record.reset?.after??after}}
+      steps.push(record)
     }else{
       const before=next.tempHp
       if(gain)next.tempHp=grantTempHp(before,gain)
@@ -100,7 +116,7 @@ export function prepareDamage(units:readonly Combatant[],target:string,moment:Mo
   }
   const receipt:DamageReceipt={operation:p.operation,moment,result:p.result,source:power?.actor??null,paid:[],
     type:kind==="hpLoss"?null:type,before:state(c),after:state(next)}
-  projectTriggers(next,receipt,input.skippedIds)
+  projectTriggers(next,receipt,input)
   return {receipt,next}
 }
 

@@ -20,7 +20,8 @@ export function previewPower(units:Combatant[],actor:Combatant,attack:AttackOpti
   const binding=actor.attacks.filter(a=>a.key===attack.key)
   if(binding.length!==1 || JSON.stringify(binding[0])!==JSON.stringify(attack))return
   const rule={id:attack.key,binding:actor.cid,revision:JSON.stringify(attack)}
-  const plan=prepareDamage(units,row.cid,moment,id,{kind:"finalDamage",amount:Number(row.damage),type:null,skippedIds:row.skippedIds},
+  const plan=prepareDamage(units,row.cid,moment,id,{kind:"finalDamage",amount:Number(row.damage),type:null,
+    skippedIds:row.skippedIds,skippedResets:row.skippedResets},
     {actor:actor.cid,rule})
   if(!plan)return
   const {count,limit}=payment
