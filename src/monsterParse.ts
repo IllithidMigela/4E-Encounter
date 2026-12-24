@@ -1115,6 +1115,17 @@ const KIND_ALIAS: Record<string, AttackKind> = {
 /** 伤害表达式：NdM+偏 / NdM / N点伤害（批 4-4a-2：攻击线与紧凑格式共用） */
 const DAMAGE_EXPR_RE = /(\d+d\d+\s*[+-]\s*\d+|\d+d\d+|\d+\s*点伤害)/;
 
+/** 部分特性的正文首行被标成第二个标题。只接回紧邻空标题、以本卡为主语的未完句。 */
+function joinTraitLines(section: string, name: string): string {
+  return section.replace(
+    /(<div class="bold bg-power">[^<✦{}]+<\/div>\s*)<div class="bold bg-power">([^<✦{}。！？]+)<\/div>\s*(<div class="?description"?>)([^<。！？]+。<\/div>)/g,
+    (original, title, prefix, body, tail) => {
+      if (!name || !prefix.startsWith("该" + name) || !/[，；]/.test(prefix)) return original;
+      return title + body + prefix + tail;
+    },
+  );
+}
+
 /** 从单条怪物正文解析出 CombatantStats；返回 null 表示非属性块怪物（召唤生物/模板） */
 export function parseCreature(entry: Entry): CombatantStats | null {
   const html = entry.sourceText;
@@ -1310,7 +1321,8 @@ export function parseCreature(entry: Entry): CombatantStats | null {
     let bm: RegExpExecArray | null;
     // 批 6e：最近一次推送的灵气 attack（供续行块把拆分的效果句合并回去重算语义化）
     let lastAura: AttackOption | null = null;
-    while ((bm = blockRe.exec(section)) !== null) {
+    const blocks = kind === "trait" ? joinTraitLines(section, entry.name) : section;
+    while ((bm = blockRe.exec(blocks)) !== null) {
       const headerHtml = bm[1];
       const bodyHtml = bm[2];
       const header = stripTags(headerHtml).replace(/^\s*\{\{[^}]*\}\}\s*/, "").trim();

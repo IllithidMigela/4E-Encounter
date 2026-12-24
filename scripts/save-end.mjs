@@ -1,9 +1,8 @@
 import assert from 'node:assert/strict'
 
 // SAV-01/02、DUR-05。仅在点击下一回合时固定随机输入，掷骰、判定和战场更新走正式路径。
-export async function verifySave(page,aim,mode,key){
+export async function verifySave(page,aim,mode,key,label=key==='dazed'?'晕眩':'定身'){
   const overlap=mode==='overlap'
-  const label=key==='dazed'?'晕眩':'定身'
   const next=async(face=9)=>page.getByRole('button',{name:/下一回合/}).first().evaluate((button,face)=>{
     const rng=Math.random
     Math.random=()=>(face-0.5)/20

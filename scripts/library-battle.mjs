@@ -1,0 +1,111 @@
+// node scripts/library-battle.mjs --pw=../.workbuddy/tools/ui-test/node_modules/playwright-core
+import {verifySave} from './save-end.mjs'
+import {createServer} from 'vite'
+import {createRequire} from 'node:module'
+import {readFileSync} from 'node:fs'
+import assert from 'node:assert/strict'
+const {chromium}=createRequire(import.meta.url)(process.argv.find(x=>x.startsWith('--pw='))?.slice(5) || 'playwright')
+const read=name=>JSON.parse(readFileSync('public/data/'+name+'.json','utf8'))
+// 预期值只用于断言。进入页面的数据只有一条完整的 MM2 或 MM3 原卡、对应分类和空白木靶。
+const cases=[
+  {source:'MM3',id:'春仙女 Spring Nymph',stats:[63,19,16,17,18,6,6],count:5,power:'热情之吻',
+    bonus:8,defense:'will',mod:3,type:'psychic',key:'dazed',label:'晕眩'},
+  {source:'MM3',id:'食尸鬼猎肉者 Ghoul Flesh Seeker',stats:[45,18,14,16,15,10,8],count:4,power:'爪击',
+    bonus:9,defense:'ac',mod:4,type:undefined,key:'immobilized',label:'定身',trait:'暗影潜伏',body:'该食尸鬼猎肉者在拥有掩蔽或隐蔽时便可进行隐秘检定来进入躲藏，而不需要超级掩蔽或全隐蔽。'},
+  {source:'MM2',id:'恶鬼吞噬者 Oni Devourer',stats:[78,23,19,19,18,8,6],count:4,power:'爪击',
+    bonus:14,defense:'ac',mod:3,type:undefined,key:'slowed',label:'迟缓'}
+]
+const server=await createServer({server:{host:'127.0.0.1',port:0,open:false}})
+const browser=await chromium.launch({channel:'msedge'})
+try {
+  await server.listen()
+  const cards=read('creature').filter(x=>['MM2','MM3'].includes(x.source) && cases.some(c=>c.source===x.source && c.id===x.id))
+  for(const test of cases) await verify(cards.find(x=>x.source===test.source && x.id===test.id),test)
+} finally {
+  await browser.close()
+  await server.close()
+}
+
+async function verify(monster,test){
+  const {power,bonus,defense,mod,type,key,label}=test
+  assert.ok(monster)
+  const page=await browser.newPage({viewport:{width:1600,height:960}})
+  page.setDefaultTimeout(4000)
+  page.on('dialog',d=>d.accept())
+  page.on('pageerror',e=>console.error(e.message))
+  const classes={[monster.name]:read('creature-class')[monster.name]}
+  await page.route(/\/(creature|creature-class|monsters|powers|mm1)\.json/,route=>{
+    const name=new URL(route.request().url()).pathname.split('/').pop()
+    return route.fulfill({json:name==='creature.json'?[monster]:name==='creature-class.json'?classes:[]})
+  })
+  await page.goto(server.resolvedUrls.local[0])
+  const target={name:'木靶',cid:'test1',kind:'pc',hp:100,maxHp:100,tempHp:0,bloodied:50,size:1,
+    ac:20,ref:20,fort:20,will:20,init:-20,initResult:null,speed:6,conditions:[],pos:{x:3,y:3},attacks:[]}
+  const data={version:1,combatants:[target],map:{cols:12,rows:10},turnOrder:[],round:1,turnIndex:0,phase:'setup'}
+  await page.locator('input[accept=".json,application/json"]').first().setInputFiles({name:'木靶.enc.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})
+  const token=name=>page.locator('.es-token').filter({hasText:name})
+  await token(target.name).waitFor({timeout:15000})
+  await page.locator('.es-setup-tab').filter({hasText:'怪物'}).first().click()
+  await page.locator('.es-mon .es-search').fill(monster.name)
+  const item=page.locator('.es-mon .es-library-item').filter({hasText:monster.name})
+  assert.equal(await item.locator('.es-library-item-book').innerText(),test.source)
+  await item.click()
+  await page.locator('.es-cell').nth(3*12+2).click()
+  await token(monster.name).waitFor()
+  await page.getByRole('button',{name:/投掷先攻/}).first().click()
+  await token(monster.name).click()
+  const state=()=>page.evaluate(async()=>{
+    await window.__FIGHTFLOW_HOT__.save()
+    const {loadHotSession}=await import('/src/storage/hotSession.ts')
+    return (await loadHotSession()).snapshot
+  })
+  const snapshot=await state()
+  const a=snapshot.combatants.find(c=>c.cid!==target.cid)
+  assert.deepEqual([a.id,a.source,a.pos,snapshot.turnOrder],[monster.id,test.source,{x:2,y:3},[a.cid,target.cid]])
+  assert.deepEqual([a.hp,a.ac,a.fort,a.ref,a.will,a.init,a.speed],test.stats)
+  assert.equal(a.attacks.length,test.count)
+  if(test.trait)assert.equal(a.attacks.find(x=>x.name===test.trait)?.effectText,test.body)
+  const attack=a.attacks.find(p=>p.name.startsWith(power))
+  const hit='1d6 + '+mod+(type?'心灵':'')+'伤害，且目标'+label+'（豁免终止）。'
+  assert.ok(monster.sourceText.includes('命中：'+hit))
+  assert.deepEqual([attack.attack,attack.defense,attack.damageExpr,attack.damageType,attack.hit,attack.range],
+    [bonus,defense,'1d6+'+mod,type,hit,'近战 1'])
+  const checkTarget=async(hp,conditions)=>{
+    const b=(await state()).combatants.find(c=>c.cid===target.cid)
+    assert.deepEqual([b.hp,b.conditions,b.condUntil?.[key]?.saveOn],[hp,conditions,conditions.length?'end':undefined])
+  }
+  const aim=async sample=>{
+    await page.locator('.wst-power--live').filter({hasText:power}).click()
+    // 只固定本次检定的随机输入。0.55 对应 d20=12、d6=4，0.15 对应 d20=4。
+    await page.evaluate(n=>{window.rng=Math.random; Math.random=()=>n},sample)
+    await token(target.name).click()
+    const row=page.locator('.es-settle-row-line')
+    await row.waitFor()
+    await page.evaluate(()=>{Math.random=window.rng;delete window.rng})
+    const face=sample===.55?12:4
+    assert.equal(await row.locator('.es-settle-row-dice b').innerText(),String(face))
+    assert.equal(await row.locator('.es-settle-row-total').innerText(),String(face+bonus))
+    if(face===12)assert.equal(parseInt(await row.locator('.es-settle-row-dmg').innerText()),4+mod)
+  }
+  const submit=()=>page.locator('.es-settle-apply').click()
+  const undo=()=>page.keyboard.press('Control+z')
+  await aim(.55)
+  await submit()
+  await page.getByText(/结算效果（1 个目标）/).click()
+  await checkTarget(100-4-mod,[key])
+  await undo()
+  await checkTarget(100-4-mod,[])
+  await undo()
+  await checkTarget(100,[])
+  await token(monster.name).click()
+  await aim(.15)
+  await submit()
+  await checkTarget(100,[])
+  await undo()
+  await token(monster.name).click()
+  await aim(.55)
+  await verifySave(page,aim,'hit',key,label)
+  await checkTarget(100-4-mod,[])
+  console.log(monster.id,power,hit,'整卡放置、命中、撤回、失手、回合末豁免与重做通过')
+  await page.close()
+}
