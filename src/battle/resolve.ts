@@ -6,7 +6,7 @@ import {damagePackets,sumDamage} from "./damagePackets";
 import type { AttackKind, Combatant, ConditionKey, DamageType, EffectApplyTarget, EffectSpec, OngoingDamage, TargetResolution } from "../types";
 import { DAMAGE_TYPE_LABEL, CONDITION_LABEL } from "../types";
 import type { DamageOpts, DamageResult } from "../engine";
-import { addOngoingDamage, dealDamage, dealDamageDetailed, fmtMod, heal, isDead, setTempHp, syncBloodied, syncDying } from "../engine";
+import { addOngoingDamage, dealDamage, dealDamageDetailed, fmtMod, heal, isDead, mergeDeadline, removeSavedCondition, setTempHp, syncBloodied, syncDying } from "../engine";
 import { saveModOf } from "./conditionRules";
 import { executeWorkflow } from "../flow/runtime";
 import type { FlowToken, FlowWorld, TraceNode } from "../flow/types";
@@ -94,7 +94,15 @@ export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget, damag
   const next = { ...c, conditions:[...c.conditions] };
   for (const k of t.conditions) if (!next.conditions.includes(k)) next.conditions.push(k);
   // 批 4e：状态/标记到期边界（condUntil）随效果一起写入，供回合边界到期清理
-  if (t.condUntil) next.condUntil = { ...(next.condUntil ?? {}), ...t.condUntil };
+  if (t.condUntil) {
+    next.condUntil = {...c.condUntil};
+    for (const k of Object.keys(t.condUntil) as ConditionKey[]) {
+      const incoming = t.condUntil[k];
+      if (!incoming) continue;
+      const old = c.conditions.includes(k) ? c.condUntil?.[k] ?? {at:"end",manualRemoval:true} : undefined;
+      next.condUntil[k] = mergeDeadline(old, incoming);
+    }
+  }
   if (t.ongoingDamage) addOngoingDamage(next, t.ongoingDamage);
   if (t.regeneration !== undefined && t.regeneration !== 0) next.regeneration = t.regeneration;
   if (t.tempHp !== undefined && t.tempHp > 0) setTempHp(next, t.tempHp);
@@ -517,7 +525,7 @@ export function rollConditionSaves(
     if (ok) {
       success++;
       saved.push(key);
-      delete keep[key];
+      removeSavedCondition(keep,key);
     }
   }
   const conditions = success > 0 ? c.conditions.filter((k) => !(saved.includes(k) && keep[k] === undefined)) : c.conditions;

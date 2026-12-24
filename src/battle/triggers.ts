@@ -263,7 +263,8 @@ export function settleOABatch(
 /** 语义化效果规格 → 可挂载效果（不含强制移动：推拉滑已在地图完成）。
  * 无效果可自动挂载 → null。含 manual 时走弹窗兜底。供触发/灵气/zone 自动结算与 App 共用。
  * source 为施放者名（标记/状态来源，随 condUntil 记录展示）。 */
-export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: string): EffectApplyTarget | null {
+export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: string,
+  turn?: { sourceId?: string; activeId?: string }): EffectApplyTarget | null {
   const out: EffectApplyTarget = { cid: c.cid, conditions: [] };
   let has = false;
   // 批 4e：状态/标记呼出的时长 → condUntil 到期清理条目（at 按「开始/结束」映射，与详情页手动加状态一致）。
@@ -280,7 +281,14 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
         if (s.condition && !out.conditions.includes(s.condition)) {
           out.conditions.push(s.condition);
           // P0-5：「豁免终止」写入 condUntil.saveOn，由回合边界掷豁免移除
-          stampCond(s.condition, s.duration, s.saveOn);
+          if (s.untilSourceEnd && !s.saveOn && turn?.sourceId && turn.activeId) {
+            (out.condUntil ??= {})[s.condition] = {
+              at:"end", source:turn.sourceId, phase:turn.activeId === turn.sourceId ? 2 : 1,
+              dur:s.duration, untilSourceEnd:true,
+            };
+          } else if (s.kind === "condition" && !s.saveOn && (s.untilSourceEnd || (turn && !s.duration))) {
+            (out.condUntil ??= {})[s.condition] = {at:"end", manualRemoval:true};
+          } else stampCond(s.condition, s.duration, s.saveOn);
           has = true;
         }
         break;

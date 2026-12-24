@@ -492,12 +492,39 @@ export function applyAuraCondition(
 ): Combatant {
   const conditions = c.conditions.includes(condition) ? c.conditions : [...c.conditions, condition];
   const condUntil = { ...(c.condUntil ?? {}) } as NonNullable<Combatant["condUntil"]>;
-  condUntil[condition] = {
+  condUntil[condition] = mergeDeadline(condUntil[condition], {
     at: expires,
     ...(opts?.source ? { source: opts.source } : {}),
     ...(opts?.phase ? { phase: opts.phase } : {}),
-  };
+  });
   return { ...c, conditions, condUntil };
+}
+
+type Deadline = NonNullable<NonNullable<Combatant["condUntil"]>[ConditionKey]>;
+
+function deadlineList({parallel = [], ...first}: Deadline) {
+  return [first, ...parallel];
+}
+
+function packDeadlines([first, ...parallel]: ReturnType<typeof deadlineList>): Deadline | undefined {
+  return first && (parallel.length ? {...first, parallel} : first);
+}
+
+/** DUR-05：状态只显示一次。保留独立来源，豁免或手动条目放在首位供原操作读写。 */
+export function mergeDeadline(old: Deadline | undefined, incoming: Deadline): Deadline {
+  if (!old) return incoming;
+  const previous = deadlineList(old);
+  if (incoming.untilSourceEnd) {
+    return packDeadlines([...previous.filter(d => !d.untilSourceEnd || d.source !== incoming.source), incoming])!;
+  }
+  const fixed = previous.filter(d => d.untilSourceEnd);
+  return fixed.length ? {...incoming, parallel:fixed} : incoming;
+}
+
+export function removeSavedCondition(until: NonNullable<Combatant["condUntil"]>, k: ConditionKey) {
+  const remaining = packDeadlines(until[k]?.parallel ?? []);
+  if (remaining) until[k] = remaining;
+  else delete until[k];
 }
 
 /** 回合边界清理 condUntil 状态：actor 为当前行动者（正在开始/结束回合的棋子），at=start 由 runTurnStart 调、at=end 由 runTurnEnd 调。
@@ -511,17 +538,14 @@ export function clearExpiredAuraConditions(combatants: Combatant[], actorCid: st
     const next = { ...until } as NonNullable<Combatant["condUntil"]>;
     for (const [key, meta] of Object.entries(until)) {
       const cond = key as ConditionKey;
-      if (meta.saveOn || meta.manualRemoval) continue;
-      if (meta.at !== at) continue;
-      const boundaryNow = meta.source ? meta.source === actorCid : c.cid === actorCid;
-      if (!boundaryNow) continue;
-      if (meta.phase === 2) {
-        next[cond] = { ...meta, phase: 1 };
-        changed = true;
-      } else {
-        delete next[cond];
-        changed = true;
-      }
+      const entries = deadlineList(meta);
+      const matches = (d: Deadline) => !d.saveOn && !d.manualRemoval && d.at === at && (d.source || c.cid) === actorCid;
+      if (!entries.some(matches)) continue;
+      changed = true;
+      const remaining = packDeadlines(entries.flatMap(d => !matches(d) ? [d] :
+        d.phase === 2 ? [{...d, phase:1 as const}] : []));
+      if (remaining) next[cond] = remaining;
+      else delete next[cond];
     }
     if (!changed) return c;
     const conditions = c.conditions.filter((k) => !until[k] || next[k] !== undefined);

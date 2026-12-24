@@ -1,4 +1,5 @@
 // node scripts/miss-half.mjs --pw=../.workbuddy/tools/ui-test/node_modules/playwright-core
+// 追加 --source-end 核对命中状态期限、重叠与撤回。
 import {createServer} from 'vite'
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
@@ -6,13 +7,17 @@ import assert from 'node:assert/strict'
 const {chromium}=createRequire(import.meta.url)(process.argv.find(x=>x.startsWith('--pw='))?.slice(5) || 'playwright')
 const read=name=>JSON.parse(readFileSync('public/data/'+name+'.json','utf8'))
 const monster=read('creature').find(x=>x.source==='MM3' && x.id==='暗影扼杀者 Shadow Strangler')
-const power=read('categories/power').find(x=>x.source==='PH' && x.id==='衰弱射线 Ray of Enfeeblement')
-assert.ok(monster && power)
+const powers=read('categories/power')
+const ray=powers.find(x=>x.source==='PH' && x.id==='衰弱射线 Ray of Enfeeblement')
+const checkEnd=process.argv.includes('--source-end')
+assert.ok(monster && ray)
 const server=await createServer({server:{host:'127.0.0.1',port:0,open:false}})
 const browser=await chromium.launch({channel:'msedge'})
 try {
   await server.listen()
-  for(const [side,mode] of [['pc','miss'],['pc','hit'],['monster','miss'],['monster','hit'],['monster','minion']]){
+  for(const [side,mode] of checkEnd ? [['pc','hit'],['monster','hit'],['pc','reserve'],['pc','overlap']] : [['pc','miss'],['pc','hit'],['monster','miss'],['monster','hit'],['monster','minion']]){
+    const reserve=mode==='reserve', overlap=mode==='overlap'
+    const power=reserve?powers.find(x=>x.source==='PH' && x.id==='飞弹齐射 Force Volley'):ray
     const page=await browser.newPage({viewport:{width:1600,height:960}})
     page.setDefaultTimeout(5000)
     page.on('dialog',d=>d.accept())
@@ -28,31 +33,43 @@ try {
       return side==='pc'?encounterPower(power,{halfLevel:3,mods:{int:5},attacks:[],damages:[],enhanceOf:()=>0},[])
         :parseCreature(monster).attacks.find(a=>a.name.startsWith('黑暗吞没'))
     },{side,power,monster})
-    assert.equal(attack.halfDamageOnMiss,true)
+    if(!reserve)assert.equal(attack.halfDamageOnMiss,true)
     // 真实威能配合匿名测试棋子，用极端防御固定结果，排除自然 1 和 20。
     const combatants=['施法者','木靶'].map((name,i)=>({
       name,cid:'test'+i,kind:i?'monster':side,team:i?'B':'A',hp:40,maxHp:40,tempHp:0,
       bloodied:20,size:1,ac:99,fort:99,ref:99,will:99,init:5,initResult:20-i,speed:6,
       conditions:[],pos:{x:2+i*4,y:3},attacks:i?[]:[attack]
     }))
-    const hit=mode==='hit', minion=mode==='minion'
+    const hit=checkEnd || mode==='hit', minion=mode==='minion'
     const target=combatants[1]
+    if(checkEnd)Object.assign(target,{hp:80,maxHp:80,bloodied:40})
     if(hit)target[attack.defense]=1
     if(minion)Object.assign(target,{tier:'杂兵',hp:1,maxHp:1,bloodied:1})
     else target.resistances={necrotic:3}
+    if(overlap)combatants.push({...combatants[0],cid:'test2',name:'法师乙',pos:{x:3,y:6},initResult:18})
     const data={version:1,combatants,map:{cols:12,rows:10},turnOrder:combatants.map(c=>c.cid),round:1,turnIndex:0,phase:'action'}
     await page.locator('input[accept=".json,application/json"]').first().setInputFiles({name:'半伤.enc.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})
     const token=i=>page.locator('.es-token').filter({hasText:combatants[i].name})
     const apply=page.locator('.es-settle-apply')
     await token(0).waitFor({timeout:20000})
-    for(let i=0;i<8;i++){
-      await token(0).click()
-      await page.locator('.estk-attack').first().click()
-      await token(1).click()
-      await apply.waitFor()
-      const face=Number(await page.locator('.es-settle-row-dice b').innerText())
-      if(face>1 && face<20)break
-      await page.keyboard.press('Escape')
+    const aim=async actor=>{
+      for(let i=0;i<8;i++){
+        await token(actor).click()
+        await page.locator('.estk-attack').first().click()
+        await token(1).click()
+        await apply.waitFor()
+        const face=Number(await page.locator('.es-settle-row-dice b').innerText())
+        if(face>1 && face<20)break
+        await page.keyboard.press('Escape')
+      }
+    }
+    await aim(0)
+    if(checkEnd){
+      const {verifySourceEnd}=await import('./source-end.mjs')
+      await verifySourceEnd(page,aim,reserve?'dazed':side==='pc'?'weakened':'blinded',overlap)
+      console.log(attack.name,attack.hit,mode,'到期、撤回和再次推进通过')
+      await page.close()
+      continue
     }
     const cell=await page.locator('.es-settle-row-dmg').innerText()
     const raw=parseInt(cell)

@@ -7,7 +7,7 @@ import { markerOf,responseOptions,type ResponsePick,type PowerBook } from "./man
 import { ALL_CONDITIONS, CONDITION_LABEL, KIND_LABEL, isObjectCid, type AttackOption, type ConditionKey, type Combatant } from "../types";
 import {DEFENSE_LABEL,type DefenseKey} from "../types";
 import {coverLines} from "./effectLine";
-import { heal,defModOf,interveningEnemies,tokenDistance,parseRange,dealDamage } from "../engine";
+import { heal,defModOf,interveningEnemies,tokenDistance,parseRange,dealDamage,mergeDeadline } from "../engine";
 
 const durations = {
   sourceEnd:"攻击者下回合结束", targetEnd:"目标下回合结束",
@@ -64,6 +64,7 @@ export function manualResult(c:Combatant, row:Entry, source:string, current:stri
   }
   for (const {condition:k,duration} of [row,...row.extra??[]]) {
     if (!k) continue;
+    const previous = next.condUntil[k];
     if (!next.conditions.includes(k)) next.conditions.push(k);
     const owner = duration.startsWith("source") ? source : c.cid;
     const at = duration.endsWith("Start") ? "start" : "end";
@@ -72,6 +73,7 @@ export function manualResult(c:Combatant, row:Entry, source:string, current:stri
       {at, source:owner, phase:at==="end" && current===owner ? 2 : 1, dur:durations[duration]};
     if(k==="marked")next.condUntil.marked={at,...next.condUntil.marked,markerId:source,manualRemoval:duration==="keep",dur:durations[duration]};
     next.condUntil[k]!.appliedBy=source;
+    next.condUntil[k]=mergeDeadline(previous,next.condUntil[k]!);
   }
   return next;
 }

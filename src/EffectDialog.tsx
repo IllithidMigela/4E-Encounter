@@ -25,6 +25,9 @@ function specLabel(s: EffectSpec, attackerName?: string): string {
     case "buff":
       return s.label ?? "属性修正";
     case "condition":
+      if (s.untilSourceEnd && s.condition) return CONDITION_LABEL[s.condition] + " · 直到" + (attackerName ?? "来源") + "下回合结束";
+      if (!s.saveOn && !s.duration && s.condition) return who(CONDITION_LABEL[s.condition]) + " · 期限由 DM 裁决";
+      return who(s.condition ? CONDITION_LABEL[s.condition] ?? s.condition : "状态");
     case "prone":
       return who(s.condition ? CONDITION_LABEL[s.condition] ?? s.condition : "状态");
     case "mark":
@@ -57,6 +60,7 @@ interface Props {
   combatants: Combatant[];
   /** 施法者（对 self/selfAlly 增益做受体默认预选） */
   attackerId?: string;
+  activeId?: string;
   /** 本次被强制移动的目标，默认预选 */
   defaultTargets: string[];
   /** 本次可挂载的语义化效果子集（按 4e 命中/未命中分段过滤）；缺省 = attack.effectSpecs 全部 */
@@ -70,7 +74,7 @@ function teamOf(c: Combatant): string {
   return c.team ?? c.kind;
 }
 
-export default function EffectDialog({ attack, combatants, attackerId, defaultTargets, specsOverride, onApply, onClose }: Props) {
+export default function EffectDialog({ attack, combatants, attackerId, activeId, defaultTargets, specsOverride, onApply, onClose }: Props) {
   const placed = useMemo(() => combatants.filter((c) => c.pos), [combatants]);
   // 可自动挂载的解析效果（移动类/manual 除外）；有 specsOverride 时以其为准（命中/未命中分段过滤）
   const applicable = useMemo(
@@ -141,7 +145,7 @@ export default function EffectDialog({ attack, combatants, attackerId, defaultTa
     const targets: EffectApplyTarget[] = placed
       .filter((c) => checked[c.cid])
       .map((c) => {
-        const base = specsToApplyTarget(c, applicable, attacker?.name) ?? { cid: c.cid, conditions: [] as ConditionKey[] };
+        const base = specsToApplyTarget(c, applicable, attacker?.name, { sourceId: attacker?.cid, activeId }) ?? { cid: c.cid, conditions: [] as ConditionKey[] };
         return {
           ...base,
           cid: c.cid,

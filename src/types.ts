@@ -218,6 +218,8 @@ export interface EffectSpec {
   label?: string;
   /** 时长文本（如「直到其下回合结束」「遭遇结束」） */
   duration?: string;
+  /** 命中栏明确指定施加者的下一回合结束，确认效果时再绑定实例。 */
+  untilSourceEnd?: boolean;
   /** 持续至下回合开始（轮到时清除） */
   untilNextTurn?: boolean;
   /** 增益受体判定（正面效果）：self=施法者自身、ally=一名盟友、selfAlly=施法者或范围内一名盟友。
@@ -629,10 +631,10 @@ export interface Combatant extends CombatantStats {
   /** 已挂载效果（当前效果列表：状态/持续伤害/标记/再生…，集中展示） */
   effects?: ActiveEffect[];
   /** 状态到期标记（批 6c）：condition → 到期边界。
-   * at=start：下回合开始清除；at=end：下回合结束清除（phase=1 本回合设置的待转，phase=2 下回合结束清除）。
+   * phase=2 跳过一次匹配边界，phase=1 或缺省时在匹配边界清除。
    * source=undefined 以自身回合边界为准；source=cid 以该灵气持有者的下回合边界为准（「直到该X下回合开始」）。
    * saveOn：豁免终止（end=回合结束掷豁免，start=回合开始掷豁免）；带 saveOn 的条目不由时间边界自动清除。 */
-  condUntil?: Partial<Record<ConditionKey, { at: "start" | "end"; source?: string; markerId?:string; appliedBy?:string; saveGroup?:string; manualRemoval?:boolean; phase?: 1 | 2; dur?: string; saveOn?: "end" | "start" }>>;
+  condUntil?: Partial<Record<ConditionKey, ConditionDeadline & { parallel?: ConditionDeadline[] }>>;
   /** 绑定的召出者 cid（召唤兽专属，批 4-4a-2）：先攻随召出者；召出者死亡/解除召唤时自动移除，自身死亡保留死亡棋子 */
   summonerCid?: string;
   /** 绑定的主人 cid（依赖外部单位的能力锚点，批 6f：恐怖守护者等）：
@@ -647,10 +649,21 @@ export interface Combatant extends CombatantStats {
   rosterHidden?: boolean;
 }
 
-/**
- * 效果施加目标（批 1-11：结算纯函数 resolve.ts 与 EffectDialog 兜底、语义化自动应用共用）。
- * 血量推导状态（重伤/濒死）不在此列——由 HP 自动推导。
- */
+/** 单份状态的到期依据。 */
+export interface ConditionDeadline {
+  at: "start" | "end";
+  source?: string;
+  markerId?: string;
+  appliedBy?: string;
+  saveGroup?: string;
+  manualRemoval?: boolean;
+  phase?: 1 | 2;
+  dur?: string;
+  saveOn?: "end" | "start";
+  untilSourceEnd?: boolean;
+}
+
+/** 效果施加目标。血量推导状态（重伤/濒死）由 HP 自动推导。 */
 export interface EffectApplyTarget {
   cid: string;
   conditions: ConditionKey[];
@@ -671,7 +684,7 @@ export interface EffectApplyTarget {
   /** 持有者重伤时替代伤害（auraDamage：持有者重伤时用此值扣血） */
   damageBloodied?: number;
   /** 状态到期标记（auraCondition：灵气回合触发挂状态时一并设置，到期由回合边界自动清除） */
-  condUntil?: Partial<Record<ConditionKey, { at: "start" | "end"; source?: string; phase?: 1 | 2; dur?: string }>>;
+  condUntil?: Combatant["condUntil"];
 }
 
 /**

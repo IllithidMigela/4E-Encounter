@@ -184,9 +184,18 @@ export function parseMissClause(text = "") {
   return { half: !!match, rest: text.slice(match?.[0].length ?? 0).trim() };
 }
 
-export function timedEffects(text: string, when?: "hit" | "miss"): EffectSpec[] {
+export function timedEffects(text: string, when?: "hit" | "miss", sourceName?: string): EffectSpec[] {
   return parsePowerEffects(text).specs.map(spec => {
     if (when) spec.when ??= when;
+    // DUR-01：只认紧随本状态、明确指向来源的期限。怪物名称取自原卡而非棋子显示名。
+    if (spec.when === "hit" && spec.kind === "condition" && !spec.saveOn && !/如果|若|除非|否则/.test(spec.raw)) {
+      const clause = spec.raw.replace(/\s/g, "").match(/目标(?:获得|被)?([^，,。；]+?)直到(.+?)的?下一?回合结束$/);
+      if (clause && CONDITION_ZH[clause[1]] === spec.condition &&
+          (clause[2] === "你" || (sourceName && clause[2] === "该" + sourceName.replace(/\s/g, "")))) {
+        spec.untilSourceEnd = true;
+        spec.duration = "直到来源下回合结束";
+      }
+    }
     return spec;
   });
 }
@@ -1463,7 +1472,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         // 未命中 → miss；效果 → 恒生效（缺省 when，命中/未命中都挂载）
         const hitParts = [seg.hit, seg.second, compClause].filter((x): x is string => !!x);
         const allSpecs = [
-          ...timedEffects(hitParts.join("；"), "hit"),
+          ...timedEffects(hitParts.join("；"), "hit", entry.name),
           ...timedEffects(missRest, "miss"),
           ...timedEffects(seg.effect ?? ""),
         ];

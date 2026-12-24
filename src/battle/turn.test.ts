@@ -7,6 +7,38 @@ import type { AttackOption, Combatant } from "../types";
 import { advanceActor, expiredConditionTargets, settleTurnStart, rollEndSaves, forcedStep } from "./turn";
 import { applyCombatantHitDamage, hitDamageLogText, attackRollLogText, objectHitLogText, objectImmuneLogText, resolveCombatantHitDamages, splitAttackSpecs, collectHitReactions, hasMountableEffect, rollDeathSave } from "./resolve";
 import { applyOaDamage, type OAProvoker, type OAResult } from "./triggers";
+import { specsToApplyTarget } from "./triggers";
+import { applyEffectToCombatant, rollConditionSaves } from "./resolve";
+import { timedEffects } from "../monsterParse";
+
+describe("DUR-01 / DUR-05 命中状态期限",()=>{
+  const apply=(c:Combatant,suffix:string,sourceId="A",activeId="A")=>{
+    const specs=timedEffects("目标虚弱"+suffix,"hit","施法者");
+    const t=specsToApplyTarget(c,specs,"同名棋子",{sourceId,activeId})!;
+    return applyEffectToCombatant(c,t);
+  };
+  it("不将目标、其他人、无期限或豁免终止认作来源回合",()=>{
+    for(const text of ["直到其下回合结束","直到该旁观者下回合结束","","直到你下回合开始"]){
+      expect(apply(mk("B"),text).condUntil?.weakened).toEqual({at:"end",manualRemoval:true});
+    }
+    expect(apply(mk("B"),"（豁免终止）").condUntil?.weakened?.saveOn).toBe("end");
+  });
+  it("回合外施加及同源刷新只等一次，豁免成功不删定时状态",()=>{
+    const saved=apply(mk("B"),"（豁免终止）");
+    const once=apply(saved,"直到你的下一回合结束","A","B");
+    const twice=apply(once,"直到该施法者下回合结束","A","B");
+    const {next}=rollConditionSaves(twice,()=>20,0,"end");
+    expect(next.conditions).toEqual(["weakened"]);
+    expect(next.condUntil?.weakened).toMatchObject({source:"A",phase:1});
+    expect(expiredConditionTargets([next],"A","end")[0].conditions).toEqual([]);
+    const [stillSaving]=expiredConditionTargets([twice],"A","end");
+    expect(stillSaving.condUntil?.weakened?.saveOn).toBe("end");
+  });
+  it("原有手动状态留给 DM",()=>{
+    const b=apply(mk("B",{conditions:["weakened"]}),"直到你下回合结束","A","B");
+    expect(expiredConditionTargets([b],"A","end")[0].conditions).toEqual(["weakened"]);
+  });
+});
 
 function mk(cid: string, over: Partial<Combatant> = {}): Combatant {
   return {

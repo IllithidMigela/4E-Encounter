@@ -39,7 +39,7 @@ import type {
   Zone,
   ZoneBuild,
 } from "./types";
-import { buildPath, dealDamage, heal, makeLog, nextCid, syncBloodied, toggleCondition, useSurge, remainingSurgesForStats, addEffect, clearTurnStartEffects, basicAttackOf, chargeAttackOf, rushAttackOf, rushShift, planCharge, isDead, freqKindOf, freqLimitOf, isSummoned, addOngoingDamage, applyAuraCondition } from "./engine";
+import { removeSavedCondition, buildPath, dealDamage, heal, makeLog, nextCid, syncBloodied, toggleCondition, useSurge, remainingSurgesForStats, addEffect, clearTurnStartEffects, basicAttackOf, chargeAttackOf, rushAttackOf, rushShift, planCharge, isDead, freqKindOf, freqLimitOf, isSummoned, addOngoingDamage, applyAuraCondition } from "./engine";
 import { CONDITION_LABEL, isObjectCid, objectIdOf, OBJECT_DEFAULTS, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
 import type { DamageType } from "./types";
 import {
@@ -3725,8 +3725,9 @@ export default function App() {
           const result = rollConditionSaves({...x,condUntil:{[k]:x.condUntil[k]}},()=>check.value,mod,at);
           const roll = result.rolls[0];
           if (roll.ok) change(cur,c=>{
-            const until = {...c.condUntil}; delete until[k];
-            return {...c,condUntil:until,conditions:c.conditions.filter(v=>v!==k)};
+            const until = {...c.condUntil};
+            removeSavedCondition(until,k);
+            return {...c,condUntil:until,conditions:c.conditions.filter(v=>v!==k || until[k])};
           });
           saveResult(check,roll.ok,label);
         });
@@ -7049,8 +7050,8 @@ export default function App() {
             if(!ok)return markDone(c,round,keys.map(k=>"save:"+k));
             if(index>=0)return {...c,effects:c.effects?.filter((_,i)=>i!==index)};
             const until={...c.condUntil};
-            for(const k of keys)delete until[k];
-            return {...c,condUntil:until,conditions:c.conditions.filter(k=>!keys.includes(k))};
+            for(const k of keys)removeSavedCondition(until,k);
+            return {...c,condUntil:until,conditions:c.conditions.filter(k=>!keys.includes(k) || until[k])};
           });
           pushTurnLog(label,"normal","action",target.cid,{targetIds:[target.cid]});
           commitUndo();
@@ -7248,6 +7249,7 @@ export default function App() {
           attack={pendingEffect.attack}
           combatants={combatants}
           attackerId={pendingEffect.attackerId}
+          activeId={turnOrder[turnIndex]}
           defaultTargets={pendingEffect.defaultTargets}
           specsOverride={pendingEffect.specsOverride}
           onApply={(targets) => applyEffect(pendingEffect, targets)}
