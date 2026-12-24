@@ -523,6 +523,7 @@ export default function App() {
     defaultTargets: string[];
     /** 本次可挂载的语义化效果子集（按 4e 命中/未命中分段过滤）；缺省 = attack.effectSpecs 全部 */
     specsOverride?: EffectSpec[];
+    next?:{attackerId:string;attack:AttackOption;defaultTargets:string[];specsOverride?:EffectSpec[]};
   } | null>(null);
   /** 强制移动直线落点被阻挡（批 3 收尾）：路径第 blockedAt+1 格被 blockedBy 阻挡，DM 选择停在障碍前 / 自定义距离 */
   const [blockedMove, setBlockedMove] = useState<{
@@ -3949,14 +3950,14 @@ export default function App() {
   // 效果型威能：移动结束后的效果结算——手动/语义化自动施加「状态 / 持续伤害 / 再生 / 临时生命 / 治疗」（一个撤回单元）
   // pe 由调用方传入：弹窗兜底（pendingEffect）或 语义化自动应用（finishEffectMove / afterResolveApplyEffects）共用
   const applyEffect = useCallback(
-    (pe: { attackerId: string; attack: AttackOption; defaultTargets: string[] } | null, targets: EffectApplyTarget[]) => {
+    (pe: typeof pendingEffect, targets: EffectApplyTarget[]) => {
       if (!pe) return;
       const actCid = turnOrder[turnIndex];
       const named = targets
         .map((t) => ({ t, c: combatants.find((x) => x.cid === t.cid) }))
         .filter((x): x is { t: EffectApplyTarget; c: Combatant } => !!x.c);
       if (named.length === 0) {
-        setPendingEffect(null);
+        setPendingEffect(pe.next??null);
         return;
       }
       beginUndo(round, actCid, `【${pe.attack.name}】结算效果`);
@@ -3977,7 +3978,7 @@ export default function App() {
         }
       }
       commitUndo();
-      setPendingEffect(null);
+      setPendingEffect(pe.next??null);
     },
     [combatants, round, turnIndex, turnOrder, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, settings.auto.life.damageMods],
   );
@@ -4087,7 +4088,8 @@ export default function App() {
       if (!settings.auto.attack.effects) {
         pushTurnLog(`【${attack.name}】命中效果待 DM 手动应用（自动应用已关闭）。`, "warn", "action", attacker.cid);
       }
-      setPendingEffect(pe);
+      // Mixed verdicts enqueue hit and miss effects in the same update.
+      setPendingEffect(first=>first?{...first,next:pe}:pe);
     },
     [combatants, settings.auto.attack.effects, pushTurnLog],
   );
@@ -4436,6 +4438,16 @@ export default function App() {
           { act: atkKind, power: atkName, targetIds: [h.t.cid] },
         );
       }
+      if(record && record.targets.length>1 && r.targets.every(t=>!isObjectCid(t.cid))){
+        const after=new Map(hurt.map(h=>[h.c.cid,h.c]));
+        record.results=r.targets.flatMap(t=>{
+          const before=combatants.find(c=>c.cid===t.cid);
+          if(!before)return [];
+          const next=after.get(t.cid)??before;
+          return [{target:t.cid,hit:t.hit,roll:t.roll,damageTotal:t.damageTotal,hp:next.hp,tempHp:next.tempHp,
+            hpLoss:before.hp-next.hp,absorbed:before.tempHp-next.tempHp}];
+        });
+      }
       // 批 7：被命中反应检测——伤害结算后，对每个命中且存活的 victim 检测其 immediate「被命中」威能；
       // 有则挂 reaction 结算条（复用借机结算条机制），DM 应用/跳过后再继续尾部（commitUndo / 效果挂载）
       const tail=()=>finishAttack(attacker,r);
@@ -4450,11 +4462,12 @@ export default function App() {
           oaDeferredRef.current = tail;
           const target=hurt.length===1?hurt[0].c:undefined;
           const before=target && undoRef.current?.before[target.cid];
-          const job:HitReactionJob|undefined=record && target && before && target.cid!==attacker.cid
-            ?{id:record.id,actor:attacker.cid,attack:r,applied:{
-              target:target.cid,hp:target.hp,tempHp:target.tempHp,
-              hpLoss:before.hp-target.hp,absorbed:before.tempHp-target.tempHp}}
-            :undefined;
+          const applied=record?.results??(target && before && target.cid!==attacker.cid
+            ?{target:target.cid,hp:target.hp,tempHp:target.tempHp,
+              hpLoss:before.hp-target.hp,absorbed:before.tempHp-target.tempHp}
+            :undefined);
+          const job:HitReactionJob|undefined=record && applied
+            ?{id:record.id,actor:attacker.cid,attack:r,applied}:undefined;
           setPendingOA({ kind: "reaction", mover: attacker, provokers: reactions,job });
           return;
         }
@@ -6212,9 +6225,12 @@ export default function App() {
   // 把当前遭遇、当前条目、阶段与战斗日志写进 IndexedDB；页面重新挂载、数据就绪后读回来。
   // 这样「改代码 → 重新构建 → 自动刷新」不用重开软件，也不用怕丢掉正在打的这场遭遇。
   const canPause=!!(pendingOA && pendingOA.kind!=="move" && !pendingOA.protecting && pendingOA.job &&
-    pendingAttack && !pendingAttack.review && !pendingAttack.responses?.length && !pendingAttack.anchor &&
-    !pendingAttack.footprint && !pendingOA.job.attack.isEffect && pendingOA.job.attack.targets.length===1 &&
-    !isObjectCid(pendingOA.job.attack.targets[0].cid) && pendingOA.job.attack.dice?.length &&
+    pendingAttack && (!pendingAttack.review || pendingOA.kind==="reaction") &&
+    !pendingAttack.responses?.length && !pendingAttack.footprint &&
+    (!pendingAttack.anchor || (pendingOA.job.attack.targets.length>1 && parseRange(pendingAttack.attack.range).type==="area")) &&
+    !pendingOA.job.attack.isEffect && pendingOA.job.attack.targets.length>0 &&
+    pendingOA.job.attack.targets.every((t,_,all)=>!isObjectCid(t.cid) && t.cid!==pendingAttack.attackerId &&
+      (all.length===1 || !t.segments?.length)) && pendingOA.job.attack.dice?.length &&
     undoRef.current?.powerRecord?.charges.some(c=>c.role==="original") && !manual && stage==="run");
   const hotSaveRef = useRef<(pause?:PowerPause) => Promise<boolean>>(async () => false);
   useEffect(() => {
@@ -6247,13 +6263,14 @@ export default function App() {
     if(!canPause || pausing.current || !pendingOA?.job || !pendingAttack || !unit ||
       pendingOA!==liveOA.current || pendingAttack!==liveAttack.current || !oaDeferredRef.current)return false;
     pausing.current=true;
-    const {rangeText,forced,coverByTarget,flankByTarget,concealByTarget}=pendingAttack;
+    const {anchor,rangeText,forced,coverByTarget,flankByTarget,concealByTarget}=pendingAttack;
     try{
       const job=pendingOA.job;
-      const continuation="applied" in job?{version:2 as const,job}:{version:1 as const,job};
+      const continuation=(unit.powerRecord?.targets.length??0)>1?{version:3 as const,job}:
+        "applied" in job?{version:2 as const,job}:{version:1 as const,job};
       const saved=await hotSaveRef.current({...continuation,draft,unit,auto:settings.auto,
         protectedOnce:pendingOA.protectedOnce,provokers:pendingOA.provokers,
-        frame:{rangeText,forced,coverByTarget,flankByTarget,concealByTarget}});
+        frame:{anchor,rangeText,forced,coverByTarget,flankByTarget,concealByTarget}});
       if(saved){setPaused(true);return true}
     }catch{/* keep the open decision on storage failure */}
     pausing.current=false;
@@ -6302,10 +6319,10 @@ export default function App() {
         const {job,unit,frame,protectedOnce,provokers,draft}=pause;
         const mover=(saved.snapshot as {combatants:Combatant[]}).combatants.find(c=>c.cid===job.actor)!;
         undoRef.current=unit;
-        if(pause.version===1)armPower(pause.job);
+        if(!("applied" in job))armPower(job);
         setPendingAttack({...frame,attack:job.attack.attack,attackerId:job.actor,targetIds:job.attack.targets.map(t=>t.cid)});
-        setPendingOA({kind:pause.version===2?"reaction":"power",mover,provokers,job,protectedOnce,restored:draft});
-        pushLog(pause.version===2?"已恢复被命中反应，原攻击伤害已结算。":"已恢复借机裁决，原攻击骰值与已付次数保留。","normal");
+        setPendingOA({kind:"applied" in job?"reaction":"power",mover,provokers,job,protectedOnce,restored:draft});
+        pushLog("applied" in job?"已恢复被命中反应，原攻击伤害已结算。":"已恢复借机裁决，原攻击骰值与已付次数保留。","normal");
       }else{
         void clearHotSession(saved);
         pushLog("界面已刷新，遭遇状态已从热存档恢复。", "normal");
@@ -7218,13 +7235,14 @@ export default function App() {
       {/* 效果型威能：移动结束后的效果结算弹窗（仅 DM 裁决兜底时出现；语义化已自动挂载） */}
       {pendingEffect && (
         <EffectDialog
+          key={JSON.stringify(pendingEffect.defaultTargets)}
           attack={pendingEffect.attack}
           combatants={combatants}
           attackerId={pendingEffect.attackerId}
           defaultTargets={pendingEffect.defaultTargets}
           specsOverride={pendingEffect.specsOverride}
           onApply={(targets) => applyEffect(pendingEffect, targets)}
-          onClose={() => setPendingEffect(null)}
+          onClose={() => setPendingEffect(pendingEffect.next??null)}
         />
       )}
 

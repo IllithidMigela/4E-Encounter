@@ -1,5 +1,5 @@
 import type {AttackResolution} from "../AttackDialog"
-import type {CoverLevel} from "../engine"
+import {parseRange,type CoverLevel,type Point} from "../engine"
 import type {Combatant,UndoUnit} from "../types"
 import type {AutoSettings} from "../uiPrefs"
 import type {OAProvoker,OAResult} from "./triggers"
@@ -8,9 +8,10 @@ import {recoverAttack} from "../rollBranches"
 import {matchesSavedReaction,planReactions} from "./reactionOrder"
 
 export type PowerJob={id:string; attack:AttackResolution; actor:string; basis:Map<string,string>}
+export type AppliedLife={target:string; hp:number; tempHp:number; hpLoss:number; absorbed:number}
 export type HitReactionJob={
   id:string; attack:AttackResolution; actor:string
-  applied:{target:string; hp:number; tempHp:number; hpLoss:number; absorbed:number}
+  applied:AppliedLife|AppliedLife[]
 }
 export type OADraft={
   order:number[]
@@ -21,14 +22,16 @@ export type OADraft={
 }
 
 // IndexedDB preserves Map and shared references, including result.provoker. Never store a callback.
-// V1 resumes the original attack. V2 must never run its damage a second time.
-export type PowerPause=({version:1;job:PowerJob}|{version:2;job:HitReactionJob}) & {
+// V1 and V2 are single-target saves. V3 preserves the original declaration order,
+// including targets invalidated during a pre-damage interruption.
+export type PowerPause=({version:1;job:PowerJob}|{version:2;job:HitReactionJob}|{version:3;job:PowerJob|HitReactionJob}) & {
   unit:UndoUnit
   draft:OADraft
   auto:AutoSettings
   provokers:OAProvoker[]
   protectedOnce?:boolean
   frame:{
+    anchor?:Point
     rangeText:string
     forced:boolean
     coverByTarget?:Record<string,CoverLevel>
@@ -39,36 +42,57 @@ export type PowerPause=({version:1;job:PowerJob}|{version:2;job:HitReactionJob})
 
 export function checkPause(p:PowerPause,snapshot:unknown,history:UndoUnit[],auto:AutoSettings){
   try{
-    const scene=snapshot as {version:number;combatants:Combatant[];round:number;turnIndex:number;turnOrder:string[];phase:string}
+    const scene=snapshot as {version:number;map?:{cols:number;rows:number};combatants:Combatant[];round:number;turnIndex:number;turnOrder:string[];phase:string}
     const {unit,job,draft,provokers}=p
     const record=unit.powerRecord
-    if((p.version!==1 && p.version!==2) || scene.version!==1 || !record || !job.id || job.id!==record.id ||
+    if(![1,2,3].includes(p.version) || scene.version!==1 || !record || !job.id || job.id!==record.id ||
       !Number.isSafeInteger(unit.id) || history.some(u=>u.id>=unit.id) ||
       scene.round!==record.moment.round || scene.phase!==record.moment.phase ||
       scene.turnOrder[scene.turnIndex]!==record.moment.active)return false
     const units=new Map(scene.combatants.map(c=>[c.cid,c]))
     const actor=units.get(job.actor)
     const r=job.attack
+    const reaction="applied" in job
+    const multi=record.targets.length>1
     if(!actor?.pos || units.size!==scene.combatants.length || !p.frame ||
-      r.targets.length!==1 || record.targets.length!==1 || !units.has(record.targets[0]) ||
-      r.targets[0].cid!==record.targets[0] ||
-      !Number.isInteger(r.targets[0].roll) || !Number.isFinite(r.targets[0].damageTotal) ||
+      (p.version===3)!==multi || (p.version===1 && reaction) || (p.version===2 && !reaction) ||
+      !r.targets.length || new Set(record.targets).size!==record.targets.length ||
       !r.dice?.length || r.dice[0].actor!==job.actor || r.dice[0].power!==record.key ||
-      recoverAttack(r.dice).current(JSON.stringify(["攻击",record.targets[0],1]))?.total!==r.targets[0].roll ||
       JSON.stringify(auto)!==JSON.stringify(p.auto))return false
-    if(p.version===1){
-      const basis=p.job.basis
+    const center=p.frame.anchor
+    if(parseRange(r.attack.range).type==="area"){
+      if(!multi || !center || !scene.map || !Number.isSafeInteger(center.x) || !Number.isSafeInteger(center.y) ||
+        center.x<0 || center.y<0 || center.x>=scene.map.cols || center.y>=scene.map.rows)return false
+    }else if(center)return false
+    const excluded=new Set(record.invalidTargets)
+    if(excluded.size && (!reaction || [...excluded].some(cid=>!record.targets.includes(cid))))return false
+    const expected=record.targets.filter(cid=>!excluded.has(cid))
+    const dice=recoverAttack(r.dice)
+    if(expected.length!==r.targets.length || r.targets.some((t,i)=>
+      t.cid!==expected[i] || !units.has(t.cid) || !Number.isInteger(t.roll) ||
+      !Number.isFinite(t.damageTotal) || t.damageTotal<0 ||
+      dice.current(JSON.stringify(["攻击",t.cid,1]))?.total!==t.roll))return false
+    if(!reaction){
+      const basis=job.basis
       if(!paymentIntact(record,actor,r.attack.key) || !(basis instanceof Map) ||
-        !basis.has(actor.cid) || !basis.has(record.targets[0]))return false
+        !basis.has(actor.cid) || expected.some(cid=>!basis.has(cid)))return false
     }else{
-      const hit=p.job.applied
-      const target=units.get(hit.target)
-      const before=unit.before[hit.target]
+      const applied=Array.isArray(job.applied)?job.applied:[job.applied]
       if(record.outcome!=="resolved" || record.actor!==actor.cid || record.key!==r.attack.key ||
-        !r.targets[0].hit || hit.target!==record.targets[0] || hit.target===actor.cid ||
-        !before || !target || target.hp<=0 || target.hp!==hit.hp || target.tempHp!==hit.tempHp ||
-        before.hp-target.hp!==hit.hpLoss || before.tempHp-target.tempHp!==hit.absorbed ||
-        record.charges.some(c=>c.role==="reaction") || provokers.some(p=>p.enemyCid!==hit.target))return false
+        applied.length!==expected.length || record.charges.some(c=>c.role==="reaction") ||
+        (multi && record.results?.length!==expected.length))return false
+      for(const [i,hit] of applied.entries()){
+        const t=r.targets[i],target=units.get(t.cid),before=unit.before[t.cid]
+        if(!target || hit.target!==t.cid || hit.target===actor.cid ||
+          target.hp!==hit.hp || target.tempHp!==hit.tempHp)return false
+        if(before ? before.hp-target.hp!==hit.hpLoss || before.tempHp-target.tempHp!==hit.absorbed :
+          ((t.hit || t.half) && t.damageTotal>0) || hit.hpLoss!==0 || hit.absorbed!==0)return false
+        const result=record.results?.[i]
+        if(multi && (!result || result.target!==t.cid || result.hit!==t.hit ||
+          result.roll!==t.roll || result.damageTotal!==t.damageTotal))return false
+      }
+      if(provokers.some(p=>!r.targets.some(t=>t.cid===p.enemyCid && t.hit) ||
+        (units.get(p.enemyCid)?.hp??0)<=0))return false
     }
     if(!record.charges.some(c=>c.role==="original" && c.actor===actor.cid && c.key===record.key) ||
       record.charges.some(c=>!unit.before[c.actor] || (unit.before[c.actor].powerUses?.[c.key]??0)!==c.before ||
@@ -80,7 +104,7 @@ export function checkPause(p:PowerPause,snapshot:unknown,history:UndoUnit[],auto
       const selected=plan.filter(row=>!row.skipped)
       if(!auto.trigger.oppResolve || !selected.length || draft.autoResults.length!==selected.length ||
         draft.autoResults.some((result,i)=>result.provoker!==selected[i].p ||
-          !matchesSavedReaction(result.provoker,job.actor,result.rolls,result.d20,p.version===2?"reaction":"power") ||
+          !matchesSavedReaction(result.provoker,job.actor,result.rolls,result.d20,reaction?"reaction":"power") ||
           !Number.isInteger(result.d20) || result.d20<1 || result.d20>20 || !Number.isFinite(result.damage)))return false
     }
     return true

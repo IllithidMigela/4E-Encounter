@@ -48,11 +48,15 @@ try {
     combatants[1].attacks=[]
     attack.freq='每遭遇2次'
   }
-  const protect=process.argv.includes('--protect')
+  const partial=process.argv.includes('--partial')
+  const mixed=process.argv.includes('--mixed')
+  const area=process.argv.includes('--area')
+  const multi=area||mixed||partial||process.argv.includes('--multi')
+  const protect=partial||process.argv.includes('--protect')
   const autoPause=process.argv.includes('--pause-auto')
   const reaction=process.argv.includes('--reaction')
   const skipReaction=process.argv.includes('--skip-reaction')
-  const pause=reaction||autoPause||process.argv.includes('--pause')
+  const pause=multi||reaction||autoPause||process.argv.includes('--pause')
   const interrupt=pause||protect||process.argv.includes('--interrupt')
   if(interrupt){
     await page.evaluate(oppResolve=>localStorage.setItem('es.settings',JSON.stringify({auto:{trigger:{oppResolve}}})),autoPause)
@@ -66,6 +70,15 @@ try {
     combatants[2].attacks=[]
     combatants[1].attacks=[{...attack,key:'reply',name:'回击',kind:'immediate',trigger:'被命中',damageExpr:'5'}]
     attack.effectSpecs=[{kind:'condition',condition:'slowed'}]
+  }
+  if(multi){
+    const reply={...attack,key:'reply',name:'回击',kind:'immediate',trigger:'被命中',damageExpr:'5'}
+    combatants[1].attacks=[reply]
+    combatants[2].attacks=partial?[...combatants[2].attacks,reply]:[reply]
+    if(mixed)combatants[2].ac=99
+    attack.target=area?'区域内每个生物':'两个生物'
+    if(area){attack.range='区域10爆发1';attack.damageExpr='1d6+10'}
+    attack.effectSpecs=[{kind:'condition',condition:'slowed',when:'hit'},{kind:'condition',condition:'immobilized',when:'miss'}]
   }
   if(protect){
     attack.range='远程 3'
@@ -104,8 +117,114 @@ try {
       const [actor,target,enemy]=data.snapshot.combatants
       return {uses:[actor.powerUses?.ice??0,enemy.powerUses?.bite??0],hp:[actor.hp,target.hp,target.tempHp],
         reply:target.powerUses?.reply??0,conditions:target.conditions,immediate:target.actionBudget?.immediate,
+        shared:data.pause?.job.attack.dice.filter(e=>e.key===JSON.stringify(['共享伤害'])).at(-1)?.total,
+        second:enemy.hp,secondReply:enemy.powerUses?.reply??0,secondConditions:enemy.conditions,
         pending:data.pause?.job.id,record:data.undo.at(-1)?.powerRecord}
     })
+    if(multi){
+      const apply=()=>page.locator('button').filter({hasText:'应用（'}).first()
+      const oa=()=>page.locator('.es-oa-dialog')
+      const faces=()=>page.locator('.es-settle-row-dice b').allInnerTexts()
+      for(let i=0;i<8;i++){
+        await token(0).click()
+        await page.locator('.estk-attack').first().click()
+        await token(1).click()
+        if(!area)await token(2).click()
+        await apply().waitFor()
+        const dice=(await faces()).map(Number)
+        if((!area || !dice.includes(20)) && dice[0]>1 && (mixed?dice[1]<20:dice[1]>1))break
+        await page.keyboard.press('Escape')
+      }
+      const original=await faces()
+      assert.equal(original.length,2)
+      await apply().click()
+      const suspend=async()=>{
+        await click('保存并暂停')
+        await page.getByText(/已保存，可以关闭窗口/).waitFor({timeout:4000})
+        const saved=await snapshot()
+        assert.ok(saved.pending)
+        const accepted=await page.evaluate(async()=>{
+          const {loadHotSession}=await import('/src/storage/hotSession.ts')
+          const {checkPause}=await import('/src/battle/powerPause.ts')
+          const {pause,snapshot,undo}=await loadHotSession()
+          const altered=fn=>{
+            const p=structuredClone(pause)
+            fn(p)
+            return checkPause(p,snapshot,undo,p.auto)
+          }
+          return [
+            altered(p=>p.unit.powerRecord.targets.push('test2')),
+            altered(p=>p.job.attack.targets.at(-1).roll=0),
+            altered(p=>{
+              if(p.unit.powerRecord.invalidTargets?.length)p.unit.powerRecord.invalidTargets=[]
+              else p.job.attack.targets.reverse()
+            }),
+            altered(p=>{
+              if(p.job.applied)p.job.applied.at(-1).hp++
+              else p.job.basis.delete('test1')
+            })
+          ]
+        })
+        assert.deepEqual(accepted,[false,false,false,false])
+        await restart()
+        await oa().waitFor({timeout:20000})
+        return saved
+      }
+      if(partial){
+        const originalSave=await suspend()
+        assert.deepEqual(originalSave.hp,[40,40,3])
+        await click('保护位移')
+        await page.locator('[name=x]').fill('1')
+        await page.getByLabel('裁决依据').fill('救援')
+        assert.match(await page.locator('output').last().innerText(),/1 个原目标失效/)
+        await click('确认保护位移')
+        await apply().waitFor()
+        assert.deepEqual(await faces(),original.slice(1))
+        await apply().click()
+      }
+      await page.getByRole('dialog',{name:'被命中反应'}).waitFor()
+      const count=mixed||partial?1:2
+      const rows=()=>oa().locator('.es-settle-row')
+      assert.equal(await rows().count(),count)
+      for(let i=0;i<count;i++){
+        await rows().nth(i).locator('input[type=number]').fill(String(10+i))
+        await rows().nth(i).locator('input[type=text]').fill(String(5+i))
+      }
+      if(count===2)await oa().getByTitle('提前结算').last().click()
+      const saved=await suspend()
+      const base=area?saved.shared:12
+      if(area)assert.ok(base>=11 && base<=16)
+      assert.deepEqual(saved.hp,partial?[40,40,3]:[40,48-base,0])
+      assert.equal(saved.second,mixed?40:34-base)
+      assert.equal(await rows().first().locator('input[type=number]').inputValue(),count===2?'11':'10')
+      await oa().locator('.es-settle-apply').click()
+      const effect=()=>page.getByText(/结算效果（\d+ 个目标）/)
+      await effect().click()
+      if(mixed)await effect().click()
+      const read=async()=>{
+        await page.waitForFunction(()=>window.__FIGHTFLOW_HOT__.save(),null,{timeout:3000})
+        return snapshot()
+      }
+      const done=await read()
+      assert.equal(done.conditions.includes('slowed'),!partial)
+      assert.ok(done.secondConditions.includes(mixed?'immobilized':'slowed'))
+      assert.deepEqual(done.hp,[count===2?29:35,saved.hp[1],saved.hp[2]])
+      assert.equal(done.second,saved.second)
+      for(let i=0;i<(mixed?2:1);i++)await page.keyboard.press('Control+z')
+      const hit=await read()
+      assert.equal(hit.record.id,saved.pending)
+      assert.deepEqual(hit.record.results.map(r=>r.roll),original.slice(partial?1:0).map(Number))
+      assert.deepEqual(hit.record.results.map(r=>r.hpLoss),partial?[18]:[base-8,mixed?0:base+6])
+      const order=hit.record.charges.filter(c=>c.role==='reaction').map(c=>c.actor)
+      assert.deepEqual(order,partial?['test2']:mixed?['test1']:['test2','test1'])
+      assert.deepEqual([hit.uses[0],hit.reply,hit.secondReply],[1,partial?0:1,mixed?0:1])
+      await page.keyboard.press('Control+z')
+      const undo=await read()
+      assert.deepEqual(undo.hp,[40,40,3])
+      assert.deepEqual([undo.second,undo.reply,undo.secondReply,undo.uses[0]],[40,0,0,0])
+      assert.equal(undo.record,undefined)
+      console.log('multi-target pause, effects and undo ok')
+    }else{
     for(let attempt=0;attempt<8;attempt++){
       await token(0).click()
       await page.locator('.estk-attack').first().click()
@@ -200,6 +319,7 @@ try {
     assert.equal(restored.reply,0)
     assert.notEqual(restored.immediate,false)
     console.log('pause, restart, review and undo ok')
+    }
   }else if(interrupt){
     const state=()=>page.evaluate(async()=>{
       if(!await window.__FIGHTFLOW_HOT__.save())throw Error('save blocked')

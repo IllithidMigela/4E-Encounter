@@ -30,6 +30,10 @@ export type PowerRecord = {
     retained?:string[]
   }
   invalidTargets?:string[]
+  results?:Array<{
+    target:string; hit:boolean; roll:number; damageTotal:number
+    hp:number; tempHp:number; hpLoss:number; absorbed:number
+  }>
 }
 
 export function paymentIntact(record:PowerRecord, actor:Pick<Combatant,"cid"|"powerUses">,key:string){
