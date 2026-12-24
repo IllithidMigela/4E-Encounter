@@ -17,21 +17,21 @@ const finalHit={kind:"finalDamage",amount:7,type:null} as const
 it("先消耗临时生命再触发，预览无写入，二次受伤使用上次结算后的临时生命",()=>{
   const first=prepareDamage([guarded],"t",moment,"a",finalHit)!
   expect(guarded).toMatchObject({hp:11,tempHp:3})
-  expect(first.receipt).toMatchObject({result:{absorbed:3,hpLoss:4},trigger:{before:0,packetId:"a",skipped:false}})
+  expect(first.receipt).toMatchObject({result:{absorbed:3,hpLoss:4},triggers:[{before:0,packetId:"a",skipped:false}]})
   expect(first.next).toMatchObject({hp:7,tempHp:2})
   const second=prepareDamage([first.next],"t",moment,"b",{...finalHit,amount:2})!
   expect(second.receipt.result.hpLoss).toBe(0)
-  expect(second.receipt.trigger?.before).toBe(0)
+  expect(second.receipt.triggers?.[0].before).toBe(0)
   expect(second.next).toMatchObject({hp:7,tempHp:2})
   const higher=prepareDamage([{...guarded,tempHp:11}],"t",moment,"c",finalHit)!
   expect(higher.next.tempHp).toBe(4)
-  expect(higher.receipt.trigger?.before).toBe(4)
+  expect(higher.receipt.triggers?.[0].before).toBe(4)
 })
 
 it("只有自身匹配才取高，裁决或绑定改变须重新确认",()=>{
   const preview=prepareDamage([guarded],"t",moment,"a",finalHit)!
   const live={current:moment}
-  const manual=prepareDamage([guarded],"t",moment,"a",{...finalHit,skipTrigger:true})!
+  const manual=prepareDamage([guarded],"t",moment,"a",{...finalHit,skippedIds:["自定义规则"]})!
   expect(manual.next).toMatchObject({hp:7,tempHp:0})
   expect(claim(live,preview.receipt,manual.receipt,()=>false)).toBe(false)
   const changed=structuredClone(guarded)
@@ -42,11 +42,32 @@ it("只有自身匹配才取高，裁决或绑定改变须重新确认",()=>{
   expect(claim(live,updated.receipt,updated.receipt,()=>false)).toBe(true)
   expect(claim(live,updated.receipt,updated.receipt,()=>false)).toBe(false)
   const other={...target,cid:"u"}
-  expect(prepareDamage([guarded,other],"u",moment,"b",finalHit)!.receipt.trigger).toBeUndefined()
+  expect(prepareDamage([guarded,other],"u",moment,"b",finalHit)!.receipt.triggers).toBeUndefined()
   for(const patch of [{event:"move"},{when:{recipient:"other"}},{effect:{op:"setTempHp",amount:-1}},{effect:{op:"heal",amount:5}}]){
     const bad={...guarded,damageTrigger:{...guarded.damageTrigger,...patch}} as Combatant
-    expect(prepareDamage([bad],"t",moment,"a",finalHit)!.receipt.trigger).toBeUndefined()
+    expect(prepareDamage([bad],"t",moment,"a",finalHit)!.receipt.triggers).toBeUndefined()
   }
+})
+
+it("按绑定顺序记录每条取高，包括未增加、跳过和重复 ID；新列表优先于旧绑定",()=>{
+  const low={...guarded.damageTrigger!,id:"low"}
+  const high={...low,id:"high",effect:{...low.effect,amount:5}}
+  const project=(rules:typeof low[],skippedIds:string[]=[])=>prepareDamage(
+    [{...guarded,damageTriggers:rules}],"t",moment,"a",{...finalHit,skippedIds})!.receipt
+  const proof=project([high,low,high])
+  expect(proof.triggers).toMatchObject([
+    {rule:{id:"high"},before:0,after:5,skipped:false,packetId:"a"},
+    {rule:{id:"low"},before:5,after:5,skipped:false,packetId:"a"}
+  ])
+  expect(project([low,high,low],["low"]).triggers).toMatchObject([
+    {rule:{id:"low"},before:0,after:0,skipped:true},
+    {rule:{id:"high"},before:0,after:5,skipped:false}
+  ])
+  expect(project([]).triggers).toBeUndefined()
+  // 终值同为 5，顺序或裁决变化也须重新确认。
+  const live={current:moment}
+  expect(claim(live,proof,project([low,high]),()=>false)).toBe(false)
+  expect(claim(live,proof,project([high,low],["low"]),()=>false)).toBe(false)
 })
 
 it("临时生命全吸收仍算受伤，过量伤害只读实际扣血，分支不继承撤回包",()=>{

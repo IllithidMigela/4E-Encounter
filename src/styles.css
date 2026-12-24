@@ -10790,6 +10790,10 @@ body.es-no-grid .es-cell {
 .quick-health button[aria-pressed=true],.quick-health button:not([type]):enabled { background:var(--md-sys-color-primary); color:var(--md-sys-color-on-primary) }
 .quick-health button:disabled { opacity:.5 }
 .quick-health small { font-size:12px; text-align:center; font-variant-numeric:tabular-nums }
+.damage-steps { font-size:12px; line-height:1.6; padding:4px 6px; overflow:auto; max-height:24vh; overflow-wrap:anywhere }
+.damage-steps > div { display:flex; align-items:center; justify-content:space-between; gap:4px; flex-wrap:wrap }
+.damage-steps label { white-space:nowrap; cursor:pointer }
+.damage-steps input[type=checkbox] { width:auto; vertical-align:middle; margin:0 4px 0 0 }
 .es-sw-edgeWall {background:linear-gradient(90deg,transparent 34%,#514339 34% 66%,transparent 66%);border:1px dashed #898987}
 .es-top-tools {display:flex;flex-shrink:0}
 .es-top-tool {white-space:nowrap}

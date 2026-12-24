@@ -97,11 +97,15 @@ try {
       source:{name:'火池',powerKey:'fire'},effect:{kind:'auto',target:{cid:'',conditions:[],damage,damageType:'fire'}},
       trigger:'enter',duration:'encounter',ownerCid:'test2'}))
   }
-  await upload(data)
+  const dual=process.argv.includes('--dual') && JSON.parse(await readFile('docs/examples/dual-shield.enc.json','utf8'))
+  await upload(dual || data)
   await page.getByText('加载怪物数据…').waitFor({state:'hidden',timeout:30000})
   await page.locator('.es-token').first().waitFor()
   const token=i=>page.locator('.es-token').filter({hasText:combatants[i].name})
-  if(pause){
+  if(dual){
+    const {verifyDual}=await import('./dual-shield.mjs')
+    await verifyDual(page,dual,click)
+  }else if(pause){
     const restart=async()=>{
       if(desktop){
         await app.close()
@@ -527,7 +531,7 @@ try {
       assert.deepEqual(await paid(),[2-remaining,36,shield,2-remaining])
       const {facts,events}=await read()
       const last=facts.at(-1)
-      assert.equal(last.trigger?.rule.effect.amount,n && shield ? shield : undefined)
+      assert.equal(last.triggers?.[0].rule.effect.amount,n && shield ? shield : undefined)
       if(n){
         hit=events[0]
         assert.equal(hit.operationId,last.operation.id)
@@ -574,7 +578,7 @@ try {
       assert.equal(logs,1)
       assert.equal(facts[0].after.hp,hp)
       assert.equal(facts[0].after.tempHp,temp)
-      assert.equal(facts[0].trigger?.skipped,shield && i===1 && kind!=='hpLoss' ? !!skip : undefined)
+      assert.equal(facts[0].triggers?.[0].skipped,shield && i===1 && kind!=='hpLoss' ? !!skip : undefined)
       if(i===1)assert.deepEqual(await paid(),[0,hp,temp,1])
       if(skip){
         await page.reload()

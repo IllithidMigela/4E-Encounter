@@ -1,0 +1,81 @@
+// Run with node scripts/battle-baseline.mjs --dual [--desktop]
+import assert from 'node:assert/strict'
+
+export async function verifyDual(page,sample,click){
+  const [caster,guard]=sample.combatants.map(c=>page.locator('.es-token').filter({hasText:c.name}))
+  const quick=page.locator('.quick-health')
+  const manual=page.locator('.manual-attack')
+  const read=()=>page.evaluate(async()=>{
+    if(!await window.__FIGHTFLOW_HOT__.save())throw Error('hot save blocked')
+    const {loadHotSession}=await import('/src/storage/hotSession.ts')
+    const {undo,snapshot,log}=await loadHotSession()
+    const [a,b]=snapshot.combatants
+    const records=undo.filter(u=>u.damage).map(u=>u.damage)
+    return {
+      state:[a.hp,a.tempHp,b.hp,b.tempHp,a.powerUses?.ice??0],
+      count:records.length,
+      steps:records.flatMap(r=>(r.triggers??[]).map(s=>
+        [s.rule.id,s.skipped,s.before,s.after,s.packetId===r.result.parts[0]?.packetId])),
+      exposed:log.some(l=>/应激护盾|守护屏障/.test(l.text))
+    }
+  })
+  const start={state:[40,0,40,3,0],count:0,steps:[],exposed:false}
+  const undo=async()=>{
+    await page.keyboard.press('Control+z')
+    assert.deepEqual(await read(),start)
+  }
+  const submit=async form=>{
+    await form.evaluate(el=>{el.requestSubmit();el.requestSubmit()})
+    await form.waitFor({state:'hidden'})
+  }
+  const expected=(low,high)=>[
+    ['应激护盾',low,0,low?0:2,true],
+    ['守护屏障',high,low?0:2,high?(low?0:2):5,true]
+  ]
+  await click('自动')
+  for(const [low,high,temp] of [[false,false,5],[false,true,2],[true,false,5],[true,true,0],[false,false,5]]){
+    await guard.click({button:'right'})
+    assert.equal(await quick.locator('.damage-steps').count(),0)
+    await quick.getByLabel('快速记账数值').fill('7')
+    if(low)await quick.getByLabel('应激护盾 本次跳过').check()
+    if(high)await quick.getByLabel('守护屏障 本次跳过').check()
+    assert.deepEqual(await read(),start)
+    await submit(quick)
+    const steps=expected(low,high)
+    assert.deepEqual(await read(),{state:[40,0,36,temp,0],count:1,steps,exposed:false})
+    await guard.click({button:'right'})
+    const detail=await quick.getByLabel('上笔受伤规则').innerText()
+    for(const [id,skip,before,after] of steps){
+      assert.ok(detail.includes(id) && detail.includes((skip?'跳过':'已执行')+' '+before+' → '+after),detail)
+    }
+    await quick.getByLabel('快速记账数值').press('Escape')
+    await quick.waitFor({state:'hidden'})
+    await undo()
+  }
+  for(const [who,kind,n,state,steps] of [
+    [guard,'finalDamage',3,[40,0,40,5,0],expected(false,false)],
+    [guard,'hpLoss',4,[40,0,36,3,0],[]],
+    [guard,'raw',7,[40,0,40,3,0],[]],
+    [caster,'finalDamage',7,[33,0,40,3,0],[]]
+  ]){
+    await who.click({button:'right'})
+    await quick.getByLabel('伤害口径').selectOption(kind)
+    if(kind==='raw')await quick.getByLabel('伤害类型').selectOption('fire')
+    await quick.getByLabel('快速记账数值').fill(String(n))
+    await submit(quick)
+    assert.deepEqual(await read(),{state,count:1,steps,exposed:false})
+    await undo()
+  }
+  for(const skip of [false,true]){
+    await caster.click()
+    await page.locator('.estk-attack').first().click()
+    await guard.click()
+    await manual.getByLabel('判定',{exact:true}).first().selectOption({label:'命中'})
+    await manual.getByLabel('最终伤害').first().fill('7')
+    if(skip)await manual.getByLabel('守护屏障 本次跳过').check()
+    await submit(manual)
+    assert.deepEqual(await read(),{state:[40,0,36,skip?2:5,1],count:1,steps:expected(false,skip),exposed:false})
+    await undo()
+  }
+  console.log('dual shield: quick, DM review, exceptions, manual power and undo ok')
+}

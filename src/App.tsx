@@ -6578,7 +6578,7 @@ export default function App() {
         {viewBranches && <BranchHistory branches={branches}/>}
       </dialog>
       <QuickContext.Provider value={manual && view==="battle" && stage==="run" && !initReview && !desk && !pendingAttack && !pendingEffect && !pendingOA && !startOrderPrompt && !zoneBuild && !aim && !effectMove && !pendingPlace && !teleportMode && !moveSessionRef.current ? {
-        moment,units:combatants,
+        moment,units:combatants,lastDamage:undoStack.at(-1)?.damage,
         desk:cid=>setDesk(cid),
         undo:(()=>{
           const last=undoStack.at(-1);

@@ -566,16 +566,19 @@ export interface TokenArt {
   crop?: TokenArtCrop;
 }
 
+export interface DamageTrigger {
+  id: string;
+  event: "takeDamage";
+  when: { recipient: "holder" };
+  effect: { op: "setTempHp"; amount: number };
+}
+
 /** 战斗中一个参战者 */
 export interface Combatant extends CombatantStats {
   cid: string;
-  /** 仅绑定到当前实例。未配置时不自动处理受伤效果。 */
-  damageTrigger?: {
-    id: string;
-    event: "takeDamage";
-    when: { recipient: "holder" };
-    effect: { op: "setTempHp"; amount: number };
-  };
+  /** 当前棋子按数组顺序执行，id 在本棋子内唯一。缺省时兼容旧单条绑定。 */
+  damageTriggers?: DamageTrigger[];
+  damageTrigger?: DamageTrigger;
   pos: { x: number; y: number } | null;
   conditions: ConditionKey[];
   initResult: number | null;
