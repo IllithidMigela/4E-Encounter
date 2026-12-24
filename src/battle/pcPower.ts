@@ -65,10 +65,32 @@ function detailMap(html: string): Record<string, string> {
   return map;
 }
 
-/** 是否是可发起攻击的威能（details 里有「攻击：…vs…」行）。纯支持/效果型威能不返回。 */
+/** 缩进表格中的「攻击」「命中」「失手」可以属于次段，不能合并取首个非空值。 */
+function primaryFields(html: string) {
+  const primary = /<th>(?:&nbsp;|&#160;|\s)*主攻击[：:]?<\/th>/i.exec(html);
+  if (!primary) return;
+  const start = primary.index + primary[0].length;
+  const tail = html.slice(start);
+  const boundary = tail.search(/<\/table>|<th>(?:&nbsp;|&#160;|\s)*(?:次目标|次攻击|第二攻击|攻击|目标|次命中|次失手|次效果|触发)[：:]?<\/th>/i);
+  const end = boundary < 0 ? html.length : start + boundary;
+  const map = detailMap(html.slice(0,end));
+  const rest = html.slice(end);
+  return {map,rest};
+}
+
+/** 多选属性和野兽的攻击值不能由角色的单行数值确定，保留给手动入口。 */
+function attackFields(html: string) {
+  const fields = primaryFields(html);
+  const map = fields?.map ?? detailMap(html);
+  const attackLine = (fields ? map["主攻击"] : map["攻击"]) ?? "";
+  if (!/vs/i.test(attackLine)) return;
+  if (fields && !/^(力量|敏捷|体质|智力|感知|魅力)(?:（投掷武器）)?(?:[+-]\d+)?vs\.?(?:AC|强韧|反射|意志)/i.test(attackLine.replace(/\s/g,""))) return;
+  return {fields,map,attackLine};
+}
+
+/** 是否能生成有明确攻加的攻击。 */
 export function pcPowerHasAttack(p: Entry): boolean {
-  if (!p.details) return false;
-  return /vs/i.test(detailMap(p.details)["攻击"] ?? "");
+  return !!attackFields(p.details ?? "");
 }
 
 /** 射程归一化：把「近战武器/远程武器」等 4e 简记补成 parseRange 可解析的数字形式；已含数字的保持原样。 */
@@ -150,9 +172,12 @@ function typeOf(txt: string): string | undefined {
 
 /** 把 PC 威能条目转成可瞄准的攻击选项；威能无敌的目标（纯支持/效果型）返回 null。 */
 export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
-  const map = detailMap(p.details ?? "");
-  const attackLine = map["攻击"] ?? "";
-  if (!/vs/i.test(attackLine)) return null;
+  const data=attackFields(p.details ?? "");
+  return data ? mapAttack(p,d,data.map,data.attackLine,data.fields) : null;
+}
+
+function mapAttack(p:Entry,d:GlanceData,map:Record<string,string>,attackLine:string,
+  fields?: ReturnType<typeof primaryFields>): AttackOption {
 
   const { ability, defense, bonus } = parseAttackLine(attackLine);
   const hit = map["命中"] ?? "";
@@ -161,14 +186,17 @@ export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
   // 攻加：优先取角色攻击面板里同属性那一行（含 ½ 等级+属性+熟练+增强+专长+其他），保证与卡上数字一致
   const row = ability ? d.attacks.find((a) => a.ability === ability) : undefined;
   const baseAttack = ability ? (row ? row.total : d.halfLevel + statMod(ability, d) + d.enhanceOf(0)) : d.halfLevel + d.enhanceOf(0);
-  const attack = baseAttack + bonus;
+  const penalty = fields ? Number(attackLine.split(/vs/i)[0].match(/-\s*(\d+)/)?.[1] ?? 0) : 0;
+  const attack = baseAttack + bonus - penalty;
 
   // 伤害骰：取角色攻击面板同属性伤害行的基础武器骰
   const baseDice = ability
     ? d.damages.find((dm) => dm.ability === ability)?.dice ?? d.damages[0]?.dice ?? ""
     : d.damages[0]?.dice ?? "";
   const w = weaponDamage(hit, baseDice);
-  const damageExpr = damageExprOf(hit, d, w.dice, ability);
+  const damageLine = fields ? hit.replace(/^每次攻击\s*/, "") : hit;
+  const expr = damageExprOf(damageLine, d, w.dice, ability);
+  const damageExpr = fields && (!hit.includes("伤害") || !/^(?:\d+d\d+(?:[+-]\d+)?|[+-]?\d+)$/i.test(expr.replace(/\s/g,""))) ? "" : expr;
 
   const rulesText = [hit, map["次命中"], map["未命中"], map["失手"], map["效果"], map["维持"], map["特殊"]]
     .filter((s): s is string => !!s)
@@ -199,20 +227,20 @@ export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
   let specs: AttackOption["effectSpecs"] = [];
   try {
     specs = [
-      ...timedEffects(substitute([hit, map["次命中"]].filter(Boolean).join("；")), "hit"),
+      ...timedEffects(substitute(fields ? hit : [hit, map["次命中"]].filter(Boolean).join("；")), "hit"),
       ...timedEffects(substitute(rest), "miss"),
-      ...timedEffects(substitute([map["效果"], map["维持"], map["特殊"]].filter(Boolean).join("；"))),
+      ...timedEffects(substitute(fields ? "" : [map["效果"], map["维持"], map["特殊"]].filter(Boolean).join("；"))),
     ];
   } catch {
     /* 解析异常不阻断攻击 */
   }
 
-  return {
+  const option: AttackOption = {
     key: "pcp-" + p.id,
     name: p.name,
     kind,
     range: normalRange(p.range),
-    target: map["目标"] || "一个生物",
+    target: (fields && map["主目标"]) || map["目标"] || "一个生物",
     attack,
     attackVar: false,
     defense,
@@ -220,17 +248,54 @@ export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
     effectText,
     freq,
     hit,
-    second: map["次命中"],
+    second: fields ? undefined : map["次命中"],
     miss,
     halfDamageOnMiss: half || undefined,
     effect: map["效果"],
     sustain: map["维持"],
     trigger: map["触发"],
     aura: kind === "aura",
-    damageType: typeOf(hit + (map["效果"] ?? "")),
+    damageType: typeOf(fields ? hit.split(/[，。；]/)[0] : hit + (map["效果"] ?? "")),
     effectSpecs: specs,
     coverage: p.powerKind === "attack" ? "partial" : "manual",
   };
+  if (fields) {
+    option.primary = {};
+    option.coverage = "partial";
+    option.effectText=stripTags((p.details??"").replace(/<\/tr>|<br\s*\/?>/gi," ")).replace(/&nbsp;/gi," ");
+    option.unparsed=[option.effectText];
+    const next = secondaryBurst(fields, option, p, d);
+    if (next) option.primary.onHit = next;
+  }
+  return option;
+}
+
+/** 先限定为单体纯伤害命中后，以主目标所在格为起点的敌方爆发。其他分支留给 DM。 */
+function secondaryBurst({map,rest}: NonNullable<ReturnType<typeof primaryFields>>, first: AttackOption, p:Entry, d:GlanceData) {
+  const second = detailMap(rest);
+  const compact = (s:string) => s.replace(/&nbsp;|&#160;|\s/g,"");
+  const hit = compact(first.hit ?? "");
+  const label = compact(stripTags(rest.split("<th>")[0]));
+  const instruction = hit.match(/^([^。，；]+伤害)[。，](?:且你|你)?进行(?:以主目标为(?:起始格|中心)的区域爆发(\d+)的)?次攻击。?$/);
+  const heading = label.match(/^(?:次攻击)?(?:以主目标为(?:起始格|中心)的区域爆发(\d+))?$/);
+  if (!instruction || !heading || (instruction[2] && heading[1])) return;
+  const radius = Number(instruction[2] ?? heading[1]);
+  if (!Number.isSafeInteger(radius) || radius<1 || !/^远程\d+$/.test(first.range) ||
+      first.kind!=="standard" || first.target!=="一个生物" || !first.damageExpr ||
+      Object.keys(map).some(k=>!["主目标","主攻击","命中"].includes(k)) ||
+      !/^爆发范围内除主目标外的每个敌人。?$/.test(compact(second["次目标"]??"")) ||
+      (rest.match(/<th>/g)??[]).length!==3 || !second["命中"]) return;
+  const line=second["次攻击"] || second["攻击"];
+  const plain=(line:string,damage:string)=>{
+    const attr=compact(line).match(/^(力量|敏捷|体质|智力|感知|魅力)vs\.?(AC|强韧|反射|意志)$/i);
+    return attr && compact(damage).match(/^\d+d\d+\+(.{2})调整值的.{0,3}伤害。?$/)?.[1]===attr[1];
+  };
+  if(!line || !plain(map["主攻击"],instruction[1]) || !plain(line,second["命中"]))return;
+  const attack=mapAttack(p,d,second,line);
+  if(!attack?.damageExpr || attack.attack===null)return;
+  return {radius,attack:{...attack,key:first.key+"#secondary",secondaryOf:first.key,
+    name:first.name+" · 次攻击",kind:"none" as const,freq:undefined,
+    target:second["次目标"],range:"区域"+first.range.slice(2)+"爆发"+radius}};
 }
 // 只在遭遇界面生成可执行项，人物页仍保留资源标记操作。
 export function itemPowers(item:Entry,library?:Map<string,Entry>):Entry[]{
@@ -270,6 +335,10 @@ export function encounterPower(p:Entry,d:GlanceData,basics:AttackOption[],equipm
     const damageExpr=dice ? (dice.diceCount ? dice.diceCount+"d"+dice.diceSides+(bonus>=0?"+":"") : "")+bonus : base.damageExpr;
     return {...base,range,effectText:text||base.effectText,damageExpr};
   }
+  const primary=primaryFields(p.details??"");
+  if(primary)return {key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),range,
+    target:primary.map["主目标"]||primary.map["目标"]||"一个生物",attack:null,defense:"ac",damageExpr:"",
+    effectText:text,trigger:primary.map["触发"],freq:p.usageZh,coverage:"manual",primary:{}};
   if(melee && /对触发的敌人以此武器做一次近战基本攻击/.test(text))
     return {...melee,key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),effectText:text,freq:p.usageZh};
   return {key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),range,target:map["目标"]|| (/你和离你5格内的每个盟友/.test(text)?"你和每个盟友":range==="自身"?"自身":"一个生物"),

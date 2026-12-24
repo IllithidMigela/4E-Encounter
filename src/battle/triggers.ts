@@ -176,6 +176,7 @@ export function detectMoveOA(mover: Combatant, path: Point[], ctx: TriggerCtx): 
 /** 检测威能借机：usePower 且 parseRange(range).type ∈ {ranged, area} 且敌人威胁格 ∩ 使用者占地 ≠ ∅ ⇒ 触发。
  * 近战/快步/无射程不触发。 */
 export function detectPowerOA(actor: Combatant, power: AttackOption, ctx: TriggerCtx): OAProvoker[] {
+  if (power.secondaryOf) return []; // 同一威能只在宣告时检查一次借机
   const pr = parseRange(power.range);
   if (pr.type !== "ranged" && pr.type !== "area") return [];
   if (!actor.pos) return [];

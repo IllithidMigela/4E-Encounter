@@ -354,6 +354,9 @@ export interface AttackOption {
   hit?: string;
   /** 次命中（「如果…则」条件附加命中） */
   second?: string;
+  /** SEQ-05。只在主段完成后读取，次段独立检定，共用主段费用。 */
+  primary?: { onHit?: { radius: number; attack: AttackOption } };
+  secondaryOf?: string;
   /** 未命中效果 */
   miss?: string;
   /** 效果（「效果：」内容） */

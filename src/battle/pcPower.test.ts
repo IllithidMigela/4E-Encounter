@@ -130,6 +130,43 @@ describe("pcPowerToAttack 真实威能格式", () => {
 describe("遭遇速览威能",()=>{
   const library=(name:string)=>new Map((JSON.parse(readFileSync(new URL("../../public/data/categories/"+name+".json",import.meta.url),"utf8")) as Entry[]).map(e=>[e.id,e]));
   const powers=library("power"),items=library("equipment");
+  it("不以次攻击的角色属性代替野兽主攻击，多选属性保留原文交 DM",()=>{
+    for(const id of ["强力冲锋 Primal Rampage","双月之触 Touch of the Two Moons"]){
+      const p=powers.get(id)!;
+      expect(pcPowerHasAttack(p)).toBe(false);
+      expect(encounterPower(p,glance,[])).toMatchObject({attack:null,coverage:"manual",primary:{}});
+      expect(encounterPower(p,glance,[]).effectText).toContain("主攻击");
+    }
+  });
+  it("分表的普通攻击栏属于次段，主次分别读取属性与骰式",()=>{
+    const p=powers.get("力场球 Force Orb")!;
+    const main=encounterPower(p,glance,[]);
+    expect(main).toMatchObject({attack:6,defense:"ref",target:"一个生物",damageType:"force"});
+    expect(main.damageExpr.replace(/\s/g,"")).toBe("2d8+1");
+    expect(main.primary?.onHit).toMatchObject({radius:1,attack:{kind:"none",attack:6,defense:"ref",secondaryOf:main.key}});
+    expect(main.primary?.onHit?.attack.damageExpr.replace(/\s/g,"")).toBe("1d10+1");
+    expect(main.primary?.onHit?.attack.freq).toBeUndefined();
+    const conditional={...p,details:p.details!.replace("且你进行次攻击","若目标重伤，你进行次攻击")};
+    expect(encounterPower(conditional,glance,[]).primary?.onHit).toBeUndefined();
+  });
+  it("效果栏、延后触发和次段命中不并入主段",()=>{
+    const shot=powers.get("暴雷击 Thundering Shot")!;
+    expect(pcPowerHasAttack(shot)).toBe(true);
+    const main=encounterPower(shot,glance,[]);
+    expect(main.damageExpr.replace(/\s/g,"")).toBe("2d8+5");
+    expect(main).toMatchObject({attack:10,defense:"ac",damageType:"thunder",target:"一个生物"});
+    expect(main.primary?.onHit).toBeUndefined();
+    expect(main.effectText).toContain("豁免终止所有");
+    expect(main.effectSpecs?.some(s=>s.kind==="condition")).toBe(false);
+    const stance=encounterPower(powers.get("钢铁协同打击 Steel Unity Strike")!,glance,[]);
+    expect(stance.trigger).toBeUndefined();
+    expect(stance.halfDamageOnMiss).toBe(true);
+    expect(stance.effectText).toContain("触发");
+    expect(stance.primary?.onHit).toBeUndefined();
+    const later=encounterPower(powers.get("钢铁旋风 Adamantine Hurricane")!,glance,[]);
+    expect(later.halfDamageOnMiss).toBeUndefined();
+    expect(later.miss).toBeUndefined();
+  });
   it("失手半伤不带命中附效，保留失手附效和原文",()=>{
     const ray=encounterPower(powers.get("衰弱射线 Ray of Enfeeblement")!,glance,[]);
     expect(ray.halfDamageOnMiss).toBe(true);

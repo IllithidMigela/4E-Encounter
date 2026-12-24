@@ -4190,6 +4190,27 @@ export default function App() {
     [round, beginUndo, snapBefore, commitUndo, pushTurnLog, onCombatantDied, settings.auto.life.damageMods, settings.auto.turn.actionBudget, combatants, updateWorld],
   );
 
+  // SEQ-05：等主段伤害与响应写回后，按主目标所在格重新核对爆发范围。
+  const [follow,setFollow]=useState<{actor:string; origin:string; radius:number; attack:AttackOption}>();
+  useLayoutEffect(()=>{
+    if(!follow)return;
+    setFollow(undefined);
+    const actor=combatants.find(c=>c.cid===follow.actor);
+    const origin=combatants.find(c=>c.cid===follow.origin);
+    if(!actor?.pos || isDead(actor) || !canAct(actor).ok || !origin?.pos || origin.size!==1 || pendingAttack || manual){
+      pushLog("次攻击的施放者、起始格或结算条件需 DM 核对，请按原文处理。","warn");
+      return;
+    }
+    const center=origin.pos;
+    const cells=reachableCells(center,1,burstCells(center,follow.radius,mapCols,mapRows),obstacles);
+    const blocked=new Set(obstacles);
+    const byId=new Map(combatants.map(c=>[c.cid,c]));
+    const ids=affectedIn(combatants,cells).filter(c=>c.pos && c.cid!==origin.cid &&
+      !isDead(c) && !sameTeam(actor,c,byId) && !losBlocked(center,c.pos,blocked,1,c.size)).map(c=>c.cid);
+    if(!ids.length)return pushLog("次攻击范围内没有其他敌人。","normal");
+    settleAttack(actor,follow.attack,ids,"主目标周围爆发 "+follow.radius+" · 次攻击不另扣动作与次数",center,cells);
+  },[follow,combatants,mapCols,mapRows,obstacles,pendingAttack,manual,pushLog,settleAttack]);
+
   // Both live and restored hit reactions continue here, after damage and action costs.
   const finishAttack=useCallback((attacker:Combatant,r:AttackResolution)=>{
     commitUndo();
@@ -4197,6 +4218,11 @@ export default function App() {
     // 攻击命中 + 含推拉滑 → 进入强制移动方向模式（仅命中目标，批 1-8）；无推拉滑 → 直接语义化挂载效果
     // 批 4-4a-3：物体不参与强制移动/状态挂载（墙/陷阱不可被推拉、不受状态影响）
     const hitCids = r.targets.filter((t) => t.hit && !isObjectCid(t.cid)).map((t) => t.cid);
+    const next=r.attack.primary?.onHit;
+    if(next && hitCids.length===1 && r.targets.length===1){
+      setFollow({actor:attacker.cid,origin:hitCids[0],...next});
+      return;
+    }
     const missCids = r.targets.filter((t) => !t.hit && !isObjectCid(t.cid)).map((t) => t.cid);
     // 4e 分段语义：命中/失手段按命中与否生效，效果段恒生效（when 缺省 = 命中&未命中都挂载）
     // 阶段 0 重构：效果段拆分由纯函数算出（battle/resolve.splitAttackSpecs）
@@ -4244,7 +4270,7 @@ export default function App() {
         pushTurnLog(origin+"骰值记录 · "+labels.join("；"),"normal","action",attacker.cid,
           {power:r.attack.name,dice:r.dice,targetIds:r.targets.map(t=>t.cid)});
       }
-      if (!interrupted) battleBus.emit({ type: "usePower", cid: attacker.cid, power: r.attack, targetIds: r.targets.map((t) => t.cid) });
+      if (!interrupted && !r.attack.secondaryOf) battleBus.emit({ type: "usePower", cid: attacker.cid, power: r.attack, targetIds: r.targets.map((t) => t.cid) });
       // 从卡片直接发起的触发攻击也可能在其他生物的回合支付。
       const cost = triggeredCost(r.attack);
       const slot = cost ?? actionSlotOf(r.attack.kind);
@@ -5176,6 +5202,15 @@ export default function App() {
       ) {
         pushLog(`${attacker.name} 已无可用${ACTION_SLOT_LABEL[slot]}动作（动作预算用尽）。`, "warn");
         return;
+      }
+      if (attack.primary && (settings.manualMode || !attack.primary.onHit)) {
+        const scope=settings.manualMode || attack.attack===null ? "请 DM 按原文处理各段检定与费用。" :
+          "仅提供主攻击检定。请 DM 核对主段数值、特殊条件与附效，按原文另行处理效果栏、次攻击、目标及费用。";
+        if(!window.confirm(scope+(attacker.rosterHidden?"":"\n"+attack.effectText)))return;
+        if(attack.attack===null && !settings.manualMode){
+          pushLog("主攻击的属性或攻击者不明确，请切换手动模式裁决。","warn");
+          return;
+        }
       }
       if (attack.triggerAction) {
         const cost = triggeredCost(attack);

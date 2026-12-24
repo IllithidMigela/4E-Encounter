@@ -841,6 +841,8 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
           <span className="es-settle-attacker">{attacker.name} 攻击</span>
         </div>
 
+        {attack.primary?.onHit && <div>命中后对主目标周围 {attack.primary.onHit.radius} 格内的其他敌人进行次攻击。</div>}
+        {attack.secondaryOf && <div>次攻击沿用主段费用。取消后请 DM 手动处理，撤回时先撤次段。</div>}
         {/* 效果型威能：直接显示语义化效果列表 */}
         {isEffect && (
           <div className="es-settle-effect">
