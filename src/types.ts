@@ -577,8 +577,11 @@ export interface DamageTrigger {
   id: string;
   event: "takeDamage";
   when: { recipient: "holder"; hpLossAtLeast?: number };
-  effect: { op: "setTempHp"; amount: DamageAmount };
+  effect: { op: "setTempHp"; amount: DamageAmount }
+    | { op: "gainResource"; resourceId: string; amount: DamageAmount };
 }
+
+export type CustomResource = { current: number; max: number };
 
 /** 战斗中一个参战者 */
 export interface Combatant extends CombatantStats {
@@ -586,6 +589,8 @@ export interface Combatant extends CombatantStats {
   /** 当前棋子按数组顺序执行，id 在本棋子内唯一。缺省时兼容旧单条绑定。 */
   damageTriggers?: DamageTrigger[];
   damageTrigger?: DamageTrigger;
+  /** DM 自定义资源，键为本棋子内的资源标识。 */
+  customResources?: Record<string, CustomResource>;
   pos: { x: number; y: number } | null;
   conditions: ConditionKey[];
   initResult: number | null;

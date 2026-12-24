@@ -107,11 +107,26 @@ try {
     if(process.argv.includes('--third'))Object.assign(amount,{denominator:3,cap:8})
     if(process.argv.includes('--invalid'))amount.denominator=0
   }
-  await upload(barrier || dual || data)
+  const charge=process.argv.includes('--charge') && JSON.parse(await readFile('docs/examples/blood-charge.enc.json','utf8'))
+  if(charge){
+    const target=charge.combatants[1]
+    if(process.argv.includes('--cap')){
+      target.customResources.鲜血.current=4
+      target.damageTriggers[0].effect.amount=2
+    }
+    if(process.argv.includes('--shield'))target.damageTriggers.unshift({
+      id:'应激护盾',event:'takeDamage',when:{recipient:'holder'},effect:{op:'setTempHp',amount:2}
+    })
+    if(process.argv.includes('--missing'))delete target.customResources
+  }
+  await upload(charge || barrier || dual || data)
   await page.getByText('加载怪物数据…').waitFor({state:'hidden',timeout:30000})
   await page.locator('.es-token').first().waitFor()
   const token=i=>page.locator('.es-token').filter({hasText:combatants[i].name})
-  if(barrier){
+  if(charge){
+    const {verifyCharge}=await import('./blood-charge.mjs')
+    await verifyCharge(page,charge,click)
+  }else if(barrier){
     const {verifyBarrier}=await import('./dual-shield.mjs')
     await verifyBarrier(page,barrier,click)
   }else if(dual){

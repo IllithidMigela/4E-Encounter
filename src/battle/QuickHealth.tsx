@@ -3,6 +3,7 @@ import { DAMAGE_TYPE_LABEL, type Combatant } from "../types";
 import type {Moment} from "../core/preview/commit";
 import {prepareDamage,type Entry,type DamageReceipt} from "./quickDamage";
 import {DamageSteps} from "./DamageSteps";
+import {resourceSummary} from "./customResource";
 import { dealDamage, heal } from "../engine";
 
 const modes = ["伤害","治疗","临时生命"] as const;
@@ -42,6 +43,7 @@ export default function QuickHealth({actor,close}:{actor:Combatant;close:()=>voi
   const plan=damage&&!stale?prepareDamage(tools.units,actor.cid,tools.moment,id,entry):undefined;
   const next=damage?plan?.next??actor:previewHealth(actor,mode,n);
   const changed=next.hp!==actor.hp||next.tempHp!==actor.tempHp;
+  const resources=resourceSummary(actor.customResources);
   return <form className="quick-health" onKeyDown={e=>{
     e.stopPropagation();
     if(e.key==="Escape")close();
@@ -74,6 +76,7 @@ export default function QuickHealth({actor,close}:{actor:Combatant;close:()=>voi
     {(failed||stale) && <small role="alert">未提交，请重新打开核对</small>}
     {damage && !stale && n>0 && !plan && <small>请核对目标、类型和数值，特殊修正请改填终值</small>}
     {plan && kind==="raw" && <small>修正后 {plan.receipt.result.parts[0].afterMods}</small>}
+    {resources && <small style={{overflowWrap:"anywhere"}}>当前资源 · {resources}</small>}
     <DamageSteps receipt={plan?.receipt} onChange={setSkippedIds}/>
     {!amount && tools.lastDamage?.operation.target===actor.cid && <DamageSteps receipt={tools.lastDamage}/>}
     <small>HP {actor.hp}{actor.hp!==next.hp?" → "+next.hp:""}/{actor.maxHp}　临时 {actor.tempHp}{actor.tempHp!==next.tempHp?" → "+next.tempHp:""}</small>

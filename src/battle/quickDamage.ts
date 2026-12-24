@@ -6,11 +6,13 @@ import type { Moment, Receipt } from "../core/preview/commit"
 import { damageEvents, damagePackets } from "./events"
 import { checkDamageCondition, type DamageCheck } from "./damageCondition"
 import { resolveDamageAmount, type AmountResult } from "./damageAmount"
+import { readResource } from "./customResource"
 import { grantTempHp } from "../core/rules/hp"
 
 export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null; skippedIds?:string[]}
 type TriggerStep = {
-  rule:DamageTrigger; packetId:string; before:number; after:number; skipped:boolean
+  rule:DamageTrigger; packetId:string; before:number|null; after:number|null; skipped:boolean
+  resource?:{id:string; error:string}|{id:string; max:number; delta:number; capped:boolean}
   check?:DamageCheck; amount?:AmountResult // 旧回执只有固定值
 }
 type Ready = Extract<LifePreview,{status:"ready"}>
@@ -35,7 +37,7 @@ function projectTriggers(next:Combatant, receipt:DamageReceipt, skippedIds:strin
   for(const rule of rules){
     if(!rule || typeof rule.id!=="string" || !rule.id.trim() ||
       rule.event!==event.type || rule.when?.recipient!=="holder" ||
-      rule.effect?.op!=="setTempHp")continue
+      (rule.effect?.op!=="setTempHp" && rule.effect?.op!=="gainResource"))continue
     // 旧配置同 ID 只认首条有效数值。没有有效项时保留首个错误供 DM 核对。
     const prior=selected.get(rule.id)
     if(prior && prior.amount.kind!=="unknown" && prior.rule.effect.amount!==0)continue
@@ -49,10 +51,28 @@ function projectTriggers(next:Combatant, receipt:DamageReceipt, skippedIds:strin
   for(const {rule,amount} of selected.values()){
     const check=checkDamageCondition(rule.when,event)
     const eligible=(!check || check.status==="met") && amount.kind!=="unknown" && amount.value>0
-    const before=next.tempHp, skipped=eligible && skip.has(rule.id)
-    if(eligible && !skipped)next.tempHp=grantTempHp(before,amount.value)
     const steps=receipt.triggers??=[]
-    steps.push({rule:structuredClone(rule),packetId:event.packetId,before,after:next.tempHp,skipped,check,amount})
+    const skipped=eligible && skip.has(rule.id)
+    const step={rule:structuredClone(rule),packetId:event.packetId,skipped,check,amount}
+    const gain=eligible && !skipped?amount.value:0
+    if(rule.effect.op==="gainResource"){
+      const resource=readResource(next.customResources,rule.effect.resourceId)
+      if("error" in resource){
+        steps.push({...step,resource,before:null,after:null,skipped:false})
+        continue
+      }
+      const {id,value}=resource
+      const {current:before,max}=value
+      const delta=Math.min(gain,max-before)
+      const after=before+delta
+      // 撤回快照和同模板实例可能仍引用原对象，不能就地改层数。
+      if(delta)next.customResources={...next.customResources,[id]:{...value,current:after}}
+      steps.push({...step,before,after,resource:{id,max,delta,capped:delta<gain}})
+    }else{
+      const before=next.tempHp
+      if(gain)next.tempHp=grantTempHp(before,gain)
+      steps.push({...step,before,after:next.tempHp})
+    }
   }
   receipt.after=state(next)
 }
