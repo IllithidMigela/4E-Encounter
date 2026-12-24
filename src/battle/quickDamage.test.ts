@@ -2,12 +2,40 @@ import {it,expect} from "vitest"
 import type {Combatant,UndoUnit} from "../types"
 import {claim} from "../core/preview/commit"
 import {prepareDamage,damageSince} from "./quickDamage"
+import {damageEvents} from "./events"
 
 const moment={encounter:"e",branch:"b",version:1,round:2,phase:"action"}
 const target={cid:"t",kind:"monster",hp:11,maxHp:20,tempHp:0,bloodied:10,conditions:["weakened"],
   resistances:{fire:8},vulnerabilities:{fire:6}} as unknown as Combatant
 const input={amount:3,kind:"raw",type:"fire"} as const
 const plan=()=>prepareDamage([target],"t",moment,"a",input)!
+
+it("临时生命全吸收仍算受伤，过量伤害只读实际扣血，分支不继承撤回包",()=>{
+  const end={cid:"t",round:1}
+  const entry={kind:"finalDamage",type:"fire",amount:3} as const
+  const first=prepareDamage([{...target,tempHp:3}],"t",moment,"a",entry)!
+  const second=prepareDamage([first.next],"t",moment,"b",{...entry,amount:20})!
+  const history=[{id:1,turnEnd:"t",round:1},{id:2,damage:first.receipt},{id:3,damage:second.receipt}] as UndoUnit[]
+  const events=[...damageEvents(history)]
+  expect(events).toMatchObject([
+    {type:"takeDamage",cid:"t",undoId:2,operationId:"a",packetId:"a",amount:3,absorbed:3,hpLoss:0},
+    {undoId:3,operationId:"b",packetId:"b",amount:20,absorbed:0,hpLoss:11}
+  ])
+  expect([...damageEvents(JSON.parse(JSON.stringify(history)))]).toEqual(events)
+  history.pop()
+  expect(damageSince(history,"t",end,"fire")).toBe("yes")
+  expect([...damageEvents(history)].filter(e=>e.hpLoss>0)).toEqual([])
+  const redo=prepareDamage([first.next],"t",{...moment,branch:"new"},"c",entry)!
+  history.push({id:4,damage:redo.receipt} as UndoUnit)
+  expect([...damageEvents(history)].map(e=>e.operationId)).toEqual(["a","c"])
+})
+
+it("缺少包结果的历史不能补猜受伤者或扣血量",()=>{
+  const {receipt}=plan()
+  const history=[{turnEnd:"t",round:1},{damage:{...receipt,result:{parts:[{afterMods:1}]}}}] as unknown as UndoUnit[]
+  expect([...damageEvents(history)]).toEqual([])
+  expect(damageSince(history,"t",{cid:"t",round:1})).toBe("unknown")
+})
 
 it("原伤只计算目标修正，撤回后不保留受伤依据",()=>{
   const {receipt,next}=plan()

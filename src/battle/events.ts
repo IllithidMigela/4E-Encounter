@@ -3,7 +3,8 @@
 // 批 1 先落地事件类型与发射器骨架，App 在关键节点 emit（使用威能/移动/受击/回合结束/HP归零）；
 // 批 2 借机双触发源、灵气自动结算、区域效果 zone 将监听这些事件自动匹配响应，命中即弹出结算。
 // 批 1 无监听者，emit 零副作用——为批 2 预留而不破坏现有流程。
-import type { AttackOption } from "../types";
+import type { AttackOption, UndoUnit } from "../types";
+import type { DamageReceipt } from "./quickDamage";
 import type { Point } from "../engine";
 
 export type BattleEvent =
@@ -21,6 +22,39 @@ export type BattleEvent =
   | { type: "enterAura"; cid: string; auraOwner: string; power: AttackOption }
   /** 状态获得/移除（批 2 可挂钩状态触发条件） */
   | { type: "condition"; cid: string; gained: string[]; lost: string[] };
+
+export type ConfirmedDamage = Extract<BattleEvent, {type:"takeDamage"}> & {
+  undoId: number;
+  operationId: string;
+  packetId: string;
+  absorbed: number;
+  hpLoss: number;
+};
+
+/** 内部规则按有效撤回栈顺序读取。只投影正伤害包，不重发通知，缺席不能证明未受伤。
+ * source 仅指已知攻击者 cid。临时生命全吸收仍有事件，需实际扣血的规则检查 hpLoss。
+ */
+export function* damageEvents(history: readonly UndoUnit[],
+  matches?: (fact: DamageReceipt) => boolean): Generator<ConfirmedDamage> {
+  for (const unit of history) {
+    const fact = unit.damage;
+    const op = fact?.operation;
+    if (!fact || !op?.target || !op.id || (op.kind !== "attack" && op.kind !== "finalDamage") ||
+        !Array.isArray(fact.result?.parts)) continue;
+    for (const part of fact.result.parts) {
+      if (!part?.packetId || !Number.isSafeInteger(part.afterMods) || part.afterMods <= 0 ||
+          !Number.isSafeInteger(part.absorbed) || part.absorbed < 0 ||
+          !Number.isSafeInteger(part.hpLoss) || part.hpLoss < 0 ||
+          part.absorbed + part.hpLoss > part.afterMods || (matches && !matches(fact))) continue;
+      yield {
+        type: "takeDamage", cid: op.target, amount: part.afterMods,
+        source: fact.source ?? undefined, damageType: fact.type ?? undefined,
+        undoId: unit.id, operationId: op.id, packetId: part.packetId,
+        absorbed: part.absorbed, hpLoss: part.hpLoss,
+      };
+    }
+  }
+}
 
 type Listener = (e: BattleEvent) => void;
 

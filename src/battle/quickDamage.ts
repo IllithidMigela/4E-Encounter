@@ -3,6 +3,7 @@ import type { Combatant, DamageType, UndoUnit } from "../types"
 import { DAMAGE_TYPE_LABEL } from "../types"
 import { previewLife, type LifeOperation, type LifePreview } from "../core/preview/life"
 import type { Moment, Receipt } from "../core/preview/commit"
+import { damageEvents } from "./events"
 
 export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null}
 type Ready = Extract<LifePreview,{status:"ready"}>
@@ -46,10 +47,8 @@ export function damageSince(history:readonly UndoUnit[], target:string, end:{cid
   let index=history.length-1
   while(index>=0 && (history[index].turnEnd!==end.cid || history[index].round!==end.round))index--
   if(index<0)return "unknown"
-  for(const u of history.slice(index+1)){
-    const f=u.damage
-    if(f?.operation?.target!==target || f.operation.kind==="hpLoss" || (type && f.type!==type))continue
-    if(f.result?.parts?.some(p=>p.afterMods>0) && matches(f))return "yes"
-  }
+  const events=damageEvents(history.slice(index+1),f=>
+    f.operation.target===target && (!type || f.type===type) && matches(f))
+  if(!events.next().done)return "yes"
   return "unknown"
 }

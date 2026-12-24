@@ -476,9 +476,10 @@ try {
       if(!await window.__FIGHTFLOW_HOT__.save())throw Error('hot save blocked')
       const {loadHotSession}=await import('/src/storage/hotSession.ts')
       const {damageSince}=await import('/src/battle/quickDamage.ts')
+      const {damageEvents}=await import('/src/battle/events.ts')
       const {undo,log}=await loadHotSession()
       const end={cid:'test0',round:1}
-      return {facts:undo.filter(u=>u.damage).map(u=>u.damage),logs:log.filter(l=>l.text.includes('快速记账')).length,
+      return {events:[...damageEvents(undo)],facts:undo.filter(u=>u.damage).map(u=>u.damage),logs:log.filter(l=>l.text.includes('快速记账')).length,
         fire:damageSince(undo,'test0',end,'fire'),hurt:damageSince(undo,'test1',end)}
     })
     await click('自动')
@@ -498,6 +499,8 @@ try {
     await cast()
     await click('取消')
     assert.deepEqual(await paid(),[0,40,3,0])
+    assert.deepEqual((await read()).events,[])
+    let hit
     for(const [result,n,remaining] of [['命中',7,1],['未命中',0,0]]){
       await cast()
       await page.getByLabel('判定',{exact:true}).first().selectOption({label:result})
@@ -507,7 +510,15 @@ try {
       await page.locator('.manual-attack').evaluate(el=>{el.requestSubmit();el.requestSubmit()})
       await page.locator('.manual-attack').waitFor({state:'hidden'})
       assert.deepEqual(await paid(),[2-remaining,36,0,2-remaining])
-      const last=(await read()).facts.at(-1)
+      const {facts,events}=await read()
+      const last=facts.at(-1)
+      if(n){
+        hit=events[0]
+        assert.equal(hit.operationId,last.operation.id)
+        assert.deepEqual([hit.cid,hit.source,hit.damageType,hit.amount,hit.absorbed,hit.hpLoss],
+          ['test1','test0',undefined,7,3,4])
+      }
+      assert.deepEqual(events,[hit])
       assert.equal(last.declaration.verdict,result)
       assert.equal(last.paid.length,1)
       assert.equal(last.source,'test0')
@@ -515,10 +526,13 @@ try {
     await page.reload()
     await token(1).waitFor({timeout:30000})
     assert.deepEqual(await paid(),[2,36,0,2])
+    assert.deepEqual((await read()).events,[hit])
     await page.keyboard.press('Control+z')
     assert.deepEqual(await paid(),[1,36,0,1])
+    assert.deepEqual((await read()).events,[hit])
     await page.keyboard.press('Control+z')
     assert.deepEqual(await paid(),[0,40,3,0])
+    assert.deepEqual((await read()).events,[])
     console.log('paid manual power and undo ok')
     await page.locator('.es-init-next').click()
     let previous
@@ -534,7 +548,9 @@ try {
       assert.equal((await read()).facts.length,0)
       await form.evaluate(el=>{el.requestSubmit();el.requestSubmit()})
       await form.waitFor({state:'hidden'})
-      const {facts,logs,fire,hurt}=await read()
+      const {events,facts,logs,fire,hurt}=await read()
+      assert.deepEqual(events.map(e=>[e.cid,e.source,e.damageType,e.amount,e.absorbed,e.hpLoss]),
+        kind==='hpLoss'||hp===40 ? [] : [['test'+i,undefined,type||undefined,7,i===1?3:0,40-hp]])
       assert.equal(facts.length,1)
       assert.equal(logs,1)
       assert.equal(facts[0].after.hp,hp)
@@ -550,7 +566,7 @@ try {
       }
       await page.keyboard.press('Control+z')
       if(hp!==40)await page.getByText(hp+'/40',{exact:true}).first().waitFor({state:'hidden'})
-      assert.deepEqual(await read(),{facts:[],logs:0,fire:'unknown',hurt:'unknown'})
+      assert.deepEqual(await read(),{events:[],facts:[],logs:0,fire:'unknown',hurt:'unknown'})
     }
     console.log('quick damage, history, restore and undo ok')
   }else{
