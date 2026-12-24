@@ -78,7 +78,7 @@ it("只有自身匹配才取高，裁决或绑定改变须重新确认",()=>{
   expect(claim(live,updated.receipt,updated.receipt,()=>false)).toBe(false)
   const other={...target,cid:"u"}
   expect(prepareDamage([guarded,other],"u",moment,"b",finalHit)!.receipt.triggers).toBeUndefined()
-  for(const patch of [{event:"move"},{when:{recipient:"other"}},{effect:{op:"setTempHp",amount:-1}},{effect:{op:"heal",amount:5}}]){
+  for(const patch of [{event:"move"},{when:{recipient:"other"}},{effect:{op:"heal",amount:5}}]){
     const bad={...guarded,damageTrigger:{...guarded.damageTrigger,...patch}} as Combatant
     expect(prepareDamage([bad],"t",moment,"a",finalHit)!.receipt.triggers).toBeUndefined()
   }

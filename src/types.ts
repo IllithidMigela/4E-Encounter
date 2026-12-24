@@ -566,11 +566,18 @@ export interface TokenArt {
   crop?: TokenArtCrop;
 }
 
+export type DamageAmount = number | {
+  source: "hpLoss";
+  numerator: number;
+  denominator: number;
+  cap: number;
+};
+
 export interface DamageTrigger {
   id: string;
   event: "takeDamage";
   when: { recipient: "holder"; hpLossAtLeast?: number };
-  effect: { op: "setTempHp"; amount: number };
+  effect: { op: "setTempHp"; amount: DamageAmount };
 }
 
 /** 战斗中一个参战者 */

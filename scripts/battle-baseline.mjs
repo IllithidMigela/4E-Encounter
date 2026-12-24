@@ -101,11 +101,20 @@ try {
   const dual=(threshold || process.argv.includes('--dual')) && JSON.parse(await readFile(
     threshold?'docs/examples/threshold-shield.enc.json':'docs/examples/dual-shield.enc.json','utf8'))
   if(threshold && process.argv.includes('--five'))dual.combatants[1].damageTriggers[1].when.hpLossAtLeast=5
-  await upload(dual || data)
+  const barrier=process.argv.includes('--barrier') && JSON.parse(await readFile('docs/examples/blood-barrier.enc.json','utf8'))
+  if(barrier){
+    const amount=barrier.combatants[1].damageTriggers[0].effect.amount
+    if(process.argv.includes('--third'))Object.assign(amount,{denominator:3,cap:8})
+    if(process.argv.includes('--invalid'))amount.denominator=0
+  }
+  await upload(barrier || dual || data)
   await page.getByText('加载怪物数据…').waitFor({state:'hidden',timeout:30000})
   await page.locator('.es-token').first().waitFor()
   const token=i=>page.locator('.es-token').filter({hasText:combatants[i].name})
-  if(dual){
+  if(barrier){
+    const {verifyBarrier}=await import('./dual-shield.mjs')
+    await verifyBarrier(page,barrier,click)
+  }else if(dual){
     const {verifyDual}=await import('./dual-shield.mjs')
     await verifyDual(page,dual,click)
   }else if(pause){
