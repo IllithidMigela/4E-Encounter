@@ -1612,6 +1612,15 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       while (usedKeys.has(key)) key = `${entry.id}#${name}#${n++}`;
       usedKeys.add(key);
 
+      // BAT-01：分册漏掉标准动作标题时，仅恢复可单独使用的近战基本攻击。
+      // 图标也会出现在续行和空标题上，不能据此把整组特性改为动作。
+      if (attackKind === "trait" && !trigger && !triggerAction && freq === "随意"
+        && headerHtml.trimStart().startsWith("{{$:/dnd/images/meleebasic}}")
+        && /^攻击：近战\s*\d+\s*[（(]一个生物[）)]/.test(desc)
+        && attack !== null && defense === "ac" && damageExpr && !/触发|需求|要求|前提/.test(desc)) {
+        attackKind = "standard";
+      }
+
       const opt: AttackOption = {
         key,
         name,

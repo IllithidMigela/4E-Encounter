@@ -4,11 +4,19 @@ import {createServer} from 'vite'
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
+import {mm1Source} from './mm1-source.mjs'
 const {chromium}=createRequire(import.meta.url)(process.argv.find(x=>x.startsWith('--pw='))?.slice(5) || 'playwright')
 const read=name=>JSON.parse(readFileSync('public/data/'+name+'.json','utf8'))
-// 预期值只用于断言。进入页面的数据只有一条完整的 MM2 或 MM3 原卡、对应分类和空白木靶。
+// 预期值只用于断言。进入页面的数据只有一条已核来源的完整原卡、对应分类和空白木靶。
+const first=process.argv.includes('--mm1')
 const triggered=process.argv.includes('--triggered')
-const cases=triggered ? [
+assert.ok(!(first && triggered))
+const cases=first ? [
+  {source:'MM',id:'毒眼蜥怪 Venom-Eye Basilisk',stats:[87,24,23,20,22,6,6],bloodied:43,count:2,
+    power:'啮咬',bonus:15,defense:'ac',dice:2,mod:8},
+  {source:'MM',id:'兽人弓箭手 Orc Archer',stats:[42,16,16,18,14,6,6],bloodied:21,count:4,
+    power:'手斧',bonus:9,defense:'ac',dice:1,mod:6}
+] : triggered ? [
   {source:'MM3',id:'地妖地精石盾兵 Norker Stone Shield',stats:[124,28,25,23,23,12,6],count:4}
 ] : [
   {source:'MM3',id:'春仙女 Spring Nymph',stats:[63,19,16,17,18,6,6],count:5,power:'热情之吻',
@@ -22,7 +30,8 @@ const server=await createServer({server:{host:'127.0.0.1',port:0,open:false}})
 const browser=await chromium.launch({channel:'msedge'})
 try {
   await server.listen()
-  const cards=read('creature').filter(x=>['MM2','MM3'].includes(x.source) && cases.some(c=>c.source===x.source && c.id===x.id))
+  const cards=first ? mm1Source(read('creature'),read('monsters')).cards
+    : read('creature').filter(x=>['MM2','MM3'].includes(x.source) && cases.some(c=>c.source===x.source && c.id===x.id))
   for(const test of cases) await verify(cards.find(x=>x.source===test.source && x.id===test.id),test)
 } finally {
   await browser.close()
@@ -44,6 +53,7 @@ async function verify(monster,test){
   await page.goto(server.resolvedUrls.local[0])
   const target={name:'木靶',cid:'test1',kind:'pc',hp:100,maxHp:100,tempHp:0,bloodied:50,size:1,
     ac:20,ref:20,fort:20,will:20,init:-20,initResult:null,speed:6,conditions:[],pos:{x:3,y:3},attacks:[]}
+  if(first)target.ac=bonus+10
   if(triggered){
     target.ac=25
     target.attacks.push({key:'test',name:'近战测试',kind:'standard',range:'近战1',target:'一个生物',
@@ -58,7 +68,8 @@ async function verify(monster,test){
   const item=page.locator('.es-mon .es-library-item').filter({hasText:monster.name})
   assert.equal(await item.locator('.es-library-item-book').innerText(),test.source)
   await item.click()
-  await page.locator('.es-cell').nth(3*12+2).click()
+  const x=first && monster.size==='大型'?1:2
+  await page.locator('.es-cell').nth(3*12+x).click()
   await token(monster.name).waitFor()
   await page.getByRole('button',{name:/投掷先攻/}).first().click()
   await token(monster.name).click()
@@ -69,7 +80,7 @@ async function verify(monster,test){
   })
   const snapshot=await state()
   const a=snapshot.combatants.find(c=>c.cid!==target.cid)
-  assert.deepEqual([a.id,a.source,a.pos,snapshot.turnOrder],[monster.id,test.source,{x:2,y:3},[a.cid,target.cid]])
+  assert.deepEqual([a.id,a.source,a.pos,snapshot.turnOrder],[monster.id,test.source,{x,y:3},[a.cid,target.cid]])
   assert.deepEqual([a.hp,a.ac,a.fort,a.ref,a.will,a.init,a.speed],test.stats)
   assert.equal(a.attacks.length,test.count)
   if(triggered){
@@ -80,10 +91,12 @@ async function verify(monster,test){
   }
   if(test.trait)assert.equal(a.attacks.find(x=>x.name===test.trait)?.effectText,test.body)
   const attack=a.attacks.find(p=>p.name.startsWith(power))
-  const hit='1d6 + '+mod+(type?'心灵':'')+'伤害，且目标'+label+'（豁免终止）。'
+  const dice=test.dice??1
+  const hit=dice+'d6 + '+mod+(type?'心灵':'')+'伤害'+(first?'。':'，且目标'+label+'（豁免终止）。')
+  if(first)assert.deepEqual([a.maxHp,a.bloodied,attack.kind,attack.target],[test.stats[0],test.bloodied,'standard','一个生物'])
   assert.ok(monster.sourceText.includes('命中：'+hit))
   assert.deepEqual([attack.attack,attack.defense,attack.damageExpr,attack.damageType,attack.hit,attack.range],
-    [bonus,defense,'1d6+'+mod,type,hit,'近战 1'])
+    [bonus,defense,dice+'d6+'+mod,type,hit,'近战 1'])
   const checkTarget=async(hp,conditions)=>{
     const b=(await state()).combatants.find(c=>c.cid===target.cid)
     assert.deepEqual([b.hp,b.conditions,b.condUntil?.[key]?.saveOn],[hp,conditions,conditions.length?'end':undefined])
@@ -99,12 +112,26 @@ async function verify(monster,test){
     const face=sample===.55?12:4
     assert.equal(await row.locator('.es-settle-row-dice b').innerText(),String(face))
     assert.equal(await row.locator('.es-settle-row-total').innerText(),String(face+bonus))
-    if(face===12)assert.equal(parseInt(await row.locator('.es-settle-row-dmg').innerText()),4+mod)
+    if(face===12)assert.equal(parseInt(await row.locator('.es-settle-row-dmg').innerText()),4*dice+mod)
   }
   const submit=()=>page.locator('.es-settle-apply').click()
   const undo=()=>page.keyboard.press('Control+z')
   await aim(.55)
   await submit()
+  if(first){
+    await checkTarget(100-4*dice-mod,[])
+    await undo()
+    await checkTarget(100,[])
+    await token(monster.name).click()
+    await aim(.15)
+    await submit()
+    await checkTarget(100,[])
+    await undo()
+    await checkTarget(100,[])
+    console.log(monster.id,power,hit,'整卡、重伤值、命中、失手及撤回通过')
+    await page.close()
+    return
+  }
   await page.getByText(/结算效果（1 个目标）/).click()
   await checkTarget(100-4-mod,[key])
   await undo()
