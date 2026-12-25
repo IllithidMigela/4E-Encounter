@@ -36,6 +36,9 @@ function changedPublicFiles(fromRoot, toRoot) {
 }
 
 function watchDesktop({ target, apply, report }) {
+  const dev = source("release/开发版/桌面版/resources/app");
+  if (path.resolve(target) !== dev || fs.realpathSync(target) !== path.join(fs.realpathSync(root), path.relative(root, dev)))
+    throw Error("源码更新只允许写入独立开发版");
   const watchers = [];
   let timer, busy = false, pending = false, stopped = false;
   function schedule() {
@@ -93,6 +96,10 @@ function watchDesktop({ target, apply, report }) {
     });
     watcher.on("error", report);
     watchers.push(watcher);
+  }
+  // 提交本身不会改动源码，也需刷新标题中的提交号。
+  for (const file of [".git/HEAD", ".git/logs/HEAD"]) {
+    if (fs.existsSync(source(file))) watchers.push(fs.watch(source(file), schedule));
   }
   schedule();
   return () => {

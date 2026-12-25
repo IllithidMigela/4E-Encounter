@@ -673,7 +673,7 @@ function startWorkspaceUpdates() {
     install();
     if (restart) {
       const panels = [...panelWins.keys()].join(",");
-      app.relaunch({ args: ["--fightflow-watch", "--restore-panels=" + panels] });
+      app.relaunch({ args: [...(IS_DEV_RUN ? [ROOT] : []), "--fightflow-watch", "--restore-panels=" + panels] });
       app.quit();
     } else {
       win.webContents.reloadIgnoringCache();

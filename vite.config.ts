@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { readFileSync } from "node:fs";
@@ -23,9 +24,28 @@ function carbuildVersion(): string {
 
 const carbuildVersionValue = carbuildVersion();
 
+function buildIdentity() {
+  const git = (...args: string[]) => execFileSync("git", args, {
+    cwd: dirname(fileURLToPath(import.meta.url)), encoding: "utf8", windowsHide: true
+  }).trim();
+  let revision = "未绑定 Git";
+  try {
+    revision = git("rev-parse", "HEAD") + (git("status", "--porcelain") ? "+未提交" : "");
+  } catch { /* 允许在源码压缩包中预览 */ }
+  const date = new Date().toISOString().slice(0, 10);
+  return {
+    name: "fightflow-version",
+    transformIndexHtml(html: string) {
+      const label = revision.replace(/^([a-f0-9]{8})[a-f0-9]{32}/, "$1");
+      return html.replace("</title>", " · 开发版 · " + label + " · " + date + " UTC</title>")
+        .replace("</head>", '<meta name="fightflow-revision" content="' + revision + '"></head>');
+    }
+  };
+}
+
 export default defineConfig({
   base: "./",
-  plugins: [react(), llmProxy()],
+  plugins: [react(), llmProxy(), buildIdentity()],
   server: {
     // release/ 是 Electron 打包产物（含被占用的 dll），不要让 Vite 监听，否则会 EBUSY 崩溃
     watch: {

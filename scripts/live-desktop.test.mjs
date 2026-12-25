@@ -44,3 +44,8 @@ test("热更新补齐缺失和变更的 public 静态数据，跳过未变化文
   utimesSync(edited, later, later);
   assert.deepEqual(changedPublicFiles(from, to).map(([src]) => src), [edited]);
 });
+
+test("拒绝对正式目录启用源码监听",()=>{
+  const watch = require("./live-desktop.cjs");
+  assert.throws(()=>watch({target:join(import.meta.dirname,"../release/V1.1 - 测试/桌面版/resources/app")}),/独立开发版/);
+});

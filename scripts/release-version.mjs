@@ -12,6 +12,17 @@ export function current(root) {
   return found[0]?.name;
 }
 
+export function nextVersion(active) {
+  const version = active?.match(pattern);
+  return version ? "V"+version[1]+"."+(Number(version[2])+1) : "V1.0";
+}
+
+export function releaseHtml(html, revision, version) {
+  if (!html.includes('<meta name="fightflow-revision" content="' + revision + '">') ||
+      !html.includes(" · 开发版 · ")) throw Error("构建与 Git 提交不一致，请重新构建");
+  return html.replace(" · 开发版 · ", " · " + version + " 正式版 · ");
+}
+
 export function desktop(path) {
   return existsSync(join(path,"桌面版")) ? join(path,"桌面版") : path;
 }
@@ -91,8 +102,7 @@ export function publish(root, source, note) {
     throw Error("请提供简短的修改说明，例如 npm run desktop:green -- 修复借机中断");
   if(!source || basename(source)!==source || /[\\/:]/.test(source) || source==="归档" || source.startsWith(".")) throw Error("发布源目录异常");
   const active = current(root);
-  const version = active?.match(pattern);
-  const next = (version ? "V"+version[1]+"."+(Number(version[2])+1) : "V1.0")+" - "+note.trim();
+  const next = nextVersion(active)+" - "+note.trim();
   const archive = join(root,"归档");
   const target = join(root,next);
   const old = active?[active]:[];

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {existsSync,readFileSync,renameSync,mkdirSync,mkdtempSync,writeFileSync,rmSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
-import {publish,current,frontendManifest} from "./release-version.mjs";
+import {publish,current,frontendManifest,nextVersion,releaseHtml} from "./release-version.mjs";
 
 test("资源校验覆盖嵌套文件、同名不同内容以及私有文件",t=>{
   const root=mkdtempSync(join(tmpdir(),"ff-release-test-"));
@@ -89,4 +89,13 @@ test("原版正在写入时拒绝发布，保存最新内容",async t=>{
   assert.throws(()=>publish(root,"win-unpacked","测试"),/原版数据发生变化/);
   assert.equal(current(root),name);
   assert.equal(readFileSync(join(desktop,save),"utf8"),"changed");
+});
+
+test("正式标题只绑定干净且匹配的提交",()=>{
+  const html = '<title>模拟器 · 开发版 · abc12345 · 日期</title><meta name="fightflow-revision" content="abc12345">';
+  assert.equal(nextVersion(undefined),"V1.0");
+  assert.equal(nextVersion("V1.1 - 当前"),"V1.2");
+  assert.match(releaseHtml(html,"abc12345","V1.2"),/V1.2 正式版 · abc12345/);
+  assert.throws(()=>releaseHtml(html,"abc12346","V1.2"),/不一致/);
+  assert.throws(()=>releaseHtml(html.replace('abc12345">','abc12345+未提交">'),"abc12345","V1.2"),/不一致/);
 });

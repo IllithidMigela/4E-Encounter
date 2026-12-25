@@ -13,7 +13,7 @@
     "desktop": "electron .",
     "desktop:dev": "node scripts/desktop-dev.mjs",
     "desktop:green": "npm run build && electron-builder --dir && node scripts/desktop-green.mjs",
-    "desktop:green:sync": "npm run build && node scripts/desktop-green.mjs --sync",
+    "desktop:green:sync": "node scripts/workspace-dev.mjs --sync",
     "desktop:pack": "electron-builder --win portable",
     "desktop:build": "npm run build && electron-builder --win portable",
     "mobile:build": "node mobile/build.mjs",
