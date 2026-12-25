@@ -300,6 +300,7 @@ export interface PhaseTriggerHit {
 
 /** 已挂载到棋子上的效果（当前效果列表：数据栏/右栏/hover 卡集中显示） */
 export interface ActiveEffect {
+  bonusType?: "power";
   manualTimer?: { source:string; owner:string; at:"start"|"end"|"keep"; skip:boolean };
   kind: "condition" | "ongoing" | "mark" | "tempHp" | "regeneration" | "buff" | "note" | "other";
   label: string;
@@ -327,6 +328,7 @@ export interface ActiveEffect {
 
 /** 一条攻击/特性选项 */
 export interface AttackOption {
+  powerEffects?: import("./battle/powerEffects").PowerEffects;
   chargeRush?: boolean;
   conditionalBasic?: {advAttack:number;advDamage:number;bloodiedDamage:number};
   key: string;

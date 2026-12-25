@@ -83,7 +83,10 @@ for (const [book, source] of Object.entries(books)) {
       const desc = clean(body.match(/<div\b[^>]*\bdescription\b[^>]*>([\s\S]*?)<\/div>/i)?.[1])
       const kind = section === '特性' || title.includes('灵气') ? '怪物特性及灵气' : '怪物动作'
       const row = add(kind,book,c.id,++parts,[section,h[2],body],{title,section,offset:h.index})
-      const index = options.findIndex(a => clean(a.name) === name)
+      // 紧凑格式会将括号内动作、频率和后置关键词拆出名称。仅允许同张卡内一对一匹配。
+      const base = name.replace(/\((?:标准|次要|移动|触发|借机|自由|免费)(?:动作)?(?:;[^)]*)?\)(?:[·•].*)?$/,'')
+      let index = options.findIndex(a => clean(a.name) === name)
+      if(index<0 && base!==name) index=options.findIndex(a=>clean(a.name)===base)
       if (index < 0) {
         row.status = '待对齐'
         gap(row,!card ? '怪物整卡未读入' : !desc || !name || /[。；，]/.test(name) ? '怪物疑似残行或合并' : '怪物标题未对齐')
@@ -91,6 +94,7 @@ for (const [book, source] of Object.entries(books)) {
       }
       const [a] = options.splice(index,1)
       row.mapped = a.key
+      if(base!==name) row.compact={name:a.name,kind:a.kind,attack:a.attack,freq:a.freq,expr:a.damageExpr}
       if (!desc) gap(row,'怪物空正文待查续行')
       if (/攻击[:(]/.test(desc) && /[+＋]\d+vs\.?(AC|意志|反射|强韧)/i.test(desc) && a.attack == null && !a.attackVar)
         gap(row,'怪物含固定检定未见攻值')
@@ -127,7 +131,11 @@ for (const p of players.power) {
   const labels = fields.map(([key])=>key)
   const row = add('玩家威能',p.source,p.id,'details',[html,p.fields?.details,p.range,p.actionType,p.usageZh,p.keywords,p.level],{labels})
   const a = encounterPower(p,profile,[])
-  const hasEffect = a.effectSpecs?.some(s=>s.kind!=='manual')
+  const hasEffect = !!a.powerEffects || a.effectSpecs?.some(s=>s.kind!=='manual')
+  if (a.powerEffects) {
+    row.program=a.powerEffects
+    row.status='已生成操作，待独立核验'
+  }
   const hasRoll = labels.some(k=>/攻击$/.test(k))
   const body = fields.filter(([k])=>k==='效果').map(([,v])=>v).join('。')
   if (!html || !fields.length) gap(row,'玩家威能无有效表格')
@@ -213,10 +221,12 @@ if (process.argv.includes('--verify-ui')) {
   for (const row of rows) {
     const [kind,book,id] = JSON.parse(row.id)
     if (kind!=='玩家威能') continue
-    const failure = evidence.find(t=>t.source===book && t.id===id)
-    if (failure) {
-      row.execution = '仅记录未生效，取消与撤回通过'
-      row.observed = failure
+    const success = evidence.find(t=>t.source===book && t.id===id)
+    if (success) {
+      assert.ok(row.program)
+      row.execution = '效果、动作、次数、取消与撤回通过'
+      row.status = '主条款核对通过'
+      row.observed = success
     }
     if (row.status==='主条款核对通过' && id==='冷冻射线 Ray of Frost') {
       for (const level of [20,21]) for (const result of ['命中','失手'])
@@ -225,7 +235,7 @@ if (process.argv.includes('--verify-ui')) {
     }
   }
   assert.equal(rows.filter(r=>r.observed).length,evidence.length)
-  console.log('正式界面对照通过，另复现缺口',evidence.map(e=>e.id))
+  console.log('正式界面效果验证通过',evidence.map(e=>e.id))
 }
 const summary = {
   categories:counts(rows.map(r=>JSON.parse(r.id)[0])), status:counts(rows.map(r=>r.status)),
@@ -240,6 +250,8 @@ console.log('正式入口源码',version,'清单',population)
 console.log('不同单位不可相加。缺口按条目去重，跨组可重叠。效果标签仅供分流，不能代表完整语义。',summary)
 console.log('整卡漏拆或有孤立映射',extra.length,'其中无块头或无映射',extra.filter(c=>!c.parts||!c.mapped))
 if (process.argv.includes('--inspect')) {
+  console.log('操作清单',rows.filter(r=>r.program).map(r=>JSON.parse(r.id)[2]))
+  console.log('未对齐的映射',extra.flatMap(c=>c.unmatched))
   console.log('对齐疑点',rows.filter(r=>r.gaps.includes('怪物标题未对齐')).slice(0,10).map(r=>[r.id,r.title]))
   console.log('缺口对照',rows.filter(r=>r.status==='错漏').map(r=>[r.id,r.evidence]))
   console.log('标题、角色页及威能只能分别统计',catalogue)
@@ -253,7 +265,7 @@ if (option('against')) {
   for (const [i,r] of rows.entries()) {
     const was = old.rows[i]
     assert.equal(was.id,r.id)
-    if (r.status!==was.status || r.gaps.join()!==was.gaps.join() ||
+    if ((r.status!==was.status && !(was.observed && r.program && r.execution==='未核' && was.status==='主条款核对通过')) || r.gaps.join()!==was.gaps.join() ||
         (r.execution!=='未核' && was.execution!=='未核' && r.execution!==was.execution))
       changes.push([r.id,was.status,was.gaps,was.execution,r.status,r.gaps,r.execution])
   }

@@ -108,7 +108,13 @@ export function isRunning(c: Pick<Combatant, "effects">): boolean {
 
 /** 防御修正合计（批 3-3b）：累加 effects 中 defMods 对应防御值 */
 export function defModOf(c: Pick<Combatant, "effects">, key: DefenseKey): number {
-  return (c.effects ?? []).reduce((sum, e) => sum + (e.defMods?.[key] ?? 0), 0);
+  let total=0, power=0;
+  for (const e of c.effects ?? []) {
+    const value=e.defMods?.[key] ?? 0;
+    if (e.bonusType==="power" && value>0) power=Math.max(power,value);
+    else total+=value;
+  }
+  return total+power;
 }
 
 /** 持有者是否对外提供战斗优势（奔跑）：被攻击时攻击方自动获得 +2 */

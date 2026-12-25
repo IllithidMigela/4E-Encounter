@@ -1311,7 +1311,8 @@ export function parseCreature(entry: Entry): CombatantStats | null {
   // 4) 分区解析动作/特性
   const sections = html.split(/<div class="bold font-size-h4 bg-category">/);
   // 无 bg-category 的怪物（召唤兽/召唤型兵种等，批 4-4a-2）：整个 html 作为一个 section，块头自带动作类型标记
-  const iterSections = sections.length > 1 ? sections.slice(1) : [html];
+  // 有些分册先列带动作标记的能力，最后才出现“边栏”。保留首段并跳过没有能力块的资料头。
+  const iterSections = sections.filter(section => section.includes('<div class="bold bg-power">'));
   const usedKeys = new Set<string>();
   for (const section of iterSections) {
     const catMatch = section.match(/^([^<]*?)<\/div>/);
@@ -1333,7 +1334,8 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       // 「<div class=bg-power>{{$:/dnd/images/aura}}任何在该灵气内…标记直到该X下回</div><div class=description>合结束。</div>」）
       // 续行块 icon 可能是 aura 或 meleebasic 等（复用图标）；判定依据：含 wiki 图标模板、无✦频率、内容非动作名（长度>6）。
       // 该块无✦频率（判定为续行）且不是独立攻击：把「句首(header) + 句尾(description)」合并回上一灵气块并重算语义化，否则跳过。
-      if (/\{\{\$:\/dnd\/images\/[a-z]+\}\}/.test(headerHtml) && !header.includes("✦") && header.length > 6) {
+      const inlineAction = /（(?:标准|次要|移动|触发|借机|自由|免费)(?:动作)?[；;）]/.test(header);
+      if (/\{\{\$:\/dnd\/images\/[a-z]+\}\}/.test(headerHtml) && !header.includes("✦") && header.length > 6 && !inlineAction && (lastAura || cat)) {
         if (lastAura) {
           const tailM = bodyHtml.match(/<div class="?description"?>([\s\S]*?)<\/div>/);
           const tail = tailM ? stripTags(tailM[1]).trim() : "";
@@ -1362,7 +1364,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         rangeStr = freq;
       }
       // 无 bg-category 怪物块头补充：名称（类型；频率）→ 拆出动作类型；纯类型名块（标准动作✦随意）→ 类型即名称
-      const parenM = name.match(/^(.+?)（([^）]+)）$/);
+      const parenM = name.match(/^(.+?)（([^）]+)）(?:[·•].*)?$/);
       if (parenM) {
         const inner = parenM[2].split(/[；;]/).map((s) => s.trim());
         if (inner[0] && KIND_ALIAS[inner[0]]) {

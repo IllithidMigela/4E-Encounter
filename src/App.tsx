@@ -18,6 +18,7 @@ import {featResponses} from "./compile/damageResponse";
 import {reviewAttackDamage} from "./battle/attackDamage";
 import {type DamageReceipt} from "./battle/quickDamage";
 import {previewPower} from "./battle/manualPower";
+import {previewEffects} from "./battle/powerEffects";
 import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AppView,
@@ -483,11 +484,12 @@ export default function App() {
   // 近程爆发的起始格（大型生物可点自身占用格选择；null=默认左上格）
   const [aimOrigin, setAimOrigin] = useState<Point | null>(null);
   /** P1-4：通用传送落点模式（范围内空格、不引发借机、不走路径） */
-  const [teleportMode, setTeleportMode] = useState<{ cid: string; range: number } | null>(null);
+  const [teleportMode, setTeleportMode] = useState<{ cid: string; range: number;
+    power?: {attack:AttackOption; round:number; origin:Point} } | null>(null);
   // 多目标威能（如 一个或两个生物）已点选的目标 cid 列表
   const [aimSel, setAimSel] = useState<string[]>([]);
   // 选择性近程/区域威能：已确定的效果区域（供地图高亮 + 继续点选目标）
-  const [aimArea, setAimArea] = useState<{ cells: Set<string>; label: string; anchor?:Point; candidates?:string[] } | null>(null);
+  const [aimArea, setAimArea] = useState<{ cells: Set<string>; label: string; anchor?:Point; candidates?:string[]; teleport?:boolean } | null>(null);
   /** 当前展示的灵气（灵气N）：地图高亮环绕持有者的填满区域 */
   const [auraView, setAuraView] = useState<{ attackerId: string; attack: AttackOption; radius: number } | null>(null);
   const [pendingAttack, setPendingAttack] = useState<{
@@ -2795,14 +2797,55 @@ export default function App() {
 
   /** P1-4：进入通用传送落点模式（范围内空格；不引发借机、不走路径、不受困难地形影响）。 */
   const startTeleport = useCallback(
-    (c: Combatant, range: number) => {
+    (c: Combatant, range: number, attack?:AttackOption) => {
       if (!c.pos) return;
-      setTeleportMode({ cid: c.cid, range });
-      setAimArea({ cells: burstCells(c.pos, range, mapCols, mapRows), label: `传送落点（${range} 格内空格）` });
+      setTeleportMode({ cid: c.cid, range, power:attack?{attack,round,origin:c.pos}:undefined });
+      setAimArea({ cells: burstCells(c.pos, range, mapCols, mapRows), label: `传送落点（${range} 格内空格）`,teleport:true });
       pushLog(`【传送】点击 ${range} 格内的空格作为 ${c.name} 的落点（不引发借机攻击，右键取消）。`, "normal");
     },
-    [mapCols, mapRows, pushLog],
+    [mapCols, mapRows, pushLog, round],
   );
+
+  const declarations = useRef(new PowerDeclarations());
+  // 预览时不扣费。需要选格时，位置、附效、动作和次数在合法落点一次提交。
+  const applyPowerEffects=useCallback((intent:object,attack:AttackOption,actor:Combatant,target:Combatant,dest?:Point)=>{
+    const slot=actionSlotOf(attack.kind);
+    const plan=previewEffects(attack,actor,target,combatants,obstacles);
+    if(manual || !slot || !plan || !actor.pos || !canAct(actor).ok || actor.cid!==turnOrder[turnIndex] ||
+        !!dest!==!!plan.distance || phase!=="action"){
+      pushLog("当前不能自动结算，请重新选择或由 DM 裁决。","warn");
+      return false;
+    }
+    const spent=spendAction(actor.actionBudget??freshActionBudget(),slot);
+    if(!spent && settings.auto.turn.actionBudget){
+      pushLog("当前动作额度不足，请重新选择。","warn");return false;
+    }
+    const payment=declarations.current.declare(intent,attack,actor.powerUses);
+    if(payment.status!=="accepted"){
+      if(payment.status==="exhausted")pushLog("威能次数已耗尽。","warn");
+      return false;
+    }
+    const title=tokenName(actor,combatants)+" · 【"+attack.name+"】";
+    beginUndo(round,actor.cid,title);
+    snapBefore(actor.cid);
+    if(target.cid!==actor.cid)snapBefore(target.cid);
+    patchCombatant(target.cid,()=>plan.next);
+    const count=payment.count;
+    if(count!==undefined)patchCombatant(actor.cid,c=>({...c,powerUses:{...c.powerUses,[attack.key]:count}}));
+    if(spent)writeEconomy(actor.cid,{actionBudget:maxActionsPerTurn(actor)<=1?
+      {...spent,standard:false,move:false,minor:false}:spent});
+    if(dest){
+      setCombatantPos(actor.cid,dest,actor.size);
+      applyEnterSideEffects(actor,actor.pos,dest,{...plan.next,pos:dest});
+    }
+    battleBus.emit({type:"usePower",cid:actor.cid,power:attack,targetIds:[target.cid]});
+    const location=dest?" · 落点 ("+(dest.x+1)+","+(dest.y+1)+")":"";
+    pushTurnLog(title+" → "+tokenName(target,combatants)+" · "+plan.lines.join("，")+location,
+      "normal","action",actor.cid,{actorId:actor.cid,power:attack.name,act:attack.kind,targetIds:[target.cid]});
+    commitUndo();
+    return true;
+  },[manual,phase,combatants,obstacles,turnOrder,turnIndex,settings.auto.turn.actionBudget,round,
+    pushLog,beginUndo,snapBefore,patchCombatant,writeEconomy,setCombatantPos,applyEnterSideEffects,pushTurnLog,commitUndo]);
 
   const onCellClick = useCallback(
     (x: number, y: number, apply?: boolean, axis?: "L" | "LV") => {
@@ -2946,6 +2989,22 @@ export default function App() {
           return;
         }
         const from = mover.pos;
+        const power=teleportMode.power;
+        if(power){
+          if(round!==power.round || from.x!==power.origin.x || from.y!==power.origin.y || pendingAttack){
+            pushLog("施放条件已变化，请重新选择威能。","warn");
+          }else{
+            const occupiedFootprint=combatants.some(c=>c.cid!==mover.cid && c.pos &&
+              tokenDistance(c.pos,c.size,dest,mover.size)===0);
+            if(x+mover.size>mapCols || y+mover.size>mapRows || occupiedFootprint ||
+                (from.x===x && from.y===y) || losBlocked(from,dest,obstacles,mover.size,mover.size)){
+              pushLog("请选择范围内可见、足够容纳棋子的其他空格。","warn");return;
+            }
+            applyPowerEffects(teleportMode,power.attack,mover,mover,dest);
+          }
+          setTeleportMode(null);setAimArea(null);setSelectedId(mover.cid);
+          return;
+        }
         beginUndo(round, mover.cid, `${mover.name} 传送`);
         snapBefore(mover.cid);
         setCombatantPos(mover.cid, dest, mover.size);
@@ -3033,7 +3092,7 @@ export default function App() {
         setMovePreview(null);
       }
     },
-    [combatants, occupantAt, patchCombatant, pendingPlace, pushLog, selected, sceneTool, paintTerrain, obstacles, mapCols, mapRows, aim, handleAimPick, effectMove, applyForcedMoveStraight, beginUndo, snapBefore, commitUndo, round, pushTurnLog, applyEnterSideEffects, zoneBuild, handleZoneBuildClick, bindTarget, bindMaster, teleportMode, setCombatantPos],
+    [combatants, occupantAt, patchCombatant, pendingPlace, pushLog, selected, sceneTool, paintTerrain, obstacles, mapCols, mapRows, aim, handleAimPick, effectMove, applyForcedMoveStraight, beginUndo, snapBefore, commitUndo, round, pushTurnLog, applyEnterSideEffects, zoneBuild, handleZoneBuildClick, bindTarget, bindMaster, teleportMode, setCombatantPos,applyPowerEffects,pendingAttack],
   );
 
   // ---------- 逐格移动（D-053：触发点暂停 + 弹窗裁决后继续剩余路径） ----------
@@ -4592,7 +4651,6 @@ export default function App() {
   }, [pendingOA, pendingAttack, combatants, objects, obstacles, coverForTargets,flankForTargets,concealForTargets,resolveAttackBody, pushLog, pushTurnLog, commitUndo]);
 
   const reviewed=useRef(new WeakSet<object>());
-  const declarations = useRef(new PowerDeclarations());
   function manualPlan(row:ManualEntry,id:string){
     if(!manual || !pendingAttack || pendingAttack.manualDamage!==undefined || pendingAttack.review ||
       pendingAttack.targetIds.length!==1 || pendingAttack.targetIds[0]!==row.cid ||
@@ -5188,6 +5246,7 @@ export default function App() {
         return;
       }
       const isEffectLike = attack.attack === null && !attack.attackVar;
+      if(teleportMode?.power){pushLog("请先选择传送落点，或右键取消。","warn");return;}
       const slot = actionSlotOf(attack.kind);
       // P0-6：状态约束动作入口（震慑/无助/失去意识/石化/支配不能行动）
       if (slot && !settings.manualMode) {
@@ -5340,7 +5399,7 @@ export default function App() {
       setSceneToolState(null);
       pushLog(`选中威能【${attack.name}】：在地图上点击目标（点击攻击者自身可取消瞄准）。`, "normal");
     },
-    [pendingAttack, combatants, pushLog, turnOrder, turnIndex, settings, autoMasterTeleport, startTeleport],
+    [pendingAttack, combatants, pushLog, turnOrder, turnIndex, settings, autoMasterTeleport, startTeleport,teleportMode],
   );
 
   // ---------- 批 3-3b：基础动作（移动动作/标准动作快捷入口，顶栏动作槽旁按钮组触发） ----------
@@ -6621,7 +6680,7 @@ export default function App() {
     if(last)requestUndo(()=>undoUnit(last.id));
   };
   useEffect(()=>{
-    function key(e:KeyboardEvent){ if(e.key==="Escape" && extraPick.current){cancelAim();return} if(undoKey(e)){e.preventDefault();undoLatest()} }
+    function key(e:KeyboardEvent){ if(e.key==="Escape" && (extraPick.current || teleportMode)){cancelAim();return} if(undoKey(e)){e.preventDefault();undoLatest()} }
     window.addEventListener("keydown",key);
     return ()=>{window.removeEventListener("keydown",key);};
   });
@@ -6648,6 +6707,13 @@ export default function App() {
 
   // Only the current main-window render can consume this capability, once.
   const moment:Moment={...lineage,version:revision.current+1,round,phase,active:turnOrder[turnIndex]};
+  const effectActor=!manual && phase==="action" && pendingAttack?.attack.powerEffects &&
+    pendingAttack.attackerId===turnOrder[turnIndex] && pendingAttack.attack.key.startsWith("pcp-")
+    ?combatants.find(c=>c.cid===pendingAttack.attackerId && c.kind==="pc"):undefined;
+  const effectTarget=effectActor && pendingAttack?.targetIds.length===1?
+    combatants.find(c=>c.cid===pendingAttack.targetIds[0]):undefined;
+  const effectPreview=effectActor && effectTarget && pendingAttack?
+    previewEffects(pendingAttack.attack,effectActor,effectTarget,combatants,obstacles):undefined;
   useLayoutEffect(()=>{
     revision.current=moment.version;
     liveMoment.current=moment;
@@ -7140,7 +7206,29 @@ export default function App() {
 
       {/* 攻击结算条（底部固定、非模态；瞄准点选目标后出现）。借机结算条弹出时隐藏，避免双条重叠 */}
       {pendingAttack && !pendingOA && !resumePower.current && combatants.some(c=>c.cid===pendingAttack.attackerId) && (
-        (manual || pendingAttack.manualDamage!==undefined) && !pendingAttack.review ?
+          effectPreview && effectActor && effectTarget ?
+          <section className="manual-attack ff-resolution" aria-label="威能效果预览">
+            <header><strong>{effectActor.name} · {pendingAttack.attack.name}</strong></header>
+            <div className="ff-body"><section>
+              <div className="ff-meta">{KIND_LABEL[pendingAttack.attack.kind]}　{pendingAttack.attack.freq}　→ {effectTarget.name}</div>
+              <details><summary>查看威能原文</summary>{pendingAttack.attack.effectText}</details>
+              {effectPreview.lines.map((line,i)=><p key={i}>{line}</p>)}
+              {effectPreview.distance && <small>选定落点后结算全部效果，右键取消不消耗动作或次数。</small>}
+            </section></div>
+            <div className="manual-target">
+              <button type="button" onClick={()=>setPendingAttack(null)}>取消</button>
+              <button type="button" onClick={()=>setPendingAttack({...pendingAttack,
+                attack:{...pendingAttack.attack,powerEffects:undefined}})}>手动处理</button>
+              <button type="button" className="md-btn" onClick={()=>{
+                if(liveAttack.current!==pendingAttack)return;
+                if(effectPreview.distance){
+                  startTeleport(effectActor,effectPreview.distance,pendingAttack.attack);
+                  setPendingAttack(null);
+                }else if(applyPowerEffects(pendingAttack,pendingAttack.attack,effectActor,effectTarget))setPendingAttack(null);
+              }}>{effectPreview.distance?"选择传送落点":"确认并应用"}</button>
+            </div>
+          </section> :
+          (manual || pendingAttack.manualDamage!==undefined) && !pendingAttack.review ?
         <ManualAttack key={JSON.stringify([pendingAttack.attackerId,pendingAttack.attack.key,pendingAttack.targetIds])}
           preview={(row,id)=>manualPlan(row,id)?.receipt}
           picking={!!aim}

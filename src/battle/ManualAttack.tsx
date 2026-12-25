@@ -204,6 +204,8 @@ export default function ManualAttack({preview,attack,actor,targets,onClose,onApp
     </div>}
     
     {!source.rosterHidden && attack.effectText && <details open={preset!==undefined}><summary>查看威能效果</summary>{attack.effectText}</details>}
+      {preset!==undefined && attack.attack===null && attack.key.startsWith("pcp-") &&
+        <strong role="note">手动结算 · 仅记录所填内容与使用次数。请核对原文、动作及未填写的效果。</strong>}
     <small>填写最终值 · 掩护仅提示 · 临时生命优先抵扣</small>
     {rows.map((row,i)=>{
       const update=(patch:Partial<Entry>)=>setRows(old=>old.map((r,j)=>j===i?{...row,...(row.result==="未命中"?{override:true}:{}),...patch}:r));

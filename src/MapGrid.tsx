@@ -103,7 +103,7 @@ interface Props {
   aim: { attackerId: string; attack: AttackOption } | null;
   aimOrigin: Point | null;
   aimSel: string[];
-  aimArea: { cells: Set<string>; label: string; candidates?:string[] } | null;
+  aimArea: { cells: Set<string>; label: string; candidates?:string[]; teleport?:boolean } | null;
   /** 当前展示的灵气（灵气N，环绕持有者自身）：在地图上高亮填满区域 */
   auraView: { attackerId: string; attack: AttackOption; radius: number } | null;
   /** 已放置的区域效果 / 墙（批 2b-3：zone=青绿覆盖；wall=青绿描边石纹，与普通障碍区分） */
@@ -1216,7 +1216,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
           e.preventDefault();
           e.stopPropagation();
           onCancelSceneTool();
-        } : aim ? (e) => {
+        } : aim || aimArea?.teleport ? (e) => {
           // 在棋子的右键菜单前处理，也覆盖平移后露出的地图空白。
           e.preventDefault();
           e.stopPropagation();

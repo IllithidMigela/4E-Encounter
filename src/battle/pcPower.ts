@@ -1,4 +1,5 @@
 import { parseDiceExpr } from "../dice";
+import { readPowerEffects } from "./powerEffects";
 // 车卡器角色威能 → 遭遇攻击选项（AttackOption）转换。
 // 角色（速览面板里的威能 chip）仅有 usage/展示数据，不带攻击行为；
 // 此模块把威能条目的 details 表格（目标/攻击/命中/效果…）解析成可进入地图瞄准→攻击结算条的 AttackOption，
@@ -399,6 +400,16 @@ export function itemPowers(item:Entry,library?:Map<string,Entry>):Entry[]{
 }
 
 export function encounterPower(p:Entry,d:PowerStats,basics:AttackOption[],equipment:string[]=[]):AttackOption{
+  // 效果与攻击是并列入口。无需构造假攻击或给治疗、传送补一条 vs。
+  const html=p.details??p.fields?.details??"";
+  const range=(p.range??p.fields?.range??"").replace(/\s/g,"");
+  const effects=(!p.fields?.details || p.fields.details===html) && !p.id.startsWith("item:") &&
+    /^(随意|遭遇|每日)$/.test(p.usageZh??"") &&
+    readPowerEffects(html,range,p.actionType??"",name=>d.mods[ABIL_ZH[name]]);
+  if(effects) {
+    const option=finishPower(p,basics,equipment,null);
+    return {...option, powerEffects:effects};
+  }
   return finishPower(p,basics,equipment,pcPowerToAttack(p,d));
 }
 
