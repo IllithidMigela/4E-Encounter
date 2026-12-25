@@ -88,9 +88,30 @@ function attackFields(html: string) {
   return {fields,map,attackLine};
 }
 
+// 只在攻击与命中各自明确标出两个完整分支时配对。原卡和后段保留给 DM。
+function needsMode(line:string) {
+  return /（近战[^）]*）[，,]?\s*或.*（远程）/.test(line) && (line.match(/vs/gi)?.length ?? 0) === 2;
+}
+
+export function weaponChoices(p:Entry,d:GlanceData,basics:AttackOption[],equipment?:string[]):AttackOption[] {
+  if (!/^近战(?:武器)?或远程武器$/.test((p.range??"").replace(/\s/g,""))) return [];
+  const data=attackFields(p.details??"");
+  if (!data) return [];
+  const attack=data.attackLine.replace(/\s/g,"").match(/^((力量|敏捷|智力|体质|感知|魅力)vs\.?(?:AC|强韧|反射|意志))（近战）[，,]?或((力量|敏捷|智力|体质|感知|魅力)vs\.?(?:AC|强韧|反射|意志))（远程）[。]?$/i);
+  const hit=data.map["命中"]?.replace(/\s/g,"").match(/^(\d+\[W\]\+(力量|敏捷|智力|体质|感知|魅力)调整值的?伤害)（近战）[，,]?或?(\d+\[W\]\+(力量|敏捷|智力|体质|感知|魅力)调整值的?伤害)（远程）(.*)$/);
+  if (!attack || !hit || attack[2]!==hit[2] || attack[4]!==hit[4]) return [];
+  return ["近战","远程"].map((mode,i)=>{
+    const index=1+2*i;
+    const branch={...p,range:mode+"武器",name:p.name+" · "+mode+"（"+attack[index+1]+"）"};
+    const base=mapAttack(branch,d,{...data.map,命中:hit[index]+hit[5]},attack[index],data.fields);
+    return finishPower(branch,basics,equipment??[],base);
+  });
+}
+
 /** 是否能生成有明确攻加的攻击。 */
 export function pcPowerHasAttack(p: Entry): boolean {
-  return !!attackFields(p.details ?? "");
+  const data=attackFields(p.details ?? "");
+  return !!data && !needsMode(data.attackLine);
 }
 
 /** 射程归一化：把「近战武器/远程武器」等 4e 简记补成 parseRange 可解析的数字形式；已含数字的保持原样。 */
@@ -173,7 +194,7 @@ function typeOf(txt: string): string | undefined {
 /** 把 PC 威能条目转成可瞄准的攻击选项；威能无敌的目标（纯支持/效果型）返回 null。 */
 export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
   const data=attackFields(p.details ?? "");
-  return data ? mapAttack(p,d,data.map,data.attackLine,data.fields) : null;
+  return data && !needsMode(data.attackLine) ? mapAttack(p,d,data.map,data.attackLine,data.fields) : null;
 }
 
 function mapAttack(p:Entry,d:GlanceData,map:Record<string,string>,attackLine:string,
@@ -316,6 +337,10 @@ export function itemPowers(item:Entry,library?:Map<string,Entry>):Entry[]{
 }
 
 export function encounterPower(p:Entry,d:GlanceData,basics:AttackOption[],equipment:string[]=[]):AttackOption{
+  return finishPower(p,basics,equipment,pcPowerToAttack(p,d));
+}
+
+function finishPower(p:Entry,basics:AttackOption[],equipment:string[],base:AttackOption|null):AttackOption{
   const melee=basics.find(a=>a.key==="basic-melee");
   const ranged=basics.find(a=>a.key==="basic-ranged");
   const raw=(p.range||p.fields?.range||"").replace(/\s/g,"");
@@ -323,7 +348,6 @@ export function encounterPower(p:Entry,d:GlanceData,basics:AttackOption[],equipm
   const text=stripTags((p.details||p.fields?.details||p.sourceText||"").replace(/<\/(?:tr|div)>|<br\s*\/?>/gi," ")).replace(/&nbsp;/gi," ").trim();
   const range=/^近战(武器)?$/.test(raw)||(/特殊/.test(raw)&&/近战基本攻击命中/.test(text)) ? melee?.range??"近战1"
     : /^远程(武器)?$/.test(raw)?ranged?.range??"远程10":raw||"自身";
-  const base=pcPowerToAttack(p,d);
   if(base) {
     const off=basics.find(a=>a.key==="basic-offhand");
     if (off && p.id==="双武器攻击 Dual Weapon Attack") {
@@ -335,7 +359,8 @@ export function encounterPower(p:Entry,d:GlanceData,basics:AttackOption[],equipm
     const damageExpr=dice ? (dice.diceCount ? dice.diceCount+"d"+dice.diceSides+(bonus>=0?"+":"") : "")+bonus : base.damageExpr;
     return {...base,range,effectText:text||base.effectText,damageExpr};
   }
-  const primary=primaryFields(p.details??"");
+  // 未能配对的双分支同样需要人工检定，不能降为无攻击骰的纯效果。
+  const primary=primaryFields(p.details??"") ?? (needsMode(map["攻击"]??"") ? {map} : undefined);
   if(primary)return {key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),range,
     target:primary.map["主目标"]||primary.map["目标"]||"一个生物",attack:null,defense:"ac",damageExpr:"",
     effectText:text,trigger:primary.map["触发"],freq:p.usageZh,coverage:"manual",primary:{}};

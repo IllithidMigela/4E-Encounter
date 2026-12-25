@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Entry } from "../4ebuild/data/types";
 import type { GlanceData } from "../4ebuild/overview/derive";
-import { encounterPower,itemPowers,pcPowerHasAttack, pcPowerToAttack } from "./pcPower";
+import { encounterPower,itemPowers,pcPowerHasAttack, pcPowerToAttack, weaponChoices } from "./pcPower";
 
 const glance = {
   halfLevel: 5,
@@ -130,6 +130,18 @@ describe("pcPowerToAttack 真实威能格式", () => {
 describe("遭遇速览威能",()=>{
   const library=(name:string)=>new Map((JSON.parse(readFileSync(new URL("../../public/data/categories/"+name+".json",import.meta.url),"utf8")) as Entry[]).map(e=>[e.id,e]));
   const powers=library("power"),items=library("equipment");
+  it("按攻击方式分别读取面板和武器骰，共用原卡次数，复杂双持交 DM",()=>{
+    const p=powers.get("毁灭之路 Path of Destruction")!;
+    expect(pcPowerToAttack(p,glance)).toBeNull();
+    const [near,far]=weaponChoices(p,glance,[]);
+    expect(near).toMatchObject({key:"pcp-"+p.id,attack:9,range:"近战1",defense:"ac"});
+    expect(far).toMatchObject({key:near.key,attack:8,range:"远程10",defense:"ac"});
+    expect([near.damageExpr,far.damageExpr]).toEqual(["2d10+4","2d8+3"]);
+    expect(far.primary?.onHit).toBeUndefined();
+    const dual=powers.get("钢铁爆发 Eruption of Steel")!;
+    expect(weaponChoices(dual,glance,[])).toEqual([]);
+    expect(encounterPower(dual,glance,[])).toMatchObject({attack:null,coverage:"manual",primary:{}});
+  });
   it("不以次攻击的角色属性代替野兽主攻击，多选属性保留原文交 DM",()=>{
     for(const id of ["强力冲锋 Primal Rampage","双月之触 Touch of the Two Moons"]){
       const p=powers.get(id)!;

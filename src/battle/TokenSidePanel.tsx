@@ -11,7 +11,7 @@ import type { Entry } from "../4ebuild/data/types";
 import { migrateCharacter, type Character, type DefenseKey } from "../4ebuild/sheet/character";
 import "./augment.css";
 import { augmentChoices } from "./augment";
-import { encounterPower } from "./pcPower";
+import { encounterPower, weaponChoices } from "./pcPower";
 import { defModOf } from "../engine";
 import ThemeScope from "../carbuild/ThemeScope";
 import "../4ebuild/sheet.css";
@@ -299,7 +299,7 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
   const glance = useGlance(char);
   const onSelectRef = useRef(onSelectAttack);
   onSelectRef.current = onSelectAttack;
-  const [choice,setChoice] = useState<{cid:string; name:string; options:AttackOption[]}>();
+  const [choice,setChoice] = useState<{cid:string; name:string; title:string; options:AttackOption[]}>();
   const chooser = useRef<HTMLDialogElement>(null);
   useEffect(()=>{
     if (choice && choice.cid===c.cid) chooser.current?.showModal();
@@ -308,8 +308,9 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
   const usePower = useCallback((p: Entry) => {
     const convert=(entry:Entry)=>encounterPower(entry,glance,c.attacks,c.char?.equipmentNames);
     const variants=augmentChoices(p);
-    if (variants.length) {
-      setChoice({cid:c.cid,name:p.name,options:variants.map(convert)});
+    const options=variants.length ? variants.map(convert) : weaponChoices(p,glance,c.attacks,c.char?.equipmentNames);
+    if (options.length) {
+      setChoice({cid:c.cid,name:p.name,title:variants.length?"选择强化档位":"选择攻击方式",options});
       return;
     }
     onSelectRef.current(c.cid,convert(p));
@@ -330,8 +331,8 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
     <div className="es-4e es-token-glance">
       <ThemeScope>
         {choice?.cid===c.cid && <dialog className="ff-augment" ref={chooser}
-          aria-label="选择强化档位" onCancel={()=>setChoice(undefined)}>
-          <header><strong>{choice.name} · 选择强化档位</strong>
+          aria-label={choice.title} onCancel={()=>setChoice(undefined)}>
+          <header><strong>{choice.name} · {choice.title}</strong>
             <button type="button" onClick={()=>setChoice(undefined)}>取消</button></header>
           {choice.options.map((option,i)=><button className="ff-augment-choice" key={i}
             onClick={()=>{
@@ -339,7 +340,8 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
               onSelectRef.current(c.cid,option);
             }}>
             <strong>{option.name.slice(choice.name.length+3)}</strong>
-            <span>{option.range} · {option.target}</span>
+            <span>{option.range} · {option.target}{choice.title!=="选择攻击方式" || option.attack==null ? "" :
+              " · 攻击 "+(option.attack>=0?"+":"")+option.attack+" · 伤害 "+option.damageExpr}</span>
             <small>{option.effectText}</small>
           </button>)}
         </dialog>}
