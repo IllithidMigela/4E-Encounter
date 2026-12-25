@@ -130,6 +130,32 @@ describe("pcPowerToAttack 真实威能格式", () => {
 describe("遭遇速览威能",()=>{
   const library=(name:string)=>new Map((JSON.parse(readFileSync(new URL("../../public/data/categories/"+name+".json",import.meta.url),"utf8")) as Entry[]).map(e=>[e.id,e]));
   const powers=library("power"),items=library("equipment");
+  it("等级伤害只替换骰式，状态与期限独立保留",()=>{
+    const ray=powers.get("冷冻射线 Ray of Frost")!;
+    expect(ray.source).toBe("PH");
+    for(const level of [20,21,30]){
+      expect(pcPowerHasAttack(ray,level)).toBe(true);
+      const a=encounterPower(ray,{...glance,characterLevel:level},[]);
+      expect(a.damageExpr).toBe(level<21?"1d6+1":"2d6+1");
+      expect(a.damageType).toBe("cold");
+      expect(a.hit).toContain("目标迟缓直到你下一回合结束");
+      expect(a.effectText).toContain("21级");
+      expect(splitAttackSpecs(a.effectSpecs!).missSpecs).toEqual([]);
+    }
+    const other=power("标准动作","敏捷 vs. 反射","1d8雷鸣伤害，且目标虚弱直到你下一回合结束<br>11级：2d8雷鸣伤害。");
+    expect(encounterPower(other,{...glance,characterLevel:11},[])).toMatchObject({damageExpr:"2d8",damageType:"thunder",hit:expect.stringContaining("虚弱")});
+  });
+  it("等级伤害条件不明、等级缺失或非法时交 DM",()=>{
+    const ray=powers.get("冷冻射线 Ray of Frost")!;
+    for(const level of [undefined,0,20.5,31,NaN]){
+      expect(pcPowerHasAttack(ray,level)).toBe(false);
+      expect(encounterPower(ray,{...glance,characterLevel:level},[])).toMatchObject({attack:null,damageExpr:"",primary:{levelDamage:true}});
+    }
+    for(const replacement of ["若目标重伤，2d6","2d6火焰伤害，且目标倒地。","2d6 + 感知调整值的寒冰伤害。"]){
+      const p={...ray,details:ray.details!.replace(/21级：[^<]+/,"21级："+replacement)};
+      expect(pcPowerToAttack(p,{...glance,characterLevel:21})).toBeNull();
+    }
+  });
   it("按攻击方式分别读取面板和武器骰，共用原卡次数，复杂双持交 DM",()=>{
     const p=powers.get("毁灭之路 Path of Destruction")!;
     expect(pcPowerToAttack(p,glance)).toBeNull();

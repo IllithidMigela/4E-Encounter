@@ -230,7 +230,7 @@ function syncFromBattle(base: Character, c: Combatant): Character {
 }
 
 /** 速览角色 → 棋子补丁 */
-function patchOf(ch: Character): Partial<Combatant> {
+function patchOf(ch: Character, rawLevel: unknown): Partial<Combatant> {
   return {
     hp: ch.hpNow.max,
     surgesLeft: ch.hpNow.surges,
@@ -238,7 +238,8 @@ function patchOf(ch: Character): Partial<Combatant> {
     actionPoints: ch.actionPoints,
     deathSaveFails: ch.glance.deathFails,
     secondWindUsed: ch.glance.secondWind,
-    rawChar: ch as unknown as Record<string, unknown>,
+    // 速览不编辑等级，不把迁移时的缺省值写成已知等级。
+    rawChar: { ...ch, level: rawLevel },
   };
 }
 
@@ -280,7 +281,7 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
     if (!dirtyRef.current) return;
     const t = setTimeout(() => {
       dirtyRef.current = false;
-      patchRef.current(c.cid, patchOf(charRef.current));
+      patchRef.current(c.cid, patchOf(charRef.current, c.rawChar?.level));
     }, 400);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -289,14 +290,19 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
   // 卸载兜底：切换棋子 / 关闭棋子栏时冲刷未落盘的编辑
   useEffect(() => {
     return () => {
-      if (dirtyRef.current) patchRef.current(c.cid, patchOf(charRef.current));
+      if (dirtyRef.current) patchRef.current(c.cid, patchOf(charRef.current, c.rawChar?.level));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 速览威能 chip 的 ⚔ 攻击入口：把威能词条转成 AttackOption 后进入地图瞄准。
   // 转换依赖角色数值推导（GlanceData），在本组件用同一份 useGlance 取得，保证攻加/伤害与角色卡一致。
-  const glance = useGlance(char);
+  const derived = useGlance(char);
+  // 迁移会补默认等级或截断越界值，不能据此选择伤害档位。
+  const rawLevel = c.rawChar?.level;
+  const glance = useMemo(() => ({
+    ...derived, characterLevel: rawLevel === char.level ? char.level : undefined,
+  }), [derived, rawLevel, char.level]);
   const onSelectRef = useRef(onSelectAttack);
   onSelectRef.current = onSelectAttack;
   const [choice,setChoice] = useState<{cid:string; name:string; title:string; options:AttackOption[]}>();

@@ -5205,11 +5205,13 @@ export default function App() {
       }
       if (attack.primary && (settings.manualMode || !attack.primary.onHit)) {
         const scope=attack.primary.fixedAbility ? "此威能的攻击属性一经选定便不能更改。请 DM 核对角色已选属性，按该属性手动处理攻击和伤害。"+(settings.manualMode?"":"请切换到手动模式裁决。") :
+          attack.primary.levelDamage ? "请 DM 核对角色等级与伤害条件，按原文手动处理检定、伤害与附效。"+(settings.manualMode?"":"请切换到手动模式裁决。") :
           settings.manualMode || attack.attack===null ? "请 DM 按原文处理各段检定与费用。" :
           "仅提供主攻击检定。请 DM 核对主段数值、特殊条件与附效，按原文另行处理效果栏、次攻击、目标及费用。";
         if(!window.confirm(scope+(attacker.rosterHidden?"":"\n"+attack.effectText)))return;
         if(attack.attack===null && !settings.manualMode){
-          pushLog(attack.primary.fixedAbility ? "请核对已选属性并切换手动模式裁决。" : "主攻击的属性或攻击者不明确，请切换手动模式裁决。","warn");
+          pushLog(attack.primary.levelDamage ? "请核对等级伤害并切换手动模式裁决。" :
+            attack.primary.fixedAbility ? "请核对已选属性并切换手动模式裁决。" : "主攻击的属性或攻击者不明确，请切换手动模式裁决。","warn");
           return;
         }
       }

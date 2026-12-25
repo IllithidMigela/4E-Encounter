@@ -7,7 +7,7 @@ import type { Entry } from "../4ebuild/data/types";
 import type { GlanceData } from "../4ebuild/overview/derive";
 import type { AbilityKey } from "../4ebuild/sheet/character";
 import type { AttackKind, AttackOption, DefenseKey } from "../types";
-import { DAMAGE_TYPE_ZH } from "../types";
+import { CONDITION_LABEL, DAMAGE_TYPE_ZH } from "../types";
 import { stripTags, parseMissClause, timedEffects } from "../monsterParse";
 
 /** 中文属性名 → AbilityKey（与 character.ts 同口径） */
@@ -129,7 +129,7 @@ export function abilityChoices(p:Entry,d:GlanceData,basics:AttackOption[],equipm
 export function weaponChoices(p:Entry,d:GlanceData,basics:AttackOption[],equipment?:string[]):AttackOption[] {
   if (!/^近战(?:武器)?或远程武器$/.test((p.range??"").replace(/\s/g,""))) return [];
   const data=attackFields(p.details??"");
-  if (!data) return [];
+  if (!data || hasLevelClause(data.map["命中"] ?? "")) return [];
   const attack=data.attackLine.replace(/\s/g,"").match(/^((力量|敏捷|智力|体质|感知|魅力)vs\.?(?:AC|强韧|反射|意志))（近战）[，,]?或((力量|敏捷|智力|体质|感知|魅力)vs\.?(?:AC|强韧|反射|意志))（远程）[。]?$/i);
   const hit=data.map["命中"]?.replace(/\s/g,"").match(/^(\d+\[W\]\+(力量|敏捷|智力|体质|感知|魅力)调整值的?伤害)（近战）[，,]?或?(\d+\[W\]\+(力量|敏捷|智力|体质|感知|魅力)调整值的?伤害)（远程）(.*)$/);
   if (!attack || !hit || attack[2]!==hit[2] || attack[4]!==hit[4]) return [];
@@ -142,9 +142,8 @@ export function weaponChoices(p:Entry,d:GlanceData,basics:AttackOption[],equipme
 }
 
 /** 是否能生成有明确攻加的攻击。 */
-export function pcPowerHasAttack(p: Entry): boolean {
-  const data=attackFields(p.details ?? "");
-  return !!data && !needsMode(data.attackLine);
+export function pcPowerHasAttack(p: Entry, characterLevel?: number): boolean {
+  return !!resolvedAttack(p, characterLevel);
 }
 
 /** 射程归一化：把「近战武器/远程武器」等 4e 简记补成 parseRange 可解析的数字形式；已含数字的保持原样。 */
@@ -225,9 +224,39 @@ function typeOf(txt: string): string | undefined {
 }
 
 /** 把 PC 威能条目转成可瞄准的攻击选项；威能无敌的目标（纯支持/效果型）返回 null。 */
-export function pcPowerToAttack(p: Entry, d: GlanceData): AttackOption | null {
+export function pcPowerToAttack(p: Entry, d: PowerStats): AttackOption | null {
+  const data = resolvedAttack(p, d.characterLevel);
+  return data ? mapAttack(p,d,data.map,data.attackLine,data.fields) : null;
+}
+
+function resolvedAttack(p: Entry, level?: number) {
   const data=attackFields(p.details ?? "");
-  return data && !needsMode(data.attackLine) ? mapAttack(p,d,data.map,data.attackLine,data.fields) : null;
+  if (!data || needsMode(data.attackLine)) return null;
+  const hit = data.map["命中"] ?? "";
+  if (hasLevelClause(hit)) {
+    const selected = selectLevelDamage(hit, level);
+    if (!selected || data.fields || data.map["次命中"]) return null;
+    data.map["命中"] = selected;
+  }
+  return data;
+}
+
+type PowerStats = GlanceData & { characterLevel?: number };
+const hasLevelClause = (hit: string) => /\d+\s*级\s*[：:]/.test(hit);
+
+// 只接受一条独立的等级伤害行。两档共享属性、类型和原命中附效。
+function selectLevelDamage(hit: string, level?: number) {
+  if (!level || !Number.isInteger(level) || level < 1 || level > 30) return;
+  const parts = hit.match(/^(.+?)(?:\s+|。)([1-9]\d?)级\s*[：:]\s*(.+?)。?$/);
+  if (!parts || Number(parts[2]) > 30) return;
+  const base = parts[1].replace(/\s/g, "").match(/^([^，。]+伤害)(，且目标(.+?)直到你下一回合结束)?。?$/);
+  if (!base || (base[3] && !Object.values(CONDITION_LABEL).includes(base[3]))) return;
+  const damage = /^([1-9]\d*d[1-9]\d*)(?:\+(力量|敏捷|智力|体质|感知|魅力)调整值的?)?(.{0,3})伤害$/i;
+  const low = base[1].match(damage);
+  const high = parts[3].replace(/\s/g, "").match(damage);
+  if (!low || !high || low[2] !== high[2] || low[3] !== high[3]) return;
+  if (low[3] && !Object.hasOwn(DAMAGE_TYPE_ZH,low[3])) return;
+  return (level >= Number(parts[2]) ? high[0] : low[0]) + (base[2] ?? "");
 }
 
 function mapAttack(p:Entry,d:GlanceData,map:Record<string,string>,attackLine:string,
@@ -369,7 +398,7 @@ export function itemPowers(item:Entry,library?:Map<string,Entry>):Entry[]{
   });
 }
 
-export function encounterPower(p:Entry,d:GlanceData,basics:AttackOption[],equipment:string[]=[]):AttackOption{
+export function encounterPower(p:Entry,d:PowerStats,basics:AttackOption[],equipment:string[]=[]):AttackOption{
   return finishPower(p,basics,equipment,pcPowerToAttack(p,d));
 }
 
@@ -393,10 +422,11 @@ function finishPower(p:Entry,basics:AttackOption[],equipment:string[],base:Attac
     return {...base,range,effectText:text||base.effectText,damageExpr};
   }
   // 未能配对的双分支同样需要人工检定，不能降为无攻击骰的纯效果。
-  const primary=primaryFields(p.details??"") ?? (needsMode(map["攻击"]??"") ? {map} : undefined);
+  const primary=primaryFields(p.details??"") ?? (needsMode(map["攻击"]??"") || hasLevelClause(map["命中"]??"") ? {map} : undefined);
   if(primary)return {key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),range,
     target:primary.map["主目标"]||primary.map["目标"]||"一个生物",attack:null,defense:"ac",damageExpr:"",
-    effectText:text,trigger:primary.map["触发"],freq:p.usageZh,coverage:"manual",primary:fixedAbility(map)?{fixedAbility:true}:{}};
+    effectText:text,trigger:primary.map["触发"],freq:p.usageZh,coverage:"manual",
+    primary:fixedAbility(map)?{fixedAbility:true}:hasLevelClause(map["命中"]??"")?{levelDamage:true}:{}};
   if(melee && /对触发的敌人以此武器做一次近战基本攻击/.test(text))
     return {...melee,key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),effectText:text,freq:p.usageZh};
   return {key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),range,target:map["目标"]|| (/你和离你5格内的每个盟友/.test(text)?"你和每个盟友":range==="自身"?"自身":"一个生物"),
