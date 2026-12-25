@@ -1,4 +1,5 @@
 // node scripts/player-weapon.mjs --pw=../.workbuddy/tools/ui-test/node_modules/playwright-core
+// 加 --manual-only 仅验 PH 魔能爆的固定属性提示与手动结算。
 import {createServer} from 'vite'
 import {createRequire} from 'node:module'
 import {readFileSync} from 'node:fs'
@@ -16,7 +17,10 @@ try{
     ['暗影长枪 Shadow Lance','encounter',[['远程10',11,'2d10+6',2,20],['远程10',6,'2d10+1',2,15]]],
     ['毁灭之路 Path of Destruction','daily',weapon],['规避攻击 Evasive Strike','encounter',weapon]
   ]){
+    const blast=id==='魔能爆 Eldritch Blast'
+    if(process.argv.includes('--manual-only') && !blast) continue
     const card=powers.find(x=>x.id===id)
+    if(blast) assert.equal(card.source,'PH')
     const name=card.name
     const page=await browser.newPage({viewport:{width:1600,height:960}})
     page.setDefaultTimeout(6000)
@@ -78,6 +82,60 @@ try{
       }
       assert.deepEqual(errors,[])
       console.log(id,prompts[0].split('\n')[0])
+      if(blast){
+        const mode=page.getByRole('button',{name:'自动/手动'})
+        await mode.click()
+        assert.equal(await mode.getAttribute('aria-pressed'),'true')
+        const snapshot=async()=>page.evaluate(async()=>{
+          await window.__FIGHTFLOW_HOT__.save()
+          const {loadHotSession}=await import('/src/storage/hotSession.ts')
+          const {snapshot,log,links,undo}=await loadHotSession()
+          // 选目标的提示会保留，只有行动记录属于这次结算。
+          return {actions:log.filter(l=>l.phase==='action'),links,depth:undo.length,
+            actors:snapshot.combatants.map(c=>({hp:c.hp,budget:c.actionBudget,uses:c.powerUses}))}
+        })
+        const start=await snapshot()
+        assert.deepEqual(start.actions,[])
+        assert.deepEqual(start.actors.slice(1).map(c=>c.hp),[80,80])
+        const submit=page.getByRole('button',{name:'确认并记录'})
+        for(const cancel of [true,false]){
+          await chip.click()
+          assert.equal(prompts.length,cancel?3:4)
+          assert.match(prompts.at(-1),/核对角色已选属性/)
+          assert.doesNotMatch(prompts.at(-1),/请切换到手动模式/)
+          await token(2).click()
+          await page.getByLabel('判定',{exact:true}).selectOption('命中')
+          await page.getByLabel('最终伤害').fill('13')
+          if(cancel){
+            await page.locator('.manual-target').getByText('取消',{exact:true}).click()
+            await submit.waitFor({state:'hidden'})
+            assert.deepEqual(await snapshot(),start)
+            await token(0).click()
+            continue
+          }
+          await submit.click()
+          await submit.waitFor({state:'hidden'})
+          const result=await snapshot()
+          const expected=structuredClone(start.actors)
+          expected[2].hp=67
+          assert.deepEqual(result.actors,expected)
+          assert.equal(result.depth,start.depth+1)
+          assert.equal(result.actions.length,1)
+          const [hit]=result.actions
+          assert.equal(hit.power,name)
+          assert.equal(hit.act,'standard')
+          assert.equal(hit.actorId,'t0')
+          assert.deepEqual(hit.targetIds,['t2'])
+          assert.equal(hit.tone,'hit')
+          assert.match(hit.text,/远靶 · 命中 · 伤害 13$/)
+          assert.equal(result.links.length,start.links.length+1)
+          assert.equal(result.links.at(-1)[1],hit.undo)
+          await page.keyboard.press('Control+z')
+          assert.deepEqual(await snapshot(),start)
+          assert.deepEqual(errors,[])
+          console.log(hit.text,'取消无变化，预算与随意次数不变，单次撤回恢复血量和行动历史')
+        }
+      }
       await page.close()
       continue
     }
