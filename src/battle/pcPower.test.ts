@@ -142,6 +142,14 @@ describe("遭遇速览威能",()=>{
     expect(weaponChoices(dual,glance,[])).toEqual([]);
     expect(encounterPower(dual,glance,[])).toMatchObject({attack:null,coverage:"manual",primary:{}});
   });
+  it("固定属性即使命中栏简化为基础骰式也不能临场重选",()=>{
+    const blast=powers.get("魔能爆 Eldritch Blast")!;
+    const simple={...blast,details:blast.details!.replace(/<br>21级：[^<]*/,"")};
+    for(const p of [blast,simple,powers.get("魔能击 Eldritch Strike")!]){
+      expect(abilityChoices(p,glance,[])).toEqual([]);
+      expect(encounterPower(p,glance,[])).toMatchObject({attack:null,coverage:"manual",primary:{fixedAbility:true}});
+    }
+  });
   it("双属性主攻只锁定本段，保留原文，配对不明时交 DM",()=>{
     const p=powers.get("双月之触 Touch of the Two Moons")!;
     const options=abilityChoices(p,glance,[]);

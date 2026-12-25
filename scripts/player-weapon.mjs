@@ -11,6 +11,7 @@ try{
   const powers=JSON.parse(readFileSync('public/data/categories/power.json','utf8'))
   const weapon=[['近战1',6,'2d10+1',1,15],['远程20',11,'2d10+6',2,20]]
   for(const [id,usage,options] of [
+    ['魔能爆 Eldritch Blast','atWill'],['魔能击 Eldritch Strike','atWill'],
     ['双月之触 Touch of the Two Moons','daily',[['近战1',6,'4d10+1',1,29,2],['近战1',11,'4d10+6',1,34,5]]],
     ['暗影长枪 Shadow Lance','encounter',[['远程10',11,'2d10+6',2,20],['远程10',6,'2d10+1',2,15]]],
     ['毁灭之路 Path of Destruction','daily',weapon],['规避攻击 Evasive Strike','encounter',weapon]
@@ -19,8 +20,12 @@ try{
     const name=card.name
     const page=await browser.newPage({viewport:{width:1600,height:960}})
     page.setDefaultTimeout(6000)
-    const errors=[]
+    const errors=[],prompts=[]
     page.on('dialog',d=>{
+      if(!options && d.type()==='confirm'){
+        prompts.push(d.message())
+        return prompts.length===1 ? d.dismiss() : d.accept()
+      }
       if(d.message().startsWith('仅提供主攻击检定')) return d.accept()
       errors.push(d.message())
       return d.dismiss()
@@ -60,6 +65,22 @@ try{
     })
     const apply=page.locator('.es-settle-apply')
     const before=await state()
+    if(!options){
+      for(let n=1;n<=2;n++){
+        await chip.click()
+        assert.equal(prompts.length,n)
+        assert.match(prompts[n-1],/核对角色已选属性/)
+        assert.match(prompts[n-1],/1级时.*不能再改变/)
+        assert.equal(await page.getByText(/取消瞄准/).count(),0)
+        assert.equal(await page.locator('.ff-augment-choice').count(),0)
+        assert.equal(await apply.isVisible(),false)
+        assert.deepEqual(await state(),before)
+      }
+      assert.deepEqual(errors,[])
+      console.log(id,prompts[0].split('\n')[0])
+      await page.close()
+      continue
+    }
     const choices=page.locator('.ff-augment-choice')
     await chip.click()
     assert.deepEqual((await choices.allInnerTexts()).map(x=>x.split('\n')[1]),

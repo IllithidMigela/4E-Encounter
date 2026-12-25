@@ -91,6 +91,13 @@ function attackFields(html: string) {
 // 只在攻击与命中各自明确标出两个完整分支时配对。原卡和后段保留给 DM。
 const abilityPair=/^(力量|敏捷|体质|智力|感知|魅力)或(力量|敏捷|体质|智力|感知|魅力)vs\.?(AC|强韧|反射|意志)$/i;
 
+function fixedAbility(map:Record<string,string>) {
+  const pair=(map["主攻击"]??map["攻击"]??"").replace(/\s/g,"").match(abilityPair);
+  const special=(map["特殊"]??"").replace(/\s/g,"");
+  return !!pair && special.includes(pair[1]) && special.includes(pair[2]) &&
+    /选择.*(?:不能|不得|无法|不可)(?:再|随意)?(?:改变|更改|变更|重选)/.test(special);
+}
+
 function needsMode(line:string) {
   return /^(力量|敏捷|体质|智力|感知|魅力)或(力量|敏捷|体质|智力|感知|魅力)(?:[+-]\d+)?vs/i.test(line.replace(/\s/g,"")) ||
     (/（近战[^）]*）[，,]?\s*或.*（远程）/.test(line) && (line.match(/vs/gi)?.length ?? 0) === 2);
@@ -102,7 +109,7 @@ export function abilityChoices(p:Entry,d:GlanceData,basics:AttackOption[],equipm
   const primary=primaryFields(html);
   const map=primary?.map??detailMap(html);
   const attack=map[primary?"主攻击":"攻击"]?.replace(/\s/g,"").match(abilityPair);
-  if (!attack || attack[1]===attack[2] || (map["主目标"]||map["目标"])!=="一个生物") return [];
+  if (!attack || attack[1]===attack[2] || fixedAbility(detailMap(html)) || (map["主目标"]||map["目标"])!=="一个生物") return [];
   if (actionKindOf(p)!=="standard" || map["触发"] || map["要求"]) return [];
   const hit=map["命中"]?.replace(/\s/g,"").match(/^([1-9]\d*d[1-9]\d*\+)(..或..)调整值的?([^，。；]*伤害)。?$/i);
   if (!hit || hit[2]!==attack[1]+"或"+attack[2]) return [];
@@ -389,7 +396,7 @@ function finishPower(p:Entry,basics:AttackOption[],equipment:string[],base:Attac
   const primary=primaryFields(p.details??"") ?? (needsMode(map["攻击"]??"") ? {map} : undefined);
   if(primary)return {key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),range,
     target:primary.map["主目标"]||primary.map["目标"]||"一个生物",attack:null,defense:"ac",damageExpr:"",
-    effectText:text,trigger:primary.map["触发"],freq:p.usageZh,coverage:"manual",primary:{}};
+    effectText:text,trigger:primary.map["触发"],freq:p.usageZh,coverage:"manual",primary:fixedAbility(map)?{fixedAbility:true}:{}};
   if(melee && /对触发的敌人以此武器做一次近战基本攻击/.test(text))
     return {...melee,key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),effectText:text,freq:p.usageZh};
   return {key:"pcp-"+p.id,name:p.name,kind:actionKindOf(p),range,target:map["目标"]|| (/你和离你5格内的每个盟友/.test(text)?"你和每个盟友":range==="自身"?"自身":"一个生物"),
