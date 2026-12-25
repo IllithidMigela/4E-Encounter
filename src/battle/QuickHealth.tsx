@@ -20,6 +20,7 @@ export function previewHealth(c:Combatant,mode:HealthMode,n:number){
 export const QuickContext=createContext<null|{
   moment:Moment;
   units:Combatant[];
+  bindings?:import("./damageResponse").Bindings;
   walls:ReadonlySet<string>;
   correction?:DamageReceipt;
   lastDamage?:DamageReceipt;
@@ -36,19 +37,22 @@ export default function QuickHealth({actor,close}:{actor:Combatant;close:()=>voi
   const [type,setType]=useState<Entry["type"]>(null);
   const [skippedIds,setSkippedIds]=useState<string[]>([]);
   const [skippedResets,setSkippedResets]=useState<string[]>([]);
+  const [skippedResponses,setSkippedResponses]=useState<string[]>([]);
   const [rolls,setRolls]=useState<Record<string,number>>({});
-  const scene=useMemo(()=>tools && Object.values(actor.customResources??{}).some(r=>r?.onFull && r.onFull!=="reset")
-    ?JSON.stringify([tools.units,[...tools.walls]]):undefined,[tools?.units,tools?.walls,actor.customResources]);
+  const scene=useMemo(()=>tools && (tools.bindings?.size || tools.units.some(c=>c.damageResponses?.length) ||
+    Object.values(actor.customResources??{}).some(r=>r?.onFull && r.onFull!=="reset"))
+    ?JSON.stringify([tools.units,[...tools.walls],Array.from(tools.bindings??[])]):undefined,
+    [tools?.units,tools?.walls,tools?.bindings,actor.customResources]);
   const [initialScene]=useState(scene);
   const [id]=useState(()=>crypto.randomUUID());
   const [opening]=useState(()=>JSON.stringify([actor,tools?.moment.branch,tools?.moment.round,tools?.moment.active,tools?.moment.phase]));
   const [failed,setFailed]=useState(false);
   if(!tools)return null;
   const n=Number(amount);
-  const entry={kind,amount:n,type,skippedIds,skippedResets,rolls};
+  const entry={kind,amount:n,type,skippedIds,skippedResets,skippedResponses,rolls};
   const damage=mode==="伤害";
   const stale=damage && (initialScene!==scene || opening!==JSON.stringify([actor,tools.moment.branch,tools.moment.round,tools.moment.active,tools.moment.phase]));
-  const plan=damage&&!stale?prepareQuick(tools.units,tools.walls,actor.cid,tools.moment,id,entry):undefined;
+  const plan=damage&&!stale?prepareQuick(tools.units,tools.walls,actor.cid,tools.moment,id,entry,tools.bindings):undefined;
   const next=damage?plan?.next??actor:previewHealth(actor,mode,n);
   const changed=next.hp!==actor.hp||next.tempHp!==actor.tempHp;
   const resources=resourceSummary(actor.customResources);
@@ -85,7 +89,9 @@ export default function QuickHealth({actor,close}:{actor:Combatant;close:()=>voi
     {damage && !stale && n>0 && !plan && <small>请核对目标、类型和数值，特殊修正请改填终值</small>}
     {plan && kind==="raw" && <small>修正后 {plan.receipt.result.parts[0].afterMods}</small>}
     {resources && <small style={{overflowWrap:"anywhere"}}>当前资源 · {resources}</small>}
-    <DamageSteps receipt={plan?.receipt} onChange={setSkippedIds} onResets={setSkippedResets} rolls={rolls} setRolls={setRolls} correction={tools.correction}/>
+    <DamageSteps receipt={plan?.receipt} onChange={setSkippedIds} onResets={setSkippedResets}
+      onResponse={(key,skip)=>setSkippedResponses(prev=>skip?[...prev,key]:prev.filter(k=>k!==key))}
+      rolls={rolls} setRolls={setRolls} correction={tools.correction}/>
     {plan?.receipt.blocked && <small role="alert">{plan.receipt.blocked}</small>}
     {!amount && tools.lastDamage?.operation.target===actor.cid && <DamageSteps receipt={tools.lastDamage}/>}
     <small>HP {actor.hp}{actor.hp!==next.hp?" → "+next.hp:""}/{actor.maxHp}　临时 {actor.tempHp}{actor.tempHp!==next.tempHp?" → "+next.tempHp:""}</small>

@@ -14,6 +14,8 @@ import {forkTimeline,readBranches,type RollBranch} from "./rollBranches";
 // 战斗引擎与交互保留；界面框架改为 六视图(遭遇/怪物/角色卡/万律/设置/导出) + 顶部操作栏 + 左导航。
 import {claim,type Moment} from "./core/preview/commit";
 import {prepareQuick} from "./battle/quickBurst";
+import {featResponses} from "./compile/damageResponse";
+import {reviewAttackDamage} from "./battle/attackDamage";
 import {type DamageReceipt} from "./battle/quickDamage";
 import {previewPower} from "./battle/manualPower";
 import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -127,7 +129,7 @@ import { CELL } from "./MapGrid";
 import { rotateBgAlignCW, rotateBgAlignCCW, type EncounterMeta, type EncounterSnapshot, type MapBgAlign } from "./battle/encounterLib";
 import { monsterKeyOf, resolveTeamColor, syncTeamTokenColors } from "./battle/monsterTeams";
 import { legacyPending, putEncounter, deleteEncounter, migrateLegacyEncounterLib } from "./storage/encounterDb";
-import {checkPause,type OADraft,type PowerJob,type HitReactionJob,type PowerPause} from "./battle/powerPause";
+import {attackLoss,checkPause,type OADraft,type PowerJob,type HitReactionJob,type PowerPause} from "./battle/powerPause";
 import { saveHotSession, loadHotSession, clearHotSession } from "./storage/hotSession";
 import {
   hydrateSnapshotPortraits,
@@ -890,6 +892,7 @@ export default function App() {
   const raceMap = useRef<Map<string, Entry>>(new Map());
   const featMap = useRef<Map<string, Entry>>(new Map());
   const itemMap = useRef<Map<string, Entry>>(new Map());
+  const damageBindings=useMemo(()=>featResponses(combatants,featMap.current,raceMap.current),[combatants,dataRev]);
 
   /** buildCharacterCombatant 所需的词条上下文快照（取各 ref 当前值） */
   const buildCtx = useCallback((): BuildCharContext => ({
@@ -4258,6 +4261,7 @@ export default function App() {
       }
 
       const record=undoRef.current?.powerRecord;
+      if(record && record.outcome!=="declared")return;
       if(record)record.outcome=interrupted?"interrupted":"resolved";
       if (r.dice?.length) {
         const labels = r.dice.map(e => {
@@ -4437,18 +4441,25 @@ export default function App() {
         ...(attacker.conditions.includes("weakened") ? { weakened: true } : {}),
         ...(settings.auto.life.damageMods ? {} : { noMod: true }),
       };
-      const { outcomes: hurt, trace: flowTrace } = resolveCombatantHitDamagesWithFlow(
+      const { outcomes, trace: flowTrace } = resolveCombatantHitDamagesWithFlow(
         r.targets.filter((t) => !isObjectCid(t.cid)),
         (cid) => combatants.find((x) => x.cid === cid),
         masterHalfDamage,
         attacker,
         damageOpts,
       );
+      const plan=record && outcomes.length ? reviewAttackDamage({
+        record,hurt:outcomes,units:combatants,walls:obstacles,bindings:damageBindings,damageType:r.attack.damageType,
+      },text=>window.confirm(text),text=>window.alert(text)):undefined;
+      if(plan && undoRef.current)undoRef.current.damages=plan.receipts;
+      const changed=new Map((plan?.changes??outcomes.map(h=>h.c)).map(c=>[c.cid,c]));
+      const hurt=outcomes.map(h=>({...h,c:changed.get(h.c.cid)??h.c}));
       flowSeqRef.current += 1;
       const flowId = flowSeqRef.current;
       setFlowSegments((prev) => [...prev, { id: flowId, title: `第${round}轮 · ${attacker.name}【${atkName}】`, trace: flowTrace }].slice(-20));
+      for(const cid of changed.keys())snapBefore(cid);
       for (const h of hurt) {
-        snapBefore(h.t.cid);
+        // 旧总线保留原扣血通知；响应只消费当前批次的正伤害包。
         battleBus.emit({ type: "takeDamage", cid: h.t.cid, amount: h.dealt, source: attacker.cid });
         if (h.c.hp <= 0) battleBus.emit({ type: "hpZero", cid: h.t.cid, hp: h.c.hp }); // hpZero 在 hp≤0（含濒死 PC）
         if (h.died) {
@@ -4456,11 +4467,16 @@ export default function App() {
           onCombatantDied(h.c, "action"); // 批 4-4a-2：召唤兽死亡/召出者死亡级联移除
         }
       }
-      if (hurt.length > 0) {
-        const nextById = new Map(hurt.map((h) => [h.c.cid, h.c]));
-        setCombatants((prev) => prev.map((c) => nextById.get(c.cid) ?? c));
+      if (changed.size) {
+        // 响应可能选中施法者。仅合入本次写集，不覆盖已宣告的次数及行动经济。
+        setCombatants(prev=>prev.map(c=>{
+          const next=changed.get(c.cid);
+          if(!next)return c;
+          const {hp,tempHp,conditions,deathSaveFails,customResources}=next;
+          return {...c,hp,tempHp,conditions,deathSaveFails,customResources};
+        }));
       }
-      for (const h of hurt) {
+      for (const h of outcomes) {
         // 阶段 0 重构：命中伤害文案（含吸收/掷骰注记、伤势推导）由纯函数算出（battle/resolve.hitDamageLogText）
         // B1/B4：附上修正链（裸伤害→类型→抗力/易伤→虚弱/虚体→实扣）与临时生命吸收量
         const dmgTypeLabel = r.attack.damageType ? DAMAGE_TYPE_LABEL[r.attack.damageType as DamageType] ?? r.attack.damageType : "";
@@ -4476,13 +4492,13 @@ export default function App() {
         );
       }
       if(record && record.targets.length>1 && r.targets.every(t=>!isObjectCid(t.cid))){
-        const after=new Map(hurt.map(h=>[h.c.cid,h.c]));
+        const after=changed;
         record.results=r.targets.flatMap(t=>{
           const before=combatants.find(c=>c.cid===t.cid);
           if(!before)return [];
           const next=after.get(t.cid)??before;
           return [{target:t.cid,hit:t.hit,roll:t.roll,damageTotal:t.damageTotal,hp:next.hp,tempHp:next.tempHp,
-            hpLoss:before.hp-next.hp,absorbed:before.tempHp-next.tempHp}];
+            ...attackLoss(plan?.receipts,t.cid)}];
         });
       }
       // 批 7：被命中反应检测——伤害结算后，对每个命中且存活的 victim 检测其 immediate「被命中」威能；
@@ -4501,7 +4517,7 @@ export default function App() {
           const before=target && undoRef.current?.before[target.cid];
           const applied=record?.results??(target && before && target.cid!==attacker.cid
             ?{target:target.cid,hp:target.hp,tempHp:target.tempHp,
-              hpLoss:before.hp-target.hp,absorbed:before.tempHp-target.tempHp}
+              ...attackLoss(plan?.receipts,target.cid)}
             :undefined);
           const job:HitReactionJob|undefined=record && applied
             ?{id:record.id,actor:attacker.cid,attack:r,applied}:undefined;
@@ -4511,7 +4527,7 @@ export default function App() {
       }
       tail();
     },
-    [finishAttack,combatants, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
+    [finishAttack,combatants,damageBindings, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
   );
 
   useEffect(() => {
@@ -6649,7 +6665,7 @@ export default function App() {
         {viewBranches && <BranchHistory branches={branches}/>}
       </dialog>
       <QuickContext.Provider value={manual && view==="battle" && stage==="run" && !initReview && !desk && !pendingAttack && !pendingEffect && !pendingOA && !startOrderPrompt && !zoneBuild && !aim && !effectMove && !pendingPlace && !teleportMode && !moveSessionRef.current ? {
-        moment,units:combatants,walls:obstacles,
+        moment,units:combatants,walls:obstacles,bindings:damageBindings,
         correction:correction.current?.branch===moment.branch?correction.current.receipt:undefined,
         lastDamage:undoStack.at(-1)?.damage,
         desk:cid=>setDesk(cid),
@@ -6663,7 +6679,7 @@ export default function App() {
           const actor=combatants.find(c=>c.cid===cid);
           if(!actor || entry.amount!==n)return false;
           const plan=mode==="伤害" && proof ?
-            prepareQuick(combatants,obstacles,cid,moment,proof.operation.id,entry):undefined;
+            prepareQuick(combatants,obstacles,cid,moment,proof.operation.id,entry,damageBindings):undefined;
           if(mode==="伤害" && (!plan || plan.receipt.blocked || !proof || !claim(liveMoment,proof,plan.receipt,
             id=>undoStack.some(u=>u.damage?.operation.id===id))))return false;
           const next=plan?.next??previewHealth(actor,mode,n);

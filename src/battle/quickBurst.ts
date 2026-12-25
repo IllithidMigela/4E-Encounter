@@ -1,4 +1,5 @@
-import {isDead,losBlocked,sameTeam,tokenDistance} from "../engine"
+import {isDead,sameTeam} from "../engine"
+import {distanceInArea,respondToDamage,type Bindings} from "./damageResponse"
 import {DAMAGE_TYPE_LABEL,type Combatant} from "../types"
 import type {Moment} from "../core/preview/commit"
 import {prepareDamage,type DamageReceipt,type Entry} from "./quickDamage"
@@ -11,7 +12,15 @@ export function rollKey(cid:string,b:Preview){
   return JSON.stringify([cid,b.resource,b.spec,b.targets.map(t=>t.cid)])
 }
 
-export function prepareQuick(units:Combatant[],walls:ReadonlySet<string>,cid:string,moment:Moment,id:string,input:Entry):Plan|undefined{
+export function prepareQuick(units:Combatant[],walls:ReadonlySet<string>,cid:string,moment:Moment,id:string,input:Entry,bindings?:Bindings):Plan|undefined{
+  const plan=prepareBatch(units,walls,cid,moment,id,input)
+  if(!plan || plan.receipt.blocked)return plan
+  const receipts=[plan.receipt,...(plan.receipt.burst?.targets.flatMap(t=>t.hit?[t.hit]:[])??[])]
+  const changes=respondToDamage(units,walls,receipts,[plan.next,...plan.others],input.skippedResponses,bindings)
+  return {receipt:plan.receipt,next:changes.find(c=>c.cid===cid)!,others:changes.filter(c=>c.cid!==cid)}
+}
+
+function prepareBatch(units:Combatant[],walls:ReadonlySet<string>,cid:string,moment:Moment,id:string,input:Entry):Plan|undefined{
   const root=prepareDamage(units,cid,moment,id,input)
   if(!root)return
   const {receipt,next}=root
@@ -38,13 +47,7 @@ export function prepareQuick(units:Combatant[],walls:ReadonlySet<string>,cid:str
   receipt.burst={resource,spec,targets}
   for(const c of units){
     if(!c.pos || c.cid===cid || isDead(c) || sameTeam(next,c,index))continue
-    // 大型目标必须有同一占地格既在范围内又有效果线。
-    let distance=Infinity
-    for(let y=0;y<c.size;y++)for(let x=0;x<c.size;x++){
-      const square={x:c.pos.x+x,y:c.pos.y+y}
-      const d=tokenDistance(next.pos,next.size,square,1)
-      if(d<=radius && d<distance && !losBlocked(next.pos,square,walls,next.size,1))distance=d
-    }
+    const distance=distanceInArea(next,c,radius,walls)
     if(distance>radius)continue
     const name=c.name+" ("+c.pos.x+","+c.pos.y+")"
     targets.push({cid:c.cid,name,distance})
@@ -64,6 +67,9 @@ export function prepareQuick(units:Combatant[],walls:ReadonlySet<string>,cid:str
     if(child.receipt.blocked)return stop(target.name+" 触发了不支持的连锁响应")
     if(child.receipt.triggers?.some(s=>s.check?.status==="unknown" || s.amount?.kind==="unknown" ||
       (s.resource && "error" in s.resource)))return stop(target.name+" 的受伤规则无法判定")
+    child.receipt.origin="response"
+    child.receipt.actionId=id
+    child.receipt.parentPacketId=receipt.result.parts[0].packetId
     target.hit=child.receipt
     others.push(child.next)
   }

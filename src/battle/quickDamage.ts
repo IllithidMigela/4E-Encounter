@@ -9,7 +9,7 @@ import { resolveDamageAmount, type AmountResult } from "./damageAmount"
 import { readResource, reachedFull, type ResourceFull } from "./customResource"
 import { grantTempHp } from "../core/rules/hp"
 
-export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null; skippedIds?:string[]; skippedResets?:string[]; rolls?:Record<string,number>}
+export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null; skippedIds?:string[]; skippedResets?:string[]; skippedResponses?:string[]; rolls?:Record<string,number>}
 type TriggerStep = {
   rule:DamageTrigger; packetId:string; before:number|null; after:number|null; skipped:boolean
   resource?:{id:string; error:string}|{id:string; max:number; delta:number; capped:boolean}
@@ -17,11 +17,20 @@ type TriggerStep = {
   reset?:{before:number; after:number; skipped:boolean}
   burst?:Burst
   fullNote?:string
+  unsupportedFull?:boolean
   check?:DamageCheck; amount?:AmountResult // 旧回执只有固定值
 }
 type Ready = Extract<LifePreview,{status:"ready"}>
-const state = (c:Combatant)=>({hp:c.hp,tempHp:c.tempHp,bloodied:c.conditions.includes("bloodied"),dead:isDead(c)})
-export type DamageReceipt = Receipt<LifeOperation,Ready["result"]> & {
+export const state = (c:Combatant)=>({hp:c.hp,tempHp:c.tempHp,bloodied:c.conditions.includes("bloodied"),dead:isDead(c)})
+type WorkflowDamage = import("../core/preview/operation").Operation & {
+  kind:"workflow"; packets:NonNullable<import("./resolve").HitDamageOutcome["packets"]>
+}
+export type DamageReceipt = Receipt<LifeOperation|WorkflowDamage,Ready["result"]> & {
+  actionId?:string
+  parentPacketId?:string
+  origin?:import("./events").ConfirmedDamage["origin"]
+  damageTypes?:string[]
+  responses?:import("./damageResponse").ResponseResult[]
   blocked?:string
   burst?:{resource:string; spec:Burst; targets:{cid:string; name:string; distance:number; roll?:number; hit?:DamageReceipt}[]}
   triggers?:TriggerStep[]
@@ -32,11 +41,11 @@ export type DamageReceipt = Receipt<LifeOperation,Ready["result"]> & {
   after:ReturnType<typeof state>
 }
 
-// 当前两条入口只提交一包。只匹配本次受伤的持有者，不能从历史补发。
-function projectTriggers(next:Combatant, receipt:DamageReceipt, {skippedIds,skippedResets}:Entry){
+// 旧存档绑定的兼容层。只读本次包，不能从历史补发。
+export function projectTriggers(next:Combatant, receipt:DamageReceipt, {skippedIds,skippedResets}:Pick<Entry,"skippedIds"|"skippedResets">,
+  event=damagePackets(receipt).next().value){
   const rules=next.damageTriggers ?? (next.damageTrigger ? [next.damageTrigger] : [])
   if(!Array.isArray(rules) || !rules.length)return
-  const event=damagePackets(receipt).next().value
   if(!event || event.cid!==next.cid)return
   const selected=new Map<string,{rule:DamageTrigger;amount:AmountResult}>()
   const skip=new Set(skippedIds)
@@ -79,7 +88,8 @@ function projectTriggers(next:Combatant, receipt:DamageReceipt, {skippedIds,skip
         const burst=value.onFull!=="reset" ? value.onFull : undefined
         if(value.onFull!=="reset" && burst?.op!=="resetBurst"){
           record.fullNote="不支持此满层响应，未执行"
-          receipt.blocked="满层响应未知，请 DM 裁决"
+          record.unsupportedFull=true
+          if(receipt.operation.kind!=="workflow")receipt.blocked="满层响应未知，请 DM 裁决"
         }
         else if(responded.has(id))record.fullNote="本包已处理，不重复清零"
         else{
@@ -137,7 +147,7 @@ export function damageSince(history:readonly UndoUnit[], target:string, end:{cid
   while(index>=0 && (history[index].turnEnd!==end.cid || history[index].round!==end.round))index--
   if(index<0)return "unknown"
   const events=damageEvents(history.slice(index+1),f=>
-    f.operation.target===target && (!type || f.type===type) && matches(f))
+    f.operation.target===target && (!type || f.type===type || !!f.damageTypes?.includes(type)) && matches(f))
   if(!events.next().done)return "yes"
   return "unknown"
 }

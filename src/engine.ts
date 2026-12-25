@@ -1,8 +1,8 @@
-import {evaluateDamage, applyTempHp} from "./core/rules/damage";
+import {evaluateDamage, evaluateNetDamage, applyTempHp} from "./core/rules/damage";
 import { effectLine, coverLines } from "./battle/effectLine";
 // 战斗引擎工具：移动路径、距离、射程解析、生命/状态处理、日志
 import type { ActiveEffect, AttackOption, Combatant, CombatantStats, ConditionKey, DefenseKey, LogEntry, MovePreview, OngoingDamage, Zone } from "./types";
-import { DAMAGE_TYPE_ZH } from "./types";
+import { DAMAGE_TYPE_LABEL, DAMAGE_TYPE_ZH } from "./types";
 
 export interface Point {
   x: number;
@@ -410,11 +410,15 @@ export function damageTypesOf(value?: string): string[] {
 export function computeDamage(c: Pick<Combatant, "resistances" | "vulnerabilities" | "immunities" | "insubstantial">, amount: number, opts?: DamageOpts): DamageResult {
   const immunities = c.immunities?.map(k =>
     k === "全部" || k === "所有" ? "all" : normalizeDamageType(k) ?? k);
-  const result = evaluateDamage({
+  const types=damageTypesOf(opts?.type);
+  // DMG-06 单类型抗力与易伤先抵消。自定义类型和未决的复合修正沿用原裁决。
+  const evaluate=types.length===0 || (types.length===1 && (types[0]==="untyped" ||
+    Object.hasOwn(DAMAGE_TYPE_LABEL,types[0]))) ? evaluateNetDamage : evaluateDamage;
+  const result = evaluate({
     resistances: c.resistances, vulnerabilities: c.vulnerabilities,
     immunities, insubstantial: c.insubstantial,
   }, {
-    amount, types: damageTypesOf(opts?.type), noMod: opts?.noMod,
+    amount, types, noMod: opts?.noMod,
     attackerWeakened: opts?.weakened,
   });
   const half = opts?.halfAfterMods && !result.immune;

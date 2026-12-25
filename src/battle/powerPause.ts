@@ -9,6 +9,34 @@ import {matchesSavedReaction,planReactions} from "./reactionOrder"
 
 export type PowerJob={id:string; attack:AttackResolution; actor:string; basis:Map<string,string>}
 export type AppliedLife={target:string; hp:number; tempHp:number; hpLoss:number; absorbed:number}
+// 伤害量与响应后的净变化分别核对。旧暂停没有回执，仍使用原有的前后值校验。
+export function attackLoss(receipts:UndoUnit["damages"],cid:string){
+  let hpLoss=0,absorbed=0
+  for(const receipt of receipts??[]){
+    if(receipt.operation.target!==cid)continue
+    hpLoss+=receipt.result.hpLoss
+    absorbed+=receipt.result.absorbed
+  }
+  return {hpLoss,absorbed}
+}
+function matchesLife(unit:UndoUnit,hit:AppliedLife,before:Pick<Combatant,"hp"|"tempHp">){
+  let hp=before.hp-hit.hpLoss,temp=before.tempHp-hit.absorbed
+  if(unit.damages){
+    const loss=attackLoss(unit.damages,hit.target)
+    if(loss.hpLoss!==hit.hpLoss || loss.absorbed!==hit.absorbed)return false
+    for(const receipt of unit.damages){
+      if(receipt.operation.target===hit.target)for(const s of receipt.triggers??[]){
+        if(!s.resource && s.before!==null && s.after!==null)temp+=s.after-s.before
+      }
+      for(const row of receipt.responses??[])for(const result of row.results){
+        if(result.target!==hit.target)continue
+        if(result.op==="setTempHp")temp+=result.delta
+        if(result.op==="heal")hp+=result.delta
+      }
+    }
+  }
+  return hp===hit.hp && temp===hit.tempHp
+}
 export type HitReactionJob={
   id:string; attack:AttackResolution; actor:string
   applied:AppliedLife|AppliedLife[]
@@ -85,7 +113,7 @@ export function checkPause(p:PowerPause,snapshot:unknown,history:UndoUnit[],auto
         const t=r.targets[i],target=units.get(t.cid),before=unit.before[t.cid]
         if(!target || hit.target!==t.cid || hit.target===actor.cid ||
           target.hp!==hit.hp || target.tempHp!==hit.tempHp)return false
-        if(before ? before.hp-target.hp!==hit.hpLoss || before.tempHp-target.tempHp!==hit.absorbed :
+        if(before ? !matchesLife(unit,hit,before) :
           ((t.hit || t.half) && t.damageTotal>0) || hit.hpLoss!==0 || hit.absorbed!==0)return false
         const result=record.results?.[i]
         if(multi && (!result || result.target!==t.cid || result.hit!==t.hit ||

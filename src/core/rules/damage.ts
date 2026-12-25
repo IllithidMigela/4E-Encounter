@@ -71,7 +71,7 @@ export function evaluateDamage(target: DamageDefenses<string>, input: DamageInpu
   return calculate(target, input, "legacy");
 }
 
-/** 仅供只读对照。DMG-06：同类抗力与易伤同时计算，最后才截为非负。 */
+/** DMG-06：同类抗力与易伤同时计算，最后才截为非负。 */
 export function evaluateNetDamage(target: DamageDefenses<string>, input: DamageInput<string>): DamageBreakdown {
   return calculate(target, input, "net");
 }

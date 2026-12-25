@@ -1,16 +1,18 @@
 import {drawFace} from "../dice";
+import {describeResponse} from "./damageResponse";
 import {rollKey} from "./quickBurst";
 import {DAMAGE_TYPE_LABEL} from "../types";
 import type {DamageReceipt} from "./quickDamage";
 
 /** 仅供 DM 的本次预览与上笔核对，不把绑定信息写入公开战报。 */
-export function DamageSteps({receipt,onChange,onResets,rolls,setRolls,correction,preview=false}:{
+export function DamageSteps({receipt,onChange,onResets,onResponse,rolls,setRolls,correction,preview=false}:{
+  onResponse?:(key:string,skip:boolean)=>void;
   rolls?:Record<string,number>;setRolls?:(r:Record<string,number>)=>void;correction?:DamageReceipt;preview?:boolean;
   receipt?:DamageReceipt;onChange?:(ids:string[])=>void;onResets?:(ids:string[])=>void
 }){
   if(!receipt)return null;
   const steps=receipt.triggers??(receipt.trigger?[{...receipt.trigger,after:receipt.after.tempHp}]:[]);
-  if(!steps.length)return null;
+  if(!steps.length && !receipt.responses?.length)return null;
   const b=receipt.burst, old=correction?.burst;
   const reuse=b && old && rollKey(receipt.operation.target,b)===rollKey(correction.operation.target,old);
   const pending=onChange || preview;
@@ -58,8 +60,15 @@ export function DamageSteps({receipt,onChange,onResets,rolls,setRolls,correction
               setRolls(next);
             }}/>:<span>骰值 {roll}</span>}</div>
         {hit && <>修正后 {hit.result.parts[0].afterMods} · HP {hit.before.hp} → {hit.after.hp} · 临时 {hit.before.tempHp} → {hit.after.tempHp}
-          <DamageSteps receipt={hit} preview={!!pending}/></>}
+          <DamageSteps receipt={hit} preview={!!pending} onResponse={onResponse}/></>}
       </article>)}
     </>}
+    {receipt.responses?.map(row=><div key={row.key}>
+      <span>{describeResponse(row)} · {row.status==="unknown"?"未执行，请 DM 核对":row.status==="unmet"?"未执行":
+        row.status==="skipped"?"主动跳过":pending?"将执行":"已执行"}</span>
+      {onResponse && (row.status==="skipped" || row.status==="applied") &&
+        <label><input type="checkbox" aria-label={row.ruleId+" 本次跳过"} checked={row.status==="skipped"}
+          onChange={e=>onResponse(row.key,e.target.checked)}/>本次跳过</label>}
+    </div>)}
   </section>;
 }

@@ -77,15 +77,13 @@ it("A–C 与自动、手动和直接改值对照",()=>{
 })
 
 // 独立预览自行判断杂兵例外，正式窗口与执行结果应一致。
-it("D/E 核对规则目标并报告当前差异",()=>{
+it("DMG-06 抗力易伤相抵和 MON-09 杂兵失手在预览、攻击窗口与工作流一致",()=>{
   const fire = compare({resistances:{fire:8},vulnerabilities:{fire:6}},row(3),"fire")
   const miss = compare({maxHp:1,hp:1,bloodied:0,tier:"杂兵"},row(12,false),"cold")
   expect(fire.result.hpLoss).toBe(1)
   expect(miss.result).toMatchObject({hpLoss:0,pendingEffects:["减速"]})
   expect(miss).toMatchObject({windowAmount:0,actualLoss:0})
-  for(const [scenario,m] of Object.entries({fire,miss})) {
-    console.info(scenario,{windowAmount:m.windowAmount,actualLoss:m.actualLoss,previewLoss:m.result.hpLoss})
-  }
+  expect(fire).toMatchObject({windowAmount:1,actualLoss:1})
 })
 
 it("F 对照零、免疫、易伤、半伤和多段，临时生命只用一次",()=>{

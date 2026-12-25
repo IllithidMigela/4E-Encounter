@@ -25,8 +25,13 @@ export type BattleEvent =
 
 export type ConfirmedDamage = Extract<BattleEvent, {type:"takeDamage"}> & {
   undoId: number;
+  actionId: string;
   operationId: string;
   packetId: string;
+  raw: number | null;
+  damageTypes?: string[];
+  origin: "attack" | "raw" | "finalDamage" | "response";
+  parentPacketId?: string;
   absorbed: number;
   hpLoss: number;
 };
@@ -37,13 +42,15 @@ export type ConfirmedDamage = Extract<BattleEvent, {type:"takeDamage"}> & {
 export function* damageEvents(history: readonly UndoUnit[],
   matches?: (fact: DamageReceipt) => boolean): Generator<ConfirmedDamage> {
   for (const unit of history) {
-    const root = unit.damage;
-    if (!root || root.blocked) continue;
-    const hits = Array.isArray(root.burst?.targets) ? root.burst.targets.map(t=>t?.hit) : [];
-    for (const fact of [root,...hits]) {
-      if (!fact) continue;
-      for (const packet of damagePackets(fact)) {
-        if (!matches || matches(fact)) yield {...packet, undoId: unit.id};
+    const roots = Array.isArray(unit.damages) ? unit.damages : [unit.damage];
+    for (const root of roots) {
+      if (!root || root.blocked) continue;
+      const hits = Array.isArray(root.burst?.targets) ? root.burst.targets.map(t=>t?.hit) : [];
+      for (const fact of [root,...hits]) {
+        if (!fact || fact.blocked) continue;
+        for (const packet of damagePackets(fact)) {
+          if (!matches || matches(fact)) yield {...packet, undoId: unit.id};
+        }
       }
     }
   }
@@ -52,7 +59,7 @@ export function* damageEvents(history: readonly UndoUnit[],
 /** 单笔结果的纯投影。预览和历史共用判定，预览本身不能发事件。 */
 export function* damagePackets(fact: DamageReceipt): Generator<Omit<ConfirmedDamage, "undoId">> {
   const op = fact.operation;
-  if (!op?.target || !op.id || (op.kind !== "attack" && op.kind !== "finalDamage") ||
+  if (!op?.target || !op.id || (op.kind !== "attack" && op.kind !== "finalDamage" && op.kind !== "workflow") ||
       !Array.isArray(fact.result?.parts)) return;
   for (const part of fact.result.parts) {
     if (!part?.packetId || !Number.isSafeInteger(part.afterMods) || part.afterMods <= 0 ||
@@ -62,7 +69,11 @@ export function* damagePackets(fact: DamageReceipt): Generator<Omit<ConfirmedDam
     yield {
       type: "takeDamage", cid: op.target, amount: part.afterMods,
       source: fact.source ?? undefined, damageType: fact.type ?? undefined,
+      damageTypes: fact.damageTypes ?? (fact.type ? [fact.type] : undefined),
       operationId: op.id, packetId: part.packetId,
+      actionId: fact.actionId ?? op.id, parentPacketId: fact.parentPacketId,
+      origin: fact.origin ?? (op.kind==="finalDamage" ? "finalDamage" : "raw"),
+      raw: Number.isSafeInteger(part.raw) ? part.raw : null,
       absorbed: part.absorbed, hpLoss: part.hpLoss,
     };
   }

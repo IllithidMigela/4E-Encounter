@@ -598,6 +598,8 @@ export interface Combatant extends CombatantStats {
   /** 当前棋子按数组顺序执行，id 在本棋子内唯一。缺省时兼容旧单条绑定。 */
   damageTriggers?: DamageTrigger[];
   damageTrigger?: DamageTrigger;
+  /** 受伤事后响应，按持有者和每一伤害包独立绑定。 */
+  damageResponses?: import("./battle/damageResponse").DamageResponse[];
   /** DM 自定义资源，键为本棋子内的资源标识。 */
   customResources?: Record<string, CustomResource>;
   pos: { x: number; y: number } | null;
@@ -769,6 +771,8 @@ export interface UndoUnit {
   powerRecord?: import("./battle/declaration").PowerRecord;
   turnEnd?: string;
   damage?: import("./battle/quickDamage").DamageReceipt;
+  /** 一次普通攻击的各目标。快速及手动单笔沿用 damage。 */
+  damages?: import("./battle/quickDamage").DamageReceipt[];
   /** 实际回合持有者可能不同于发动反应的角色。 */
   activeCid?:string;
   surpriseBefore?:{attackers:string[];active:boolean}|null;

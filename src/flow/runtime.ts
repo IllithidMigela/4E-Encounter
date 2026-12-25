@@ -7,6 +7,8 @@
  * 3. 按状态实例各自到期（多来源互不影响）；
  * 4. 派生数值求值时应用“特例优于通则”，核心规则只读。
  */
+import { computeDamage } from "../engine";
+import { applyTempHp } from "../core/rules/damage";
 import type {
   ConditionExpr,
   CoreRule,
@@ -351,35 +353,9 @@ export function rollExpr(expr: string, rng: () => number, manual?: number): { va
 
 /** 4E 伤害修正：免疫 → 抗力/易伤（不叠加）→ 来源虚弱/目标虚体 → 临时生命。 */
 export function computeFlowDamage(world: FlowWorld, target: FlowToken, amount: number, type: string[] | undefined, ctx: ExecCtx, halfAfterMods=false): DamageBreakdown {
-  const raw = Math.max(0, amount);
-  const out: DamageBreakdown = { raw, immune: false, resisted: 0, vulnBonus: 0, weakenedHalf: false, insubHalf: false, actual: raw, absorbed: 0 };
-  if (ctx.noMod) {if(halfAfterMods){out.actual=Math.floor(raw/2);out.halfAfterMods=true;}return out;}
-  const types = (type ?? []).filter(Boolean);
-  const immunities = target.immunities ?? [];
-  if (immunities.some((x) => x === "all" || x === "全部" || x === "所有") || types.some((x) => immunities.includes(x))) {
-    out.immune = true;
-    out.actual = 0;
-    return out;
-  }
-  const allRes = target.resistances?.all ?? 0;
-  // 多类型伤害：抗力须覆盖全部类型，取最低；任一类型易伤即可生效，取最高。
-  const res = types.length > 0 ? Math.min(...types.map((x) => Math.max(target.resistances?.[x] ?? 0, allRes))) : allRes;
-  const vul = Math.max(target.vulnerabilities?.all ?? 0, ...types.map((x) => target.vulnerabilities?.[x] ?? 0));
-  out.resisted = Math.min(raw, Math.max(0, res));
-  out.vulnBonus = Math.max(0, vul);
-  let dmg = raw - out.resisted + out.vulnBonus;
   const source = ctx.source ? world.tokens[ctx.source] : undefined;
-  if (source?.states.some((s) => s.condition === "weakened")) {
-    dmg = Math.floor(dmg / 2);
-    out.weakenedHalf = true;
-  }
-  if (target.insubstantial) {
-    dmg = Math.floor(dmg / 2);
-    out.insubHalf = true;
-  }
-  if(halfAfterMods){dmg=Math.floor(dmg/2);out.halfAfterMods=true;}
-  out.actual = Math.max(0, dmg);
-  return out;
+  return computeDamage(target,amount,{type:type?.join("+"),noMod:ctx.noMod,halfAfterMods,
+    weakened:source?.states.some(s=>s.condition==="weakened")});
 }
 
 interface AppliedDamage {
@@ -394,14 +370,11 @@ function applyDamage(world: FlowWorld, target: FlowToken, amount: number, type: 
   const result = computeFlowDamage(world, target, amount, type, ctx,halfAfterMods);
   const before = target.hp;
   const tempBefore = target.tempHp ?? 0;
-  let dealt = result.actual;
-  if (tempBefore > 0 && dealt > 0) {
-    result.absorbed = Math.min(tempBefore, dealt);
-    target.tempHp = tempBefore - result.absorbed;
-    dealt -= result.absorbed;
-  }
-  target.hp -= dealt;
-  if (target.kind !== "pc") target.hp = Math.max(0, target.hp);
+  const applied=applyTempHp({hp:before,tempHp:tempBefore},result.actual);
+  result.absorbed=applied.absorbed;
+  const dealt=result.actual-applied.absorbed;
+  if(applied.absorbed)target.tempHp=applied.tempHp;
+  target.hp=target.kind==="pc"?applied.hp:Math.max(0,applied.hp);
   return { result, before, after: target.hp, tempBefore, dealt };
 }
 
