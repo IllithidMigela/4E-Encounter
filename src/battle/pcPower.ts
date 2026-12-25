@@ -89,8 +89,34 @@ function attackFields(html: string) {
 }
 
 // 只在攻击与命中各自明确标出两个完整分支时配对。原卡和后段保留给 DM。
+const abilityPair=/^(力量|敏捷|体质|智力|感知|魅力)或(力量|敏捷|体质|智力|感知|魅力)vs\.?(AC|强韧|反射|意志)$/i;
+
 function needsMode(line:string) {
-  return /（近战[^）]*）[，,]?\s*或.*（远程）/.test(line) && (line.match(/vs/gi)?.length ?? 0) === 2;
+  return /^(力量|敏捷|体质|智力|感知|魅力)或(力量|敏捷|体质|智力|感知|魅力)(?:[+-]\d+)?vs/i.test(line.replace(/\s/g,"")) ||
+    (/（近战[^）]*）[，,]?\s*或.*（远程）/.test(line) && (line.match(/vs/gi)?.length ?? 0) === 2);
+}
+
+/** 只替换当前攻击与命中里的同一对属性。后段不参与检定，保留原卡供裁决。 */
+export function abilityChoices(p:Entry,d:GlanceData,basics:AttackOption[],equipment:string[]=[]):AttackOption[] {
+  const html=p.details??"";
+  const primary=primaryFields(html);
+  const map=primary?.map??detailMap(html);
+  const attack=map[primary?"主攻击":"攻击"]?.replace(/\s/g,"").match(abilityPair);
+  if (!attack || attack[1]===attack[2] || (map["主目标"]||map["目标"])!=="一个生物") return [];
+  if (actionKindOf(p)!=="standard" || map["触发"] || map["要求"]) return [];
+  const hit=map["命中"]?.replace(/\s/g,"").match(/^([1-9]\d*d[1-9]\d*\+)(..或..)调整值的?([^，。；]*伤害)。?$/i);
+  if (!hit || hit[2]!==attack[1]+"或"+attack[2]) return [];
+  const type=hit[3].slice(0,-2);
+  if (type && !Object.hasOwn(DAMAGE_TYPE_ZH,type)) return [];
+  const miss=map["失手"]||map["未命中"];
+  if (miss && !/^一半伤害。?$/.test(miss)) return [];
+  return attack.slice(1,3).map(ability=>{
+    // 接触使用角色自身触及，不能借用长柄武器的基本攻击射程。
+    const branch={...p,name:p.name+" · "+ability,range:p.range==="近战触及"?"近战1":p.range};
+    const selected={目标:"一个生物",命中:hit[1]+ability+"调整值的"+hit[3],失手:miss};
+    const base=mapAttack(branch,d,selected,ability+" vs. "+attack[3],{map:selected,rest:""});
+    return finishPower(branch,basics,equipment,base);
+  });
 }
 
 export function weaponChoices(p:Entry,d:GlanceData,basics:AttackOption[],equipment?:string[]):AttackOption[] {

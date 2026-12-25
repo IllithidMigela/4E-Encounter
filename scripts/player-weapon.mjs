@@ -9,7 +9,12 @@ const browser=await chromium.launch({channel:'msedge'})
 try{
   await server.listen()
   const powers=JSON.parse(readFileSync('public/data/categories/power.json','utf8'))
-  for(const [id,usage] of [['毁灭之路 Path of Destruction','daily'],['规避攻击 Evasive Strike','encounter']]){
+  const weapon=[['近战1',6,'2d10+1',1,15],['远程20',11,'2d10+6',2,20]]
+  for(const [id,usage,options] of [
+    ['双月之触 Touch of the Two Moons','daily',[['近战1',6,'4d10+1',1,29,2],['近战1',11,'4d10+6',1,34,5]]],
+    ['暗影长枪 Shadow Lance','encounter',[['远程10',11,'2d10+6',2,20],['远程10',6,'2d10+1',2,15]]],
+    ['毁灭之路 Path of Destruction','daily',weapon],['规避攻击 Evasive Strike','encounter',weapon]
+  ]){
     const card=powers.find(x=>x.id===id)
     const name=card.name
     const page=await browser.newPage({viewport:{width:1600,height:960}})
@@ -31,7 +36,9 @@ try{
     combatants[0].rawChar={...await page.evaluate(async()=> (await import('/src/4ebuild/sheet/character.ts')).defaultCharacter()),name:'施法者',level:10,abilities:{str:12,dex:22,con:10,int:18,wis:18,cha:10},
       powerSlots:{atWill:[],encounter:[],daily:[],utility:[],special:[],[usage]:[card.id]}}
     const char=combatants[0].rawChar
+    Object.assign(char.abilities,{cha:12,con:22,int:22})
     char.abilityBase=char.abilities
+    combatants[1].fort=14
     char.baseItems=['w:战斧 Battleaxe','w:长弓 Longbow']
     for(const rows of [char.combatMods.attacks,char.combatMods.damages]){
       Object.assign(rows[0],{ability:'str',profImplement:true})
@@ -55,32 +62,37 @@ try{
     const before=await state()
     const choices=page.locator('.ff-augment-choice')
     await chip.click()
-    assert.deepEqual((await choices.allInnerTexts()).map(x=>x.split('\n')[1]),[
-      '近战1 · 一个生物 · 攻击 +6 · 伤害 2d10+1','远程20 · 一个生物 · 攻击 +11 · 伤害 2d10+6'
-    ])
+    assert.deepEqual((await choices.allInnerTexts()).map(x=>x.split('\n')[1]),
+      options.map(([range,attack,expr])=>range+' · 一个生物 · 攻击 +'+attack+' · 伤害 '+expr))
     await page.getByRole('dialog').getByText('取消').click()
     assert.deepEqual(await state(),before)
-    for(const [i,cancel] of [[1,true],[0,false],[1,false]]){
+    const cases=[[1,true],[0,false],[1,false]]
+    if(options[0][5]) cases.push([0,false,true],[1,false,true])
+    for(const [i,cancel,miss] of cases){
+      const [range,attack,,target,full,half]=options[i]
       await chip.click()
       await choices.nth(i).click()
-      await page.evaluate(()=>{Math.random=()=>.65})
-      await token(i+1).click()
+      await page.evaluate(n=>{Math.random=()=>n},miss ? .05 : .65)
+      await token(target).click()
       await apply.waitFor()
-      assert.equal(await page.locator('.es-settle-row-plus').first().innerText(),i?'+11':'+6')
-      assert.equal(await page.locator('.es-settle-range').innerText(),(i?'远程20':'近战1')+' · 一个生物')
-      assert.equal(await page.locator('.es-settle-row-name').innerText(),combatants[i+1].name)
+      assert.equal(await page.locator('.es-settle-row-plus').first().innerText(),'+'+attack)
+      assert.equal(await page.locator('.es-settle-range').innerText(),range+' · 一个生物')
+      assert.equal(await page.locator('.es-settle-row-name').innerText(),combatants[target].name)
       if(cancel){
         await page.locator('.es-settle-cancel').click()
       }else{
         await apply.click()
-        assert.deepEqual(await state(),{hp:i?[80,60]:[65,80],uses:{['pcp-'+id]:1},standard:false,depth:before.depth+1})
+        const hp=[80,80]
+        hp[target-1]-=miss?half:full
+        assert.deepEqual(await state(),{hp,uses:{['pcp-'+id]:1},standard:false,depth:before.depth+1})
+        assert.equal(await apply.isVisible(),false)
         await page.keyboard.press('Control+z')
       }
       assert.deepEqual(await state(),before)
       await token(0).click()
     }
     assert.deepEqual(errors,[])
-    console.log(card.source,id,'近战1 +6 扣15，远程20 +11 扣20，选择及结算取消、单次消耗、撤回通过')
+    console.log(card.source,id,options,'选择及结算取消、单次消耗、撤回通过')
     await page.close()
   }
 }finally{

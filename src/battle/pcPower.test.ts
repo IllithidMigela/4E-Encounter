@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type { Entry } from "../4ebuild/data/types";
 import type { GlanceData } from "../4ebuild/overview/derive";
-import { encounterPower,itemPowers,pcPowerHasAttack, pcPowerToAttack, weaponChoices } from "./pcPower";
+import { abilityChoices, encounterPower,itemPowers,pcPowerHasAttack, pcPowerToAttack, weaponChoices } from "./pcPower";
 
 const glance = {
   halfLevel: 5,
@@ -142,7 +142,28 @@ describe("遭遇速览威能",()=>{
     expect(weaponChoices(dual,glance,[])).toEqual([]);
     expect(encounterPower(dual,glance,[])).toMatchObject({attack:null,coverage:"manual",primary:{}});
   });
-  it("不以次攻击的角色属性代替野兽主攻击，多选属性保留原文交 DM",()=>{
+  it("双属性主攻只锁定本段，保留原文，配对不明时交 DM",()=>{
+    const p=powers.get("双月之触 Touch of the Two Moons")!;
+    const options=abilityChoices(p,glance,[]);
+    expect(options.map(a=>[a.attack,a.defense,a.damageExpr,a.halfDamageOnMiss])).toEqual([
+      [11,"fort","4d10+6",true],[7,"fort","4d10+2",true]
+    ]);
+    for(const a of options){
+      expect(a.primary).toEqual({});
+      expect(a.effectText).toContain("次攻击");
+      expect(a.effectSpecs).toEqual([]);
+    }
+    const lance=powers.get("暗影长枪 Shadow Lance")!;
+    expect(abilityChoices(lance,glance,[]).map(a=>[a.damageType,a.damageExpr,a.effectSpecs])).toEqual([
+      ["necrotic","2d10+1",[]],["necrotic","2d10+6",[]]
+    ]);
+    for(const replacement of ["智力或体质调整值","智力调整值"]){
+      const bad={...lance,details:lance.details!.replace("智力或魅力调整值",replacement)};
+      expect(abilityChoices(bad,glance,[])).toEqual([]);
+      expect(encounterPower(bad,glance,[])).toMatchObject({attack:null,coverage:"manual",primary:{}});
+    }
+  });
+  it("不以次攻击的角色属性代替野兽主攻击，未选属性保留原文交 DM",()=>{
     for(const id of ["强力冲锋 Primal Rampage","双月之触 Touch of the Two Moons"]){
       const p=powers.get(id)!;
       expect(pcPowerHasAttack(p)).toBe(false);

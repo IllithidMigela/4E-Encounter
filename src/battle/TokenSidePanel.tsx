@@ -11,7 +11,7 @@ import type { Entry } from "../4ebuild/data/types";
 import { migrateCharacter, type Character, type DefenseKey } from "../4ebuild/sheet/character";
 import "./augment.css";
 import { augmentChoices } from "./augment";
-import { encounterPower, weaponChoices } from "./pcPower";
+import { abilityChoices, encounterPower, weaponChoices } from "./pcPower";
 import { defModOf } from "../engine";
 import ThemeScope from "../carbuild/ThemeScope";
 import "../4ebuild/sheet.css";
@@ -308,9 +308,10 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
   const usePower = useCallback((p: Entry) => {
     const convert=(entry:Entry)=>encounterPower(entry,glance,c.attacks,c.char?.equipmentNames);
     const variants=augmentChoices(p);
-    const options=variants.length ? variants.map(convert) : weaponChoices(p,glance,c.attacks,c.char?.equipmentNames);
+    const weapons=variants.length ? [] : weaponChoices(p,glance,c.attacks,c.char?.equipmentNames);
+    const options=variants.length ? variants.map(convert) : weapons.length ? weapons : abilityChoices(p,glance,c.attacks,c.char?.equipmentNames);
     if (options.length) {
-      setChoice({cid:c.cid,name:p.name,title:variants.length?"选择强化档位":"选择攻击方式",options});
+      setChoice({cid:c.cid,name:p.name,title:variants.length?"选择强化档位":weapons.length?"选择攻击方式":"选择攻击属性",options});
       return;
     }
     onSelectRef.current(c.cid,convert(p));
@@ -340,7 +341,7 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
               onSelectRef.current(c.cid,option);
             }}>
             <strong>{option.name.slice(choice.name.length+3)}</strong>
-            <span>{option.range} · {option.target}{choice.title!=="选择攻击方式" || option.attack==null ? "" :
+            <span>{option.range} · {option.target}{choice.title==="选择强化档位" || option.attack==null ? "" :
               " · 攻击 "+(option.attack>=0?"+":"")+option.attack+" · 伤害 "+option.damageExpr}</span>
             <small>{option.effectText}</small>
           </button>)}
