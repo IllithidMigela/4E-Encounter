@@ -404,6 +404,7 @@ export function encounterPower(p:Entry,d:PowerStats,basics:AttackOption[],equipm
   const html=p.details??p.fields?.details??"";
   const range=(p.range??p.fields?.range??"").replace(/\s/g,"");
   const effects=(!p.fields?.details || p.fields.details===html) && !p.id.startsWith("item:") &&
+    !/架势/.test((p.keywords??"")+(p.fields?.keywords??"")) &&
     /^(随意|遭遇|每日)$/.test(p.usageZh??"") &&
     readPowerEffects(html,range,p.actionType??"",name=>d.mods[ABIL_ZH[name]]);
   if(effects) {

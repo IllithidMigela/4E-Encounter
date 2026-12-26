@@ -106,15 +106,28 @@ export function isRunning(c: Pick<Combatant, "effects">): boolean {
   return (c.effects ?? []).some((e) => e.runSpeed === true);
 }
 
-/** 防御修正合计（批 3-3b）：累加 effects 中 defMods 对应防御值 */
-export function defModOf(c: Pick<Combatant, "effects">, key: DefenseKey): number {
-  let total=0, power=0;
-  for (const e of c.effects ?? []) {
-    const value=e.defMods?.[key] ?? 0;
-    if (e.bonusType==="power" && value>0) power=Math.max(power,value);
-    else total+=value;
+/** MOD-02～04。每项数值独立取高，同名无类型加值和罚值分开比较。旧档无来源的修正仍逐项相加。 */
+export function effectModifier(c: Pick<Combatant, "effects">, key: DefenseKey | "attack" | "damage"): number {
+  if (!c.effects?.length) return 0;
+  let total=0;
+  const best = new Map<string, number>();
+  for (const e of c.effects) {
+    const value = key==="attack" ? e.atkMods : key==="damage" ? e.dmgMods : e.defMods?.[key];
+    if (!value) continue;
+    const type = e.bonusType;
+    let group: string | undefined;
+    if (value<0 && e.source) group="penalty:"+e.source;
+    if (value>0 && (type==="power" || type==="item")) group=type;
+    if (value>0 && type==="untyped" && e.source) group="bonus:"+e.source;
+    if (!group) total+=value;
+    else if (Math.abs(value)>Math.abs(best.get(group) ?? 0)) best.set(group,value);
   }
-  return total+power;
+  for (const value of best.values()) total+=value;
+  return total;
+}
+
+export function defModOf(c: Pick<Combatant, "effects">, key: DefenseKey): number {
+  return effectModifier(c,key);
 }
 
 /** 持有者是否对外提供战斗优势（奔跑）：被攻击时攻击方自动获得 +2 */

@@ -2,7 +2,7 @@
 // 纯函数：只读 Combatant，不改状态；App / AttackDialog / 移动入口共用，避免各写一套分支。
 import type { AttackOption, Combatant, ConditionKey } from "../types";
 import { CONDITION_LABEL } from "../types";
-import { coverOf, sameTeam, tokenDistance } from "../engine";
+import { coverOf, effectModifier, sameTeam, tokenDistance } from "../engine";
 
 /** 单条状态对规则的硬性影响（缺省 = 无自动影响，仅展示）。 */
 export interface ConditionRule {
@@ -87,12 +87,12 @@ export function saveModOf(c: Pick<Combatant, "effects">): number {
 
 /** 攻击骰修正合计（读取已挂载效果 atkMods）。 */
 export function attackModOf(c: Pick<Combatant, "effects">): number {
-  return (c.effects ?? []).reduce((s, e) => s + (e.atkMods ?? 0), 0);
+  return effectModifier(c,"attack");
 }
 
 /** 伤害骰修正合计（读取已挂载效果 dmgMods）。 */
 export function damageModOf(c: Pick<Combatant, "effects">): number {
-  return (c.effects ?? []).reduce((s, e) => s + (e.dmgMods ?? 0), 0);
+  return effectModifier(c,"damage");
 }
 
 /** 万律书第六章「夹击」。只看相邻占格。目标边外的一格必须与对边

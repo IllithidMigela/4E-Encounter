@@ -1,9 +1,16 @@
 import type { ActiveEffect, AttackOption, Combatant, DefenseKey } from '../types'
 import { grantTempHp } from '../core/rules/hp'
-import { heal, isDead, losBlocked, sameTeam, tokenDistance } from '../engine'
+import { fmtMod, heal, isDead, losBlocked, sameTeam, tokenDistance } from '../engine'
+import { DEFENSE_LABEL } from '../types'
 
 type Amount = { base: 'fixed' | 'modifier' | 'bloodied' | 'surgeValue'; factor:number; add:number; modifier?:number; text:string }
+type StatKey = DefenseKey | 'attack' | 'damage'
+type Modifier = {
+  op:'modifier'; stats:StatKey[]; bonus:number; bonusType?:ActiveEffect['bonusType']
+  at:'start'|'end'|'encounter'|'keep'
+}
 type Step =
+  | Modifier
   | { op:'tempHp'|'heal'; value:Amount }
   | { op:'teleport'; distance:number }
   | { op:'defense'; defenses:DefenseKey[]; bonus:number; at:'start'|'end' }
@@ -13,6 +20,47 @@ export type PowerEffects = {
 }
 const defenses:Record<string,DefenseKey> = {AC:'ac',强韧:'fort',反射:'ref',意志:'will'}
 const small = (n:number) => Number.isSafeInteger(n) && n>0 && n<=9999
+const statNames = {...DEFENSE_LABEL,attack:'攻击骰',damage:'伤害骰'}
+const bonusNames = {power:'威能',item:'物品',untyped:'无名'}
+
+// 一句并列修正共用句首或句尾的期限。多句必须各自明确且期限相同，不跨句借用。
+function selfModifiers(text:string):PowerEffects|undefined {
+  const steps:Modifier[]=[]
+  const until = /直到(?:(?:本次?|此)?遭遇结束|你的?下一?回合(?:开始|结束))/
+  for (let sentence of text.normalize('NFKC').replace(/\s/g,'').replace(/。$/,'').split('。')) {
+    const timer=sentence.match(until)
+    if (timer) {
+      if (timer.index===0) sentence=sentence.slice(timer[0].length).replace(/^,/,'')
+      else if (sentence.endsWith(timer[0])) sentence=sentence.slice(0,-timer[0].length).replace(/,$/,'')
+      else return
+    }
+    const at=!timer?'keep':timer[0].includes('遭遇')?'encounter':timer[0].endsWith('开始')?'start':'end'
+    if (steps.length && steps[0].at!==at) return
+    if (!sentence.startsWith('你')) return
+    for (const part of sentence.split(/(?<=[加减]值)[,;]?(?:同时|并且|且|并|但|但是|然后)?(?=你?在)/)) {
+      const m=part.match(/^你?在(.+?)上(获得|受到)([+\-−]?)(\d+)(威能|物品|无名|无类型)?(加值|减值)$/)
+      if (!m) return
+      const [,list,verb,sign,value,type,kind]=m
+      const penalty=kind==='减值'
+      if (!small(+value) || penalty !== (verb==='受到')) return
+      if (penalty ? sign==='+' || type : /[-−]/.test(sign)) return
+      const stats:StatKey[]=[]
+      for (const key of list.split(/[、,和与及]/)) {
+        if (key==='所有防御' || key==='全部防御') stats.push(...Object.values(defenses))
+        else if (key==='攻击骰' || key==='伤害骰') stats.push(key==='攻击骰'?'attack':'damage')
+        else {
+          const name=key.replace(/防御$/,'')
+          if (!Object.hasOwn(defenses,name)) return
+          stats.push(defenses[name])
+        }
+      }
+      if (new Set(stats).size!==stats.length) return
+      const bonusType=penalty?undefined:type==='威能'?'power':type==='物品'?'item':'untyped'
+      steps.push({op:'modifier',stats,bonus:penalty?-Number(value):Number(value),bonusType,at})
+    }
+  }
+  return {recipient:'self',steps}
+}
 
 function amount(text:string,mod:(ability:string)=>number|undefined):Amount|undefined {
   const value = text.replace(/^等(?:同)?于/,'').replace(/的$/,'').replace(/点$/,'')
@@ -30,6 +78,7 @@ function amount(text:string,mod:(ability:string)=>number|undefined):Amount|undef
 // 逐项读取，遇到限制、否定、选择或费用等未建模语义时整段交由 DM。禁止截取能匹配的半句。
 export function parsePowerEffectsText(text:string,recipient:PowerEffects['recipient'],
   mod:(ability:string)=>number|undefined):PowerEffects|undefined {
+  if (recipient==='self' && /[加减]值/.test(text) && !/传送|生命/.test(text)) return selfModifiers(text)
   const subject = recipient==='self'?'你':'目标'
   const clauses = text.replace(/\s/g,'').replace(/。$/,'').split(/。|，然后|，且/)
   const steps:Step[]=[]
@@ -96,15 +145,21 @@ export function previewEffects(attack:AttackOption,actor:Combatant,target:Combat
     if (step.op==='teleport') {
       distance=step.distance
       lines.push('传送至 '+distance+' 格内的合法空格')
-    } else if (step.op==='defense') {
-      const duration='施放者下回合'+(step.at==='end'?'结束':'开始')
-      const names=Object.keys(defenses).filter(k=>step.defenses.includes(defenses[k]))
-      const label=names.join('、')+' +'+step.bonus+' 威能加值'
+    } else if (step.op==='defense' || step.op==='modifier') {
+      const stats = step.op==='defense'?step.defenses:step.stats
+      const bonusType = step.op==='defense'?'power':step.bonusType
+      const duration = {start:'施放者下回合开始',end:'施放者下回合结束',encounter:'直到遭遇结束',keep:'手动移除'}[step.at]
+      const at=step.at==='encounter'?'keep':step.at
+      const label=stats.map(k=>statNames[k]).join('、')+' '+fmtMod(step.bonus)+' '+(bonusType?bonusNames[bonusType]+'加值':'减值')
       const effect:ActiveEffect={kind:'buff',source:attack.name,raw:attack.effectText,
-        label,duration,bonusType:'power',defMods:Object.fromEntries(step.defenses.map(k=>[k,step.bonus])),
-        manualTimer:{owner:actor.cid,source:actor.cid,at:step.at,skip:step.at==='end'}}
+        label,duration,bonusType,manualTimer:{owner:actor.cid,source:actor.cid,at,skip:at==='end'}}
+      for (const k of stats) {
+        if (k==='attack') effect.atkMods=step.bonus
+        else if (k==='damage') effect.dmgMods=step.bonus
+        else (effect.defMods??={})[k]=step.bonus
+      }
       next.effects=[...next.effects??[],effect]
-      lines.push(label+'，至'+duration+'（同类型取高）')
+      lines.push(label+'，'+duration+(bonusType==='power'||bonusType==='item'?'（同类型取高）':''))
     } else {
       const v=step.value
       const base=v.base==='fixed'?0:v.base==='modifier'?v.modifier:actor[v.base]

@@ -304,7 +304,7 @@ export interface PhaseTriggerHit {
 export interface ActiveEffect {
   /** 灵气归属。仅范围内生效的条目由当前占格投影生成，不写回棋子。 */
   aura?: { ownerCid: string; powerKey: string; status?: ConditionKey | "grantCA" };
-  bonusType?: "power";
+  bonusType?: "power" | "item" | "untyped";
   manualTimer?: { source:string; owner:string; at:"start"|"end"|"keep"; skip:boolean };
   kind: "condition" | "ongoing" | "mark" | "tempHp" | "regeneration" | "buff" | "note" | "other";
   label: string;
