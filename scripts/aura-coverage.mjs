@@ -51,6 +51,7 @@ for (const [book, cards] of Object.entries(books)) {
       if (reading.mode === 'auto') {
         for (const { events, effect } of [reading, ...(reading.additional ?? [])]) {
           assert.ok(events.length && (effect.kind === 'damage' ? effect.amount > 0 :
+            effect.kind === 'condition' ? effect.status && effect.duration :
             effect.kind === 'modifier' && effect.checks.length && effect.value && effect.duration), id)
         }
         row.spec = reading

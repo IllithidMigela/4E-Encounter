@@ -81,6 +81,7 @@ import AttackDialog from "./AttackDialog";
 import {responseUnavailable} from "./battle/manualResponses";
 import ManualAttack, {manualResult, describeManual, type Entry as ManualEntry} from "./battle/ManualAttack";
 import { tickNotes, tokenName } from "./battle/ManualAttack";
+import { withAuraEffects } from "./battle/auraStatus";
 import ManualDesk, {manualHints} from "./battle/ManualDesk";
 import {QuickContext,previewHealth} from "./battle/QuickHealth";
 import {MapTools,footprint,gridSize} from "./battle/MapTools";
@@ -2765,7 +2766,7 @@ export default function App() {
         }
       }
       if (settings.auto.trigger.aura) {
-        const enteredAuras = auraEnterDetect(moverNext, from, to, combatants, mapCols, mapRows, obstacles);
+        const enteredAuras = auraEnterDetect(moverNext, from, to, combatants, mapCols, mapRows, obstacles, turnOrder[turnIndex]);
         for (const ea of enteredAuras) {
           const key = JSON.stringify([ea.owner.cid,ea.power.key]);
           if (firedAuras.has(key)) continue;
@@ -2798,7 +2799,7 @@ export default function App() {
       }
       return { notices, touched, firedNow };
     },
-    [zones, combatants, mapCols, mapRows, obstacles, settings, snapBefore, patchCombatant, pushTurnLog],
+    [zones, combatants, mapCols, mapRows, obstacles, settings, snapBefore, patchCombatant, pushTurnLog, turnOrder, turnIndex],
   );
 
   /** P0-10/P1-4：强制移动落入深渊/落差格 → 标记「坠落」，伤害与后果交 DM（不自动扣血，无高度层）。 */
@@ -3264,10 +3265,17 @@ export default function App() {
   const runMoveSession = useCallback(() => {
     const ctx = { combatants, cols: mapCols, rows: mapRows, obstacles };
     let s = moveSessionRef.current;
+    const checked = checkCombatants.find(c=>c.cid===s?.mover.cid);
     while (s && s.remaining.length > 0) {
       const mover = s.mover;
       const from = mover.pos;
       if (!from || mover.hp <= 0) break;
+      if (!settings.manualMode && checked && checked.effects?.some(e=>e.aura?.status) &&
+          (!canMove(checked).ok || (checked.conditions.includes("slowed") && s.traveled.length>=effectiveMoveLimit(checked)))) {
+        pushLog(checked.name+" 受灵气影响，停止后续移动。","warn");
+        finalizeMoveSession(false,true);
+        return;
+      }
       const to = s.remaining[0];
       if (!s.oaChecked && settings.auto.trigger.oppDetect && !s.opts.shift) {
         const plan = filterTriggersByEconomy(detectMoveOA(mover, [to], ctx), "opportunity");
@@ -3301,7 +3309,7 @@ export default function App() {
       }
     }
     if (s) finalizeMoveSession(false);
-  }, [combatants, mapCols, mapRows, obstacles, settings.auto.trigger.oppDetect, filterTriggersByEconomy, resumeMoveAfterOA, setCombatantPos, applyEnterSideEffects, enqueueNotices, finalizeMoveSession]);
+  }, [combatants, checkCombatants, mapCols, mapRows, obstacles, settings.manualMode, settings.auto.trigger.oppDetect, filterTriggersByEconomy, resumeMoveAfterOA, setCombatantPos, applyEnterSideEffects, enqueueNotices, finalizeMoveSession,pushLog]);
 
   useEffect(() => {
     runMoveSessionRef.current = runMoveSession;
@@ -3329,7 +3337,8 @@ export default function App() {
     (mover: Combatant, path: Point[], opts: MoveOpts) => {
       if (pendingOA || moveSessionRef.current) return;
       // P0-6：状态约束移动（定身/束缚/震慑/无助/失去意识/石化/支配）
-      const gate = canMove(mover);
+      const checked = checkCombatants.find(c=>c.cid===mover.cid) ?? mover;
+      const gate = canMove(checked);
       if (!gate.ok && !settings.manualMode) {
         setMovePreview(null);
         setPendingOA(null);
@@ -3358,7 +3367,7 @@ export default function App() {
       moveSessionRef.current = { mover, remaining: path, traveled: [], startPos: mover.pos, opts };
       runMoveSessionRef.current();
     },
-    [pendingOA, turnOrder, turnIndex, settings.manualMode, settings.auto.turn.actionBudget, writeEconomy, beginUndo, snapBefore, round, pushLog,mapCols,mapRows,obstacles],
+    [pendingOA, turnOrder, turnIndex, settings.manualMode, settings.auto.turn.actionBudget, writeEconomy, beginUndo, snapBefore, round, pushLog,mapCols,mapRows,obstacles,checkCombatants],
   );
 
   /** 关闭一条待裁决弹窗；若有暂停中的逐格移动，由副作用同步 effect 负责继续。 */
@@ -3417,7 +3426,8 @@ export default function App() {
         pushLog(`${destOccupant.name} 占据该格，不能停在其上。`, "warn");
         return;
       }
-      const ml = settings.manualMode?Math.max(1,mover.speed,effectiveMoveLimit(mover)):effectiveMoveLimit(mover);
+      const limit = effectiveMoveLimit(checkCombatants.find(c=>c.cid===cid) ?? mover);
+      const ml = settings.manualMode ? Math.max(1,mover.speed,limit) : limit;
       const costOf = terrainCostFor(mover, difficult, water);
       const bp =
         ml > 0
@@ -3434,7 +3444,7 @@ export default function App() {
       setMovePreview(null);
       setSelectedId(cid);
     },
-    [combatants, obstacles, chasm, water, difficult, mapCols, mapRows, occupantAt, pushTurnLog, pushLog, settings, beginMove, pendingOA, setCombatantPos],
+    [combatants, checkCombatants, obstacles, chasm, water, difficult, mapCols, mapRows, occupantAt, pushTurnLog, pushLog, settings, beginMove, pendingOA, setCombatantPos],
   );
 
   // ---------- 先攻 / 回合 ----------
@@ -3749,6 +3759,12 @@ export default function App() {
           case "auraCondition": {
             any = true;
             snapBefore(t.cid);
+            const effect = hit.auraEffect;
+            if (effect) {
+              change(t.cid,x=>applyEffectToCombatant(x,effect));
+              record(tname+" · "+effectApplyParts(effect).join("、")+"。原文「"+hit.power.effectText+"」","warn",logPhase,t.cid);
+              break;
+            }
             // phase：当前边界施加 → 下一次同型边界即下轮（phase=1）；「直到其下回合结束」在回合开始施加时
             // 当前回合结束不算「下回合」，须 phase=2 跳过本次边界；持有者锚定依回合顺序（本轮其后=phase1，已过=下轮 phase2）
             let p: 1 | 2 = 1;
@@ -3857,12 +3873,14 @@ export default function App() {
         }
       }
     }
+    // DM 可调换边界任务顺序。先刷新的状态不能再被旧的到期任务删掉。
+    const refreshed: EffectApplyTarget[] = [];
     for(const target of combatants){
       const due=target.effects?.filter(e=>e.manualTimer?.owner===cur && e.manualTimer.at===at);
       if(!due?.length) continue;
       const labels=due.filter(e=>!e.manualTimer?.skip).map(effectText);
       add(labels.length?"到期移除 · "+labels.join("、"):"更新效果时限",target.name,()=>{
-        change(target.cid,c=>tickNotes(c,cur,at));
+        change(target.cid,c=>tickNotes(c,cur,at,refreshed));
         log(target.name+" · "+node.label,"normal",target.cid);
       },{scope:target.cid});
     }
@@ -3957,7 +3975,10 @@ export default function App() {
             log(label+" 触发条件已不满足，跳过。","normal",target.cid);
             return;
           }
-          if (eff && !passive) change(target.cid,x=>applyEffectToCombatant(x,eff,dmg));
+          if (eff && !passive) {
+            refreshed.push(eff);
+            change(target.cid,x=>applyEffectToCombatant(x,eff,dmg));
+          }
           const result = eff?.damage ? "减免前伤害 "+eff.damage+"，结算后 HP "+get(target.cid).hp : detail;
           log(label+" 影响 "+target.name+"："+result+"。"+evidence,"warn",target.cid);
         },{manual:!eff});
@@ -3971,7 +3992,7 @@ export default function App() {
       if (optional ? !auto.trigger.provoke : !auto.trigger.aura) continue;
       if (hit.kind==="auraDamage" && hit.target.cid===cur) mayTakeDamage = true;
       const kind = {auraDamage:"伤害 "+hit.dmg,auraHeal:"治疗 "+hit.heal,auraOngoing:"持续伤害 "+hit.value,
-        auraCondition:hit.condition ? CONDITION_LABEL[hit.condition] : "状态",immediate:"可选反应"}[hit.kind];
+        auraCondition:hit.condition ? CONDITION_LABEL[hit.condition] : hit.spec?.grantCA ? "提供战斗优势" : "状态",immediate:"可选反应"}[hit.kind];
       add(hit.power.name+" · "+kind, hit.owner.name+" → "+hit.target.name,()=>{
         const owner = get(hit.owner.cid), target = get(hit.target.cid);
         if (owner.hp<=0 || (hit.targetBloodied && (target.hp<=0 || target.hp>target.bloodied))) {
@@ -3979,6 +4000,7 @@ export default function App() {
           log(hit.power.name+" 触发条件已不满足，跳过。","normal",target.cid);
           return;
         }
+        if (hit.auraEffect) refreshed.push(hit.auraEffect);
         applyPhaseHits(boundary,[{...hit,target,owner}],change,log);
       },{manual:optional,optional});
     }
@@ -4615,7 +4637,7 @@ export default function App() {
       // B1：伤害类型 + 攻击者虚弱 + 伤害修正开关一并传入，界面「实扣」与实际扣血共用同一管线
       const damageOpts = {
         ...(r.attack.damageType ? { type: r.attack.damageType } : {}),
-        ...(attacker.conditions.includes("weakened") ? { weakened: true } : {}),
+        ...(checkCombatants.find(c=>c.cid===attacker.cid)?.conditions.includes("weakened") ? { weakened: true } : {}),
         ...(settings.auto.life.damageMods ? {} : { noMod: true }),
       };
       const { outcomes, trace: flowTrace } = resolveCombatantHitDamagesWithFlow(
@@ -4704,7 +4726,7 @@ export default function App() {
       }
       tail();
     },
-    [finishAttack,combatants,damageBindings, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
+    [finishAttack,combatants,checkCombatants,damageBindings, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
   );
 
   useEffect(() => {
@@ -5161,7 +5183,7 @@ export default function App() {
       if (ownUndo) beginUndo(round,turnOrder[turnIndex],"调整当前效果");
       if (tracksEffects) snapBefore(cid);
       patchCombatant(cid, (c) => {
-        const next = { ...c, ...patch };
+        const next = { ...(patch.effects ? withAuraEffects(c,patch.effects) : c), ...patch };
         if ("rosterHidden" in patch && Object.keys(patch).length === 1) return next;
         syncBloodied(next);
         return next;
@@ -5252,7 +5274,10 @@ export default function App() {
       patchCombatant(cid, (c0) => {
         const next = { ...c0, conditions:[...c0.conditions], condUntil:{...c0.condUntil} };
         toggleCondition(next, k);
-        if (!next.conditions.includes(k)) delete next.condUntil[k];
+        if (!next.conditions.includes(k)) {
+          delete next.condUntil[k];
+          if (next.effects?.some(e=>e.aura?.status===k)) next.effects = next.effects.filter(e=>e.aura?.status!==k);
+        }
         return next;
       });
       const active = !(c.conditions ?? []).includes(k);
@@ -5836,7 +5861,7 @@ export default function App() {
       beginUndo(round, turnOrder[turnIndex], `${c.name} 移除效果`);
       snapBefore(cid);
       const eff = c.effects[index];
-      patchCombatant(cid, (x) => ({ ...x, effects: (x.effects ?? []).filter((_, i) => i !== index) }));
+      patchCombatant(cid, (x) => withAuraEffects(x,(x.effects ?? []).filter((_, i) => i !== index)));
       pushTurnLog(`${c.name} 移除了${eff.kind === "note" ? "备注" : "效果"}：${eff.label}${eff.source ? `（${eff.source}）` : ""}。`, "normal", "action", cid);
       commitUndo();
     },
@@ -7367,10 +7392,12 @@ export default function App() {
           snapBefore(target.cid);
           patchCombatant(target.cid,c=>{
             if(!ok)return markDone(c,round,keys.map(k=>"save:"+k));
-            if(index>=0)return {...c,effects:c.effects?.filter((_,i)=>i!==index)};
+            if(index>=0)return withAuraEffects(c,(c.effects??[]).filter((_,i)=>i!==index));
             const until={...c.condUntil};
             for(const k of keys)removeSavedCondition(until,k);
-            return {...c,condUntil:until,conditions:c.conditions.filter(k=>!keys.includes(k) || until[k])};
+            const next = {...c,condUntil:until,conditions:c.conditions.filter(k=>!keys.includes(k) || until[k])};
+            if (index===-2) next.effects = next.effects?.filter(e=>e.aura?.status!=="marked");
+            return next;
           });
           pushTurnLog(label,"normal","action",target.cid,{targetIds:[target.cid]});
           commitUndo();

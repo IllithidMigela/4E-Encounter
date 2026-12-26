@@ -265,6 +265,8 @@ export type BattlePhase = "turnStart" | "turnEnd" | "hit";
 /** 阶段检查命中的一次效应触发（来源 + 触发条件已满足 + 载荷）。
  * 由 triggers.phaseTriggerCheck 在每个阶段对棋子统一检查收集；灵光回合触发与反应类威能共用。 */
 export interface PhaseTriggerHit {
+  /** 已完整解析的灵气状态，与进入及持有者开始共用同一挂载路径。 */
+  auraEffect?: EffectApplyTarget;
   kind: "auraDamage" | "auraHeal" | "auraOngoing" | "auraCondition" | "immediate";
   /** 效应持有者（灵气持有者 / 反应威能拥有者） */
   owner: Combatant;
@@ -301,7 +303,7 @@ export interface PhaseTriggerHit {
 /** 已挂载到棋子上的效果（当前效果列表：数据栏/右栏/hover 卡集中显示） */
 export interface ActiveEffect {
   /** 灵气归属。仅范围内生效的条目由当前占格投影生成，不写回棋子。 */
-  aura?: { ownerCid: string; powerKey: string };
+  aura?: { ownerCid: string; powerKey: string; status?: ConditionKey | "grantCA" };
   bonusType?: "power";
   manualTimer?: { source:string; owner:string; at:"start"|"end"|"keep"; skip:boolean };
   kind: "condition" | "ongoing" | "mark" | "tempHp" | "regeneration" | "buff" | "note" | "other";

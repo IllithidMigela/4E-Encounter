@@ -25,6 +25,7 @@ import {
 } from "../engine";
 import { applyEffectToCombatant } from "./resolve";
 import { auraRules, readAura, targetPhaseEffects } from "./auraSpec";
+import { auraStatusTarget, withAuraEffects } from "./auraStatus";
 import { DEFENSE_LABEL } from "../types";
 import { effectiveStatsOf, isRangeEffect } from "./effectiveStats";
 import { maxDamage, parseDiceExpr } from "../dice";
@@ -451,22 +452,23 @@ type AuraHit = {
 
 /** 范围与事件由调用方确认。这里只绑定阵营、条件和目标，绝不把描述性旧规格当作效果。 */
 function auraHit(owner: Combatant, power: AttackOption, target: Combatant, byCid: Map<string,Combatant>,
-  spec: Exclude<ReturnType<typeof readAura>, {mode:"phase"}>): AuraHit | undefined {
+  spec: Exclude<ReturnType<typeof readAura>, {mode:"phase"}>, current?:string): AuraHit | undefined {
   if (target.hp <= 0 || owner.cid === target.cid) return;
   const hit = {owner, power, target, raw:spec.raw, passive:false};
   if (spec.mode === "manual") return {...hit, eff:null};
   if (spec.target !== "any" && sameTeam(owner,target,byCid) !== (spec.target === "ally")) return;
   if (spec.condition.without && target.conditions.includes(spec.condition.without)) return;
-  const passive = spec.effect.kind === "modifier" && spec.effect.duration === "inside";
-  return {...hit, passive, eff:auraEffectTargets(owner, power, target, spec)};
+  const passive = spec.effect.kind !== "damage" && spec.effect.duration === "inside";
+  return {...hit, passive, eff:auraEffectTargets(owner, power, target, spec, current)};
 }
 
 export function auraEffectTargets(holder: Combatant, power: AttackOption, target = holder,
-  spec: ReturnType<typeof readAura> = readAura(power,holder.name)): EffectApplyTarget | null {
+  spec: ReturnType<typeof readAura> = readAura(power,holder.name), current?:string): EffectApplyTarget | null {
   if (spec.mode !== "auto") return null;
   const effect = spec.effect;
   const base: EffectApplyTarget = {cid:target.cid, conditions:[]};
   if (effect.kind === "damage") return {...base, damage:effect.amount, damageType:effect.type};
+  if (effect.kind === "condition") return auraStatusTarget(holder,power,target,effect,current);
   const checks = effect.checks.map(k=>k === "attack" ? "攻击骰" : DEFENSE_LABEL[k]).join("、");
   const label = holder.name+"【"+power.name+"】"+checks+fmtMod(effect.value);
   const inside = effect.duration === "inside";
@@ -540,6 +542,7 @@ export function auraEnterDetect(
   cols: number,
   rows: number,
   blocked?: Set<string>,
+  current = mover.cid,
 ): AuraHit[] {
   const out: AuraHit[] = [];
   const byCid = new Map(combatants.map(c=>[c.cid,c]));
@@ -552,7 +555,7 @@ export function auraEnterDetect(
       const cells = auraCellsOf(c, power, cols, rows, blocked);
       if (spaceIntersects(from,mover.size,cells) || !spaceIntersects(to,mover.size,cells)) continue;
       for (const rule of rules) {
-        const hit = auraHit(c,power,mover,byCid,rule);
+        const hit = auraHit(c,power,mover,byCid,rule,current);
         if (hit) out.push(hit);
       }
     }
@@ -578,7 +581,7 @@ export function auraTurnStartTick(
     const cells = auraCellsOf(holder,power,cols,rows,blocked);
     for (const target of affectedIn(combatants,cells,holder.cid)) {
       for (const rule of rules) {
-        const hit = auraHit(holder,power,target,byCid,rule);
+        const hit = auraHit(holder,power,target,byCid,rule,holder.cid);
         if (hit) hits.push(hit);
       }
     }
@@ -595,9 +598,13 @@ export function withoutExpiredAuras(combatants: Combatant[]) {
   const result = combatants.map(c => {
     if (!c.effects?.some(e => e.aura)) return c;
     const effects = c.effects.filter(e => !e.aura || (!isRangeEffect(e) && owners.has(e.aura.ownerCid)));
-    if (effects.length === c.effects.length) return c;
+    // 普通同名状态可能先豁免或到期。仍在计时的灵气保留自己的可见状态。
+    if (effects.length === c.effects.length && !effects.some(e=>{
+      const status = e.aura?.status;
+      return status && status!=="grantCA" && !c.conditions.includes(status);
+    })) return c;
     changed = true;
-    return {...c, effects};
+    return withAuraEffects(c,effects);
   });
   return changed ? result : combatants;
 }
@@ -736,9 +743,16 @@ export function phaseTriggerCheck(
             break;
           }
           case "auraCondition": {
-            if (!spec.condition) continue;
+            const status = spec.grantCA ? "grantCA" : spec.condition;
+            if (!status) continue;
+            const end = spec.expires === "end";
+            const auraEffect = reading.mode === "auto" ? auraStatusTarget(h,power,target,{
+              kind:"condition", status, duration:spec.expiryOwner ? (end ? "ownerEnd" : "ownerStart")
+                : (end ? "targetEnd" : "targetStart"),
+            },target.cid) : undefined;
             out.push({
               kind: "auraCondition",
+              auraEffect,
               owner: h,
               power,
               spec,

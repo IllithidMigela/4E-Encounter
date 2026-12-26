@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseCreature, type Entry } from "../monsterParse";
 import type { AttackOption, Combatant, UndoUnit } from "../types";
-import { dealDamage, defModOf } from "../engine";
-import { attackModOf } from "./conditionRules";
-import { applyEffectToCombatant } from "./resolve";
+import { dealDamage, defModOf, effectiveMoveLimit } from "../engine";
+import { attackAdjustmentsOf, attackModOf } from "./conditionRules";
+import { applyEffectToCombatant, resolveCombatantHitDamagesWithFlow } from "./resolve";
 import { readAura } from "./auraSpec";
 import { auraCheckView, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, withoutExpiredAuras } from "./triggers";
 import { snapshotBefore, restoreCombatants } from "./combatantUndo";
@@ -13,7 +13,9 @@ import { tickNotes } from "./ManualAttack";
 // 分册 MM/042、115、195，MM2/571，MM3/670、674、778、785、934。只解析来源、完整标题与正文均匹配的卡。
 const entries: Entry[] = JSON.parse(readFileSync("public/data/creature.json","utf8"));
 function card(source: "MM"|"MM2"|"MM3", id: string, raw: string) {
-  const entry = entries.find(e=>e.source===source && e.id===id && e.sourceText.includes(raw));
+  // 分册有跨 div 断行的句子，仍须完整匹配拼回的原文。
+  const entry = entries.find(e=>e.source===source && e.id===id &&
+    e.sourceText.replace(/<\/div>\s*<div class="description">/g,"").includes(raw));
   if (!entry) throw Error("分册原文不匹配 "+id);
   const parsed = parseCreature(entry)!;
   const power = parsed.attacks.find(p=>p.kind==="aura" && p.effectText===raw);
@@ -151,7 +153,6 @@ describe("预留原文：进出、开始与结束、重载及一步撤回",()=>{
   it.each([
     card("MM","疯狂缚灵 Mad Wraith","任何在该灵气内结束回合的敌人受到 5 点心灵伤害，且该缚灵滑移它最多两格。"),
     card("MM2","火焰魔晶 Flame Shard","所有在该灵气内结束回合的敌人受到 5 点火焰伤害且在其当前回合中对持续火焰伤害的豁免受到-2 减值。"),
-    card("MM3","蝇群魔 Swarm Devil","任何在该灵气内开始回合的敌人受到 10 点强酸伤害并迟缓直到其下回合结束。"),
   ])("$name 未支持分句整项交 DM，旧档局部标注不扣血",({power})=>{
     expect(power.coverage).toBe("manual");
     const h = owner({...power,effectSpecs:[{kind:"auraDamage",value:5,raw:power.effectText!,trigger:"end"}]});
@@ -182,8 +183,132 @@ describe("新增的单时点原文",()=>{
   });
 });
 
+// 按分册哈希留出的状态原文，保持真实持有者名，cid 与名称分开。
+function holderOf({name,power}:ReturnType<typeof card>) {
+  expect(power.coverage).toBe("fully");
+  return {...owner(power),name};
+}
+const view = (h:Combatant,t:Combatant)=>auraCheckView([h,t],12,12,new Set())[1];
+const away = (t:Combatant)=>({...t,pos:{x:10,y:2}});
+const adjust = (attacker:Combatant,target:Combatant)=>
+  attackAdjustmentsOf({attacker,targets:[target],rangeType:"melee"}).total;
+
+describe("预留状态灵气 · 按原文进入正式结算函数",()=>{
+  it("苔藓人守卫：目标开始挂迟缓，出圈仍持续，跳过本次结束，撤回及死亡清理独立",()=>{
+    const h = holderOf(card("MM3","苔藓人守卫 Mossling Guardian","任何在该灵气内开始回合的敌人迟缓直到其下回合结束。"));
+    expect(start(h)).toEqual([]);
+    expect(enter(h)).toEqual([]);
+    expect(phase(h,ally,"turnStart")).toEqual([]);
+    const [hit] = phase(h,enemy,"turnStart");
+    const undo = step([h,enemy],enemy.cid);
+    const t = applyEffectToCombatant(enemy,hit.auraEffect!);
+    expect(t.conditions).toEqual(["slowed"]);
+    expect(t.effects).toMatchObject([{aura:{ownerCid:h.cid,powerKey:h.attacks[0].key},manualTimer:{owner:t.cid,at:"end",skip:true}}]);
+    expect(undo([h,t])).toEqual([h,enemy]);
+    const out = view(h,away(t));
+    expect(effectiveMoveLimit(out)).toBe(2);
+    const first = tickNotes(JSON.parse(JSON.stringify(out)),t.cid,"end");
+    expect(effectiveMoveLimit(first)).toBe(2);
+    expect(tickNotes(first,h.cid,"end")).toEqual(first);
+    expect(tickNotes(first,t.cid,"end")).toMatchObject({conditions:[],effects:[]});
+    const undoDeath = step([h,t],h.cid);
+    const dead = withoutExpiredAuras([{...h,hp:0},t]);
+    expect(dead[1]).toMatchObject({conditions:[],effects:[]});
+    expect(undoDeath(dead)).toEqual([h,t]);
+    expect(withoutExpiredAuras([t])[0].conditions).toEqual([]);
+  });
+  it("深狱炼魔：持有者开始才标记，攻击标记者不减，过下一次持有者结束才解除",()=>{
+    const h = holderOf(card("MM","深狱炼魔 Pit Fiend","任何在该深狱炼魔回合开始时位于该灵气内的敌人被该深狱炼魔标记直到该深狱炼魔下回合结束。"));
+    expect(phase(h,enemy,"turnStart")).toEqual([]);
+    expect(start(h)).toHaveLength(1);
+    const t = applyEffectToCombatant(enemy,start(h)[0].eff!);
+    expect(t.condUntil?.marked?.markerId).toBe(h.cid);
+    expect(adjust(t,h)).toBe(0);
+    expect(adjust(t,ally)).toBe(-2);
+    const first = tickNotes(t,h.cid,"end");
+    expect(first.conditions).toContain("marked");
+    const last = tickNotes(first,h.cid,"end");
+    expect(last.conditions).toEqual([]);
+    expect(last.condUntil?.marked).toBeUndefined();
+  });
+  it("凋零魔：圈内虚弱参与伤害，来源移动、死亡、目标离开及撤回都重算",()=>{
+    const h = holderOf(card("MM2","凋零魔 Withering Devil","在该灵气内的敌人虚弱。"));
+    const t = view(h,enemy);
+    expect(t.conditions).toEqual(["weakened"]);
+    expect(view(h,ally).conditions).toEqual([]);
+    const attack = {cid:h.cid,name:h.name,hit:true,crit:false,fumble:false,roll:15,attackBonus:4,
+      modTotal:0,total:19,damageTotal:10,defense:16,defenseLabel:"AC"};
+    const damage = (c:Combatant)=>resolveCombatantHitDamagesWithFlow([attack],()=>h,()=>null,enemy,
+      {weakened:c.conditions.includes("weakened")}).outcomes[0].c.hp;
+    expect(damage(t)).toBe(35);
+    expect(damage(view(away(h),t))).toBe(30);
+    expect(view({...h,hp:0},t).conditions).toEqual([]);
+    const undo = step([h,enemy],enemy.cid);
+    expect(view(h,away(t)).conditions).toEqual([]);
+    expect(view(h,undo([h,away(enemy)])[1])).toEqual(t);
+    expect(enemy.conditions).toEqual([]);
+  });
+  it("四臂金刚掠夺者：范围战斗优势复用 +2，不创造状态键",()=>{
+    const h = holderOf(card("MM3","四臂金刚掠夺者 Girallon Marauder","在该灵气内的敌人提供战斗优势。"));
+    const t = view(h,enemy);
+    expect(t.conditions).toEqual([]);
+    expect(adjust(h,t)).toBe(2);
+    expect(adjust(h,view(h,away(t)))).toBe(0);
+  });
+  it("蝇群魔：同一时点伤害和状态各一次，一步撤回两项",()=>{
+    const h = holderOf(card("MM3","蝇群魔 Swarm Devil","任何在该灵气内开始回合的敌人受到 10 点强酸伤害并迟缓直到其下回合结束。"));
+    const hits = phase(h,enemy,"turnStart");
+    expect(hits).toMatchObject([{kind:"auraDamage",type:"acid",dmg:10},{kind:"auraCondition",condition:"slowed"}]);
+    const undo = step([h,enemy],enemy.cid);
+    const t = applyEffectToCombatant(enemy,hits[1].auraEffect!);
+    dealDamage(t,hits[0].dmg!,{type:hits[0].type});
+    expect(t).toMatchObject({hp:30,conditions:["slowed"]});
+    expect(undo([h,t])).toEqual([h,enemy]);
+  });
+});
+
 describe("改写正文验证组合，不计入真实卡抽取账",()=>{
   const rewrite = (effectText:string,key="a"):AttackOption=>({...ooze.power,key,effectText});
+  it("同名状态不同到期锚点，刷新先于旧到期也不误删，保留手动状态",()=>{
+    const h = holderOf(card("MM","冰魔（奇鲁魔）[Ice Devil（Gelugon）]","任何在该灵气内开始回合的敌人迟缓直到该冰魔下回合开始。"));
+    const other = {...holderOf(card("MM","蜘蛛集群 Spider Swarm","任何在该灵气内开始回合的敌人迟缓直到其下回合开始。")),cid:"另一来源"};
+    const a = phase(h,enemy,"turnStart")[0].auraEffect!;
+    const b = phase(other,enemy,"turnStart")[0].auraEffect!;
+    const both = applyEffectToCombatant(applyEffectToCombatant(enemy,a),b);
+    expect(both.effects).toHaveLength(2);
+    const one = tickNotes(both,h.cid,"start");
+    expect(one.conditions).toEqual(["slowed"]);
+    expect(tickNotes(applyEffectToCombatant(one,b),one.cid,"start",[b])).toEqual(one);
+    expect(tickNotes(one,one.cid,"start").conditions).toEqual([]);
+    const manual = applyEffectToCombatant({...enemy,conditions:["slowed"]},a);
+    expect(tickNotes(manual,h.cid,"start").conditions).toEqual(["slowed"]);
+    const saved = withoutExpiredAuras([other,{...one,conditions:[]}])[1];
+    expect(saved.conditions).toEqual(["slowed"]);
+    expect(tickNotes(saved,saved.cid,"start").conditions).toEqual([]);
+  });
+  it("换阵营和效果：进入挂两种期限，持有者开始及目标开始分开解除",()=>{
+    const h = owner(rewrite("进入该灵气的盟友陷入定身直到持有者下回合开始，并目盲直到其下回合开始。灵气内的敌人耳聋。"));
+    const effects = enter(h,ally);
+    expect(effects).toHaveLength(2);
+    const undo = step([h,ally],ally.cid);
+    const t = effects.reduce((c,hit)=>applyEffectToCombatant(c,hit.eff!),ally);
+    expect(t.conditions).toEqual(["immobilized","blinded"]);
+    expect(effectiveMoveLimit(t)).toBe(0);
+    const last = tickNotes(t,h.cid,"start");
+    expect(last.conditions).toEqual(["blinded"]);
+    expect(tickNotes(last,t.cid,"start").conditions).toEqual([]);
+    expect(view(h,enemy).conditions).toEqual(["deafened"]);
+    expect(undo([h,t])).toEqual([h,ally]);
+  });
+  it.each(["在灵气内的敌人恐惧。","在灵气内的敌人被标记直到其下回合开始。",
+    "在灵气内开始回合的敌人迟缓直到该盟友下回合结束。","灵气内的敌人提供战斗优势给寒系生物。",
+    "灵气内的敌人目盲并耳聋。灵气内的敌人虚体。","在灵气内开始回合的敌人迟缓（豁免终止）。",
+    "任何在该灵气内开始回合的敌人受到5点伤害且迟缓直到其下回合结束且不能瞬移。"])("%s 旧标注也不能只挂一半",raw=>{
+    const p = {...rewrite(raw),effectSpecs:[{kind:"auraCondition" as const,condition:"slowed" as const,raw,trigger:"start" as const}]};
+    expect(readAura(p,"来源").mode).toBe("manual");
+    expect(phase(owner(p),enemy,"turnStart")).toEqual([]);
+    expect(view(owner(p),enemy)).toEqual(enemy);
+  });
   it("进入或目标结束、目标开始分别结算，不能猜测不明确的每回合或截取半句",()=>{
     const h = owner(rewrite("任何进入该灵气或在其内结束回合的敌人受到6点伤害。盟友在该灵气内开始其回合时，受到2点闪电伤害。"));
     expect(enter(h)).toMatchObject([{eff:{damage:6}}]);

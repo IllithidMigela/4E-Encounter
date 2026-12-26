@@ -1,7 +1,13 @@
 import { DAMAGE_TYPE_ZH, type AttackOption, type ConditionKey, type DamageType, type DefenseKey, type EffectSpec } from "../types.ts";
 
 type AuraEvent = "ownerStart" | "enter" | "targetStart" | "targetEnd";
+export type AuraStatus = {
+  kind: "condition";
+  status: ConditionKey | "grantCA";
+  duration: "inside" | "ownerStart" | "ownerEnd" | "targetStart" | "targetEnd";
+};
 type AuraEffect =
+  | AuraStatus
   | { kind: "damage"; amount: number; type?: DamageType }
   | { kind: "modifier"; checks: ("attack" | DefenseKey)[]; value: number; power: boolean;
       duration: "inside" | "ownerEnd" | "targetEnd" };
@@ -19,6 +25,37 @@ export type AuraSpec = AuraRule & { additional?: AuraRule[] };
 type AuraReading = AuraSpec | { mode: "manual"; event: AuraEvent; raw: string } | { mode: "phase" };
 
 const defenses: Record<string, DefenseKey> = { AC:"ac", 强韧:"fort", 反射:"ref", 意志:"will" };
+
+const statuses = new Map<string, AuraStatus["status"]>([
+  ["迟缓","slowed"], ["减速","slowed"], ["缓慢","slowed"], ["定身","immobilized"],
+  ["虚弱","weakened"], ["目盲","blinded"], ["耳聋","deafened"], ["晕眩","dazed"],
+  ["眩晕","dazed"], ["震慑","stunned"], ["束缚","restrained"], ["倒地","prone"],
+  ["被标记","marked"], ["提供战斗优势","grantCA"],
+]);
+
+function isOwner(word: string, ownerName: string) {
+  const name = ownerName.replace(/\s/g,"");
+  // 导入名可能含括注和英文名，正文用括注前的完整简称。
+  const subject = word.replace(/的$/,"");
+  return ["持有者","灵气持有者","该灵气持有者"].includes(subject) ||
+    [name, name.split(/[（(【\[]/)[0]].some(n => n && (subject === "该"+n || subject === n));
+}
+
+function readStatus(text:string, passive:boolean, who:string, ownerName:string): AuraStatus | undefined {
+  const timed = /^(.+?)[，,]?(?:直到|至)(.+?)(?:的)?下一?回合(开始|结束|终止)$/.exec(text);
+  if (passive === !!timed) return;
+  const state = (timed?.[1] ?? text).replace(/^(?:将)?(?:陷入|处于)?/,"").replace(/状态$/,"");
+  const mark = /^被(.+)标记$/.exec(state);
+  const status = mark && isOwner(mark[1],ownerName) ? "marked" : statuses.get(state);
+  if (!status) return;
+  if (!timed) return {kind:"condition",status,duration:"inside"};
+  const anchor = timed[2];
+  const start = timed[3] === "开始";
+  if (["其","它","目标","该目标","该"+who].includes(anchor))
+    return {kind:"condition",status,duration:start ? "targetStart" : "targetEnd"};
+  if (isOwner(anchor,ownerName))
+    return {kind:"condition",status,duration:start ? "ownerStart" : "ownerEnd"};
+}
 
 function readEffect(text: string, passive: boolean): AuraEffect | undefined {
   const damage = /^(?:将)?受到([1-9]\d*)点?([\u4e00-\u9fff]{0,3})伤害$/.exec(text);
@@ -46,45 +83,50 @@ function faction(word: string): AuraRule["target"] {
 }
 
 /** 目标自己的回合不能借用持有者开始钩子。双时点共用同一目标和效果。 */
-function readTargetDamage(text: string, raw: string): AuraRule | undefined {
+function targetTiming(text: string) {
   const after = /^(?:任何|所有)?((?:进入或)?在(?:该|此)?灵气内|进入(?:该|此)灵气或在其内)(开始和结束|开始|结束)(?:其)?回合的(敌人|盟友|生物)(.+)$/.exec(text);
   const before = /^(?:任何|所有)?(敌人|盟友|生物)在(?:该|此)?灵气内(开始和结束|开始|结束)(?:其)?回合时[，,]?(?:该目标|它|其)?(.+)$/.exec(text);
   const inside = /^(?:任何|所有)?(?:在)?(?:该|此)?灵气内的(敌人|盟友|生物)在其(?:每个?)?回合(开始和结束|开始|结束)时[，,]?(.+)$/.exec(text);
   const parts = after ? [after[3], after[2], after[4]] : (before ?? inside)?.slice(1);
   if (!parts) return;
   const [who, when, body] = parts;
-  const effect = readEffect(body, false);
-  if (effect?.kind !== "damage") return;
   const events: AuraEvent[] = [];
   if (after?.[1].startsWith("进入")) events.push("enter");
   if (when.includes("开始")) events.push("targetStart");
   if (when.includes("结束")) events.push("targetEnd");
-  return {mode:"auto", raw, events, target:faction(who), condition:{inside:true}, effect};
+  return {who,body,events};
 }
 
-function readClause(text: string, ownerName: string, raw: string): AuraRule | "manual" | undefined {
-  const damage = readTargetDamage(text, raw);
-  if (damage) return damage;
-
+function readClause(text: string, ownerName: string, raw: string): AuraRule[] | "manual" | undefined {
+  const timing = targetTiming(text);
   const owner = /^(?:任何|所有)?在(.+?)回合开始时位于(?:该|此)?灵气内的(敌人|盟友|生物)(.+)$/.exec(text)
     ?? /^(?:在|当)?(.+?)回合开始时[，,](?:所有|任何)?(?:在)?(?:该|此)?灵气内的(敌人|盟友|生物)(.+)$/.exec(text);
   if (owner) {
     const subject = owner[1].replace(/的$/,"");
-    if (!["持有者","灵气持有者","该灵气持有者","该生物","该"+ownerName.replace(/\s/g,"")].includes(subject)) return "manual";
+    if (subject !== "该生物" && !isOwner(subject,ownerName)) return "manual";
   }
   const enter = /^(?:任何|所有)?进入(?:该|此)?灵气内?的(敌人|盟友|生物)(.+)$/.exec(text)
     ?? /^(?:当|每当)?(敌人|盟友|生物)进入(?:该|此)?灵气内?时[，,]?(?:该目标|目标|它|其)?(.+)$/.exec(text);
   const inside = /^(?:所有|任何)?(?:在)?(?:该|此)?灵气内(?:的|没有耳聋的)(敌人|生物|盟友)(.+)$/.exec(text)
     ?? /^(敌人|生物|盟友)在(?:该|此)?灵气内时?(.+)$/.exec(text);
-  const match = owner ? owner.slice(2) : (enter ?? inside)?.slice(1);
-  if (match) {
-    const effect = readEffect(match[1], !!inside);
-    if (effect) return {
-      mode:"auto", raw, effect, events:owner ? ["ownerStart"] : enter ? ["enter"] : ["ownerStart","enter"],
+  const match = timing ? [timing.who,timing.body] : owner ? owner.slice(2) : (enter ?? inside)?.slice(1);
+  if (!match) return;
+  const passive = !timing && !!inside;
+  const events: AuraEvent[] = timing?.events ?? (owner ? ["ownerStart"] : enter ? ["enter"] : ["ownerStart","enter"]);
+  const rules: AuraRule[] = [];
+  // 共用主语和时点的并列谓语仍须逐个完整匹配。不能借用后一项的时限。
+  const parts = match[1].split(/[，,]?(?:并且|并|且|以及|同时)/);
+  for (const part of parts) {
+    const effect = readEffect(part,passive) ?? readStatus(part,passive,match[0],ownerName);
+    if (!effect) return parts.length > 1 ? "manual" : undefined;
+    if (timing && (effect.kind === "modifier" || (effect.kind === "condition" && events.includes("targetEnd")))) return "manual";
+    rules.push({
+      mode:"auto", raw, effect, events,
       condition:text.includes("没有耳聋的") ? {inside:true, without:"deafened"} : {inside:true},
       target:faction(match[0]),
-    };
+    });
   }
+  return rules;
 }
 
 /** 整项匹配。不得从一个可识别的数字或旧的描述性 buff 推测余下的限制。 */
@@ -101,16 +143,20 @@ export function readAura(power: AttackOption, ownerName: string): AuraReading {
   for (const clause of clauses) {
     const rule = readClause(clause, ownerName, raw);
     if (rule === "manual") return manual;
-    if (!rule) break;
-    rules.push(rule);
+    if (!rule) {
+      if (clauses.length > 1) return manual;
+      break;
+    }
+    rules.push(...rule);
   }
-  if (rules.length === clauses.length) {
+  if (rules.length) {
     // 同一来源同一威能共享一个修正归属，不能让两个修正互相覆盖。
     if (rules.filter(r => r.effect.kind === "modifier").length > 1) return manual;
     return rules.length === 1 ? rules[0] : {...rules[0], additional:rules.slice(1)};
   }
   // 旧档的局部阶段标注不能跳过正文中的附带效果。
-  if (clauses.length > 1 || /每回合|伤害[，,]?(?:且|并|以及|同时)/.test(text)) return manual;
+  if (clauses.length > 1 || /每回合|伤害[，,]?(?:且|并|以及|同时)|豁免|恐惧|战斗优势/.test(text) ||
+      [...statuses.keys()].some(word=>text.includes(word))) return manual;
   // 保留已有独立阶段处理的灵气，避免又在持有者侧挂载一次。
   if (manual.event !== "enter" && power.effectSpecs?.some(s =>
     s.kind === "auraDamage" || s.kind === "auraHeal" || s.kind === "auraOngoing" || s.kind === "auraCondition"
@@ -126,11 +172,16 @@ export function auraRules(spec: AuraSpec) {
 export function targetPhaseEffects(spec: AuraSpec): EffectSpec[] {
   const effects: EffectSpec[] = [];
   for (const rule of auraRules(spec)) {
-    if (rule.effect.kind !== "damage") continue;
     for (const event of rule.events) {
       if (event !== "targetStart" && event !== "targetEnd") continue;
-      effects.push({kind:"auraDamage", raw:rule.raw, trigger:event === "targetStart" ? "start" : "end",
-        faction:rule.target === "any" ? undefined : rule.target, value:rule.effect.amount, type:rule.effect.type});
+      const trigger = event === "targetStart" ? "start" : "end";
+      const faction = rule.target === "any" ? undefined : rule.target;
+      const effect = rule.effect;
+      if (effect.kind === "damage") effects.push({kind:"auraDamage", raw:rule.raw, trigger,
+        faction, value:effect.amount, type:effect.type});
+      if (effect.kind === "condition") effects.push({kind:"auraCondition", raw:rule.raw, trigger, faction,
+        ...(effect.status === "grantCA" ? {grantCA:true} : {condition:effect.status}),
+        expires:effect.duration.endsWith("Start") ? "start" : "end", expiryOwner:effect.duration.startsWith("owner")});
     }
   }
   return effects;

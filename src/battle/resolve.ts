@@ -8,6 +8,7 @@ import { DAMAGE_TYPE_LABEL, CONDITION_LABEL } from "../types";
 import type { DamageOpts, DamageResult } from "../engine";
 import { addOngoingDamage, dealDamage, dealDamageDetailed, fmtMod, heal, isDead, mergeDeadline, removeSavedCondition, setTempHp, syncBloodied, syncDying } from "../engine";
 import { saveModOf } from "./conditionRules";
+import { sameAuraEffect, withAuraEffects } from "./auraStatus";
 import { executeWorkflow } from "../flow/runtime";
 import type { FlowToken, FlowWorld, TraceNode } from "../flow/types";
 
@@ -92,7 +93,7 @@ export function canSpendAction(budget: ActionBudget | undefined, slot: ActionSlo
  * 同一灵气按持有者和威能刷新，其余效果按标签与来源刷新。
  */
 export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget, damageOpts?: DamageOpts): Combatant {
-  const next = { ...c, conditions:[...c.conditions] };
+  let next = { ...c, conditions:[...c.conditions] };
   for (const k of t.conditions) if (!next.conditions.includes(k)) next.conditions.push(k);
   // 批 4e：状态/标记到期边界（condUntil）随效果一起写入，供回合边界到期清理
   if (t.condUntil) {
@@ -109,15 +110,16 @@ export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget, damag
   if (t.tempHp !== undefined && t.tempHp > 0) setTempHp(next, t.tempHp);
   if (t.heal !== undefined && t.heal > 0) heal(next, t.heal);
   if (t.effects && t.effects.length > 0) {
-    const list = [...(next.effects ?? [])];
+    let list = [...(next.effects ?? [])];
     for (const e of t.effects) {
+      if (e.aura?.status==="marked") list = list.filter(x=>x.aura?.status!=="marked");
       const i = list.findIndex(x => e.aura
-        ? x.aura?.ownerCid === e.aura.ownerCid && x.aura.powerKey === e.aura.powerKey
+        ? sameAuraEffect(x,e)
         : !x.aura && x.label === e.label && x.source === e.source);
       if (i >= 0) list[i] = e;
       else list.push(e);
     }
-    next.effects = list;
+    next = withAuraEffects(next,list);
   }
   // 批 6：直接伤害（auraDamage 灵气回合触发即时扣血；经 dealDamage 完整管线：临时生命吸收/重伤同步/怪物 0 即死）
   if (t.damage && t.damage > 0) dealDamage(next, t.damage, { ...damageOpts, ...(t.damageType ? { type: t.damageType } : {}) });

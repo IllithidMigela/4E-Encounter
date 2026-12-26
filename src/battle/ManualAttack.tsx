@@ -5,9 +5,10 @@ import {DamageSteps} from "./DamageSteps";
 import { loadPowers } from "./manualResponses";
 import { markerOf,responseOptions,type ResponsePick,type PowerBook } from "./manualResponses";
 import { ALL_CONDITIONS, CONDITION_LABEL, KIND_LABEL, isObjectCid, type AttackOption, type ConditionKey, type Combatant } from "../types";
-import {DEFENSE_LABEL,type DefenseKey} from "../types";
+import {DEFENSE_LABEL,type DefenseKey,type EffectApplyTarget} from "../types";
 import {coverLines} from "./effectLine";
 import { effectiveStatsOf } from "./effectiveStats";
+import { sameAuraEffect, withAuraEffects } from "./auraStatus";
 import { StatValue, DamageExpr } from "./StatValue";
 import { heal,interveningEnemies,tokenDistance,parseRange,dealDamage,mergeDeadline } from "../engine";
 
@@ -31,12 +32,14 @@ export type Entry = Status & {
   cid:string; result:string; damage:string; extra?:Status[]; note?:string; timer?:Exclude<Status["duration"],"save">;
 };
 
-export function tickNotes(c:Combatant,owner:string,at:"start"|"end") {
-  return {...c,effects:c.effects?.flatMap(e=>{
+export function tickNotes(c:Combatant,owner:string,at:"start"|"end",refreshed:EffectApplyTarget[]=[]) {
+  if (!c.effects) return c;
+  return withAuraEffects(c,c.effects.flatMap(e=>{
     const t=e.manualTimer;
     if (!t || t.owner!==owner || t.at!==at) return [e];
+    if (e.aura?.status && refreshed.some(r=>r.cid===c.cid && r.effects?.some(x=>sameAuraEffect(x,e)))) return [e];
     return t.skip?[{...e,manualTimer:{...t,skip:false}}]:[];
-  })};
+  }));
 }
 
 export function tokenName(c:Combatant,all:Combatant[]) {
