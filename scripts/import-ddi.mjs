@@ -451,12 +451,12 @@ function handleStatChunk(chunk, stats) {
     }
     return;
   }
-  // —— 豁免 / 动作点 ——
+  // —— 豁免 / 行动点 ——
   if (/^(豁免检定|豁免|savingthrows?|savingthrow|saves?)$/.test(k)) {
     stats.saving = text.replace(/[;；,，。\s]+$/g, "");
     return;
   }
-  if (/^(动作点|动作points?|actionpoints?|ap)$/.test(k)) {
+  if (/^(行动点|动作点|动作points?|actionpoints?|ap)$/.test(k)) {
     const n = toInt(text);
     if (n !== null) stats.ap = n;
     return;
@@ -1312,12 +1312,12 @@ function convertMonster(row, html, opts = {}) {
   const sensesSpan = stats.senses.length ? `<span>''感官'' ${esc(stats.senses.join("；"))}</span>` : "";
   if (speedSpan || sensesSpan) out.push(`<div>${speedSpan}${sensesSpan}</div>`);
 
-  // 抗性/易伤/免疫/豁免/动作点（各自一行，避免解析器正则跨字段吞并）
+  // 抗性/易伤/免疫/豁免/行动点（各自一行，避免解析器正则跨字段吞并）
   if (stats.resist) out.push(`<div><span>''抗力'' ${esc(stats.resist)}</span></div>`);
   if (stats.vuln) out.push(`<div><span>''易伤'' ${esc(stats.vuln)}</span></div>`);
   if (stats.immune) out.push(`<div><span>''免疫'' ${esc(stats.immune)}</span></div>`);
   if (stats.saving) out.push(`<div><span>''豁免'' ${esc(stats.saving)}</span></div>`);
-  if (stats.ap != null) out.push(`<div><span>''动作点'' ${stats.ap}</span></div>`);
+  if (stats.ap != null) out.push(`<div><span>''行动点'' ${stats.ap}</span></div>`);
   if (stats.surge) out.push(`<div><span>${esc(stats.surge)}</span></div>`);
 
   // 威力

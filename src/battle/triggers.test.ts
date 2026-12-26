@@ -23,7 +23,7 @@ it("整卡括号动作保留时点、频率与命中附效，不能自动用作�
   expect(interrupt).toMatchObject({kind:"immediate",triggerAction:"直觉打断",attack:16,
     defense:"ac",target:"一个生物",range:"近战 1",damageExpr:"1d10+3",freq:"随意"});
   expect(interrupt.trigger).toBe("当该成年铁龙被攻击命中时。");
-  expect(interrupt.effect).toContain("对触发攻击的 5 点全伤害抗性");
+  expect(interrupt.effect).toContain("对触发攻击的 5 点全伤害抗力");
   expect(interrupt.effectText).toContain("攻击（直觉打断）：");
   expect(immediateTriggerPhase(interrupt)).toBeNull();
   const attacks=[{...interrupt,range:"近战1"}];
