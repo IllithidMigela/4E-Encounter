@@ -14,6 +14,7 @@ import { effectiveStatsOf, effectText, type Stat } from './effectiveStats'
 import { tickNotes } from './ManualAttack'
 import { encounterPower } from './pcPower'
 import CombatantDetail from './CombatantDetail'
+import TokenSidePanel from './TokenSidePanel'
 import { closeStance, currentStance, endEncounterEffects, previewEffects, withoutEffectAt } from './powerEffects'
 import { actionSlotOf, freshActionBudget, spendAction } from './resolve'
 import { StatValue } from './StatValue'
@@ -141,6 +142,15 @@ it('从威能条目开启、换势和关闭，各用一次操作前快照恢复�
   expect(undo(closed)).toEqual(switched)
   expect(closeStance(switched)).toEqual(closed)
   expect(withoutEffectAt(switched,0)).toHaveLength(2)
+})
+
+it('棋子详情侧栏在怪物有当前架势时显示关闭架势按钮',()=>{
+  const c:Combatant={...actor,kind:'monster',effects:[{kind:'stance',source:'测试架势',label:'AC +2'}]}
+  const noop=()=>{}
+  const panel=renderToStaticMarkup(<TokenSidePanel c={c} combatants={[c]} sceneTool={null}
+    onPatch={noop} onPatchCid={noop} onApplyDamage={noop} onApplyHeal={noop} onUseSurge={noop}
+    onRemove={noop} onSetAttacks={noop} onSelectAttack={noop} onOpenCharacter={noop} onOpenRules={noop}/>)
+  expect(panel).toContain('>关闭架势</button>')
 })
 
 async function save(combatants:Combatant[]) {

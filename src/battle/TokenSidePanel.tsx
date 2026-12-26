@@ -12,8 +12,8 @@ import { migrateCharacter, type Character } from "../4ebuild/sheet/character";
 import "./augment.css";
 import { augmentChoices } from "./augment";
 import { abilityChoices, encounterPower, weaponChoices } from "./pcPower";
-import { effectiveStatsOf } from "./effectiveStats";
-import { currentStance } from "./powerEffects";
+import { effectiveStatsOf, isRangeEffect } from "./effectiveStats";
+import { closeStance, currentStance } from "./powerEffects";
 import { PowerValues } from "./StatValue";
 import ThemeScope from "../carbuild/ThemeScope";
 import "../4ebuild/sheet.css";
@@ -184,6 +184,7 @@ export default function TokenSidePanel({ combatants, round, c, sceneTool, onPatc
       {stance && <div className="es-detail-sec-head" style={{padding:"4px 8px"}}>
         <strong>当前架势 · {stance.source}</strong>
         <span>{c.effects?.filter(e=>e.kind==="stance").map(e=>e.label).join("，")}</span>
+        <button className="es-detail-step" onClick={() => onPatchCid(c.cid,{effects:closeStance(c).effects?.filter(e=>!isRangeEffect(e))})}>关闭架势</button>
       </div>}
       {editCid===c.cid && <MonsterCardEditor combatants={combatants} c={c} close={()=>setEditCid(undefined)} save={(patch,values)=>onPatchCid(c.cid,patch,values)}/> }
       {c.kind === "pc" && c.rawChar ? (
