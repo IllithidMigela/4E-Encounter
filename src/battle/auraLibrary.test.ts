@@ -1,12 +1,19 @@
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { applyPhaseCondition, planPhaseTriggers } from "../app/phaseTriggers";
+import { defaultAuto } from "../uiPrefs";
 import { parseMonsterLibrary, type CreatureClassMap, type Entry } from "../monsterParse";
 import type { Combatant, UndoUnit } from "../types";
 import { restoreCombatants, snapshotBefore } from "./combatantUndo";
 import { effectiveStatsOf, effectText } from "./effectiveStats";
 import { tickNotes } from "./ManualAttack";
+import { arrange, needsChoice } from "./phaseOrder";
 import { applyEffectToCombatant, effectApplyParts } from "./resolve";
-import { auraCheckView, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck } from "./triggers";
+import RosterPanel from "./RosterPanel";
+import { advanceActor } from "./turn";
+import { auraCheckView, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, withoutExpiredAuras } from "./triggers";
 
 // MM/227、MM3/764、MM/248。先核对分册、完整标题与原文，再按正式怪物库总表覆盖分类。
 const entries: Entry[] = JSON.parse(readFileSync("public/data/creature.json","utf8"));
@@ -30,6 +37,90 @@ function before(h:Combatant,t:Combatant) {
   snapshotBefore(unit,[h,t],t.cid);
   return (after:Combatant)=>restoreCombatants([h,after],new Map(Object.entries(unit.before)),new Map())[1];
 }
+
+describe("App 回合边界分派",()=>{
+  const trigger = defaultAuto().trigger;
+  const walls = new Set<string>();
+  const holder = {...ghast,pos:{x:2,y:3}};
+  const wood = {...dummy,pos:{x:3,y:3}};
+  const far = {...wood,cid:"far",name:"木桩",pos:outside};
+  const group = [wood,skeleton,far,holder];
+  const order = [holder.cid,wood.cid,skeleton.cid,far.cid];
+  const noop = ()=>{};
+  function roster(all:Combatant[],index:number,ids=order) {
+    return renderToStaticMarkup(createElement(RosterPanel,{
+      combatants:auraCheckView(all,12,10,walls),turnOrder:ids,turnIndex:index,expanded:false,
+      onSelect:noop,onApplyDamageTo:noop,onApplyHealTo:noop,onToggleCondition:noop,
+      onPatchCid:noop,onSetInitiative:noop,onToggleExpanded:noop,onRemove:noop,
+    }));
+  }
+  it("从妖鬼切到木靶，命中一次，写回后数据表两列可见，一步撤回",()=>{
+    const next = advanceActor(group,order,0,1);
+    const plan = planPhaseTriggers("start",order[next.nextIndex],group,12,10,walls,trigger)!;
+    expect(plan.actor).toBe(wood);
+    expect(plan.boundary).toBe("turnStart");
+    expect(plan.unknown).toEqual([]);
+    expect(plan.ownerAuras).toEqual([]);
+    expect(plan.enabled).toMatchObject([{manual:false,optional:false,hit:{kind:"auraCondition",auraEffect:{cid:wood.cid}}}]);
+    const items = plan.enabled.map((item,i)=>({...item,id:String(i)}));
+    expect(needsChoice(items,defaultAuto().turn.manualOrder)).toBe(false);
+    expect(arrange(items,{order:["0"],declined:["0"]})).toBeNull();
+    const [{hit}] = arrange(items)!;
+    expect(hit.owner).toBe(holder);
+    expect(hit.target).toBe(wood);
+    const unit:UndoUnit = {id:1,round:1,label:"回合开始",before:{}};
+    snapshotBefore(unit,group,hit.target.cid);
+    const after = withoutExpiredAuras(group.map(c=>c.cid===hit.target.cid
+      ? applyPhaseCondition(c,hit,plan.boundary,order,next.nextIndex) : c));
+    expect(after[0].conditions).toEqual(["slowed"]);
+    expect(after[0].effects).toMatchObject([{manualTimer:{owner:holder.cid,at:"end"}}]);
+    const html = roster(after,next.nextIndex);
+    expect(html).toContain('has-conds">迟缓</td>');
+    expect(html).toContain("妖鬼【死亡恶臭】迟缓（直到持有者下回合结束）");
+    expect(restoreCombatants(after,new Map(Object.entries(unit.before)),new Map())).toEqual(group);
+    expect(wood.conditions).toEqual([]);
+  });
+
+  it("确认顺序时从最新战场重取持有者，保留迟缓载荷及先结算的其他状态",()=>{
+    const latest = {...holder,hp:holder.hp-1};
+    const plan = planPhaseTriggers("start",wood.cid,[wood,latest],12,10,walls,trigger)!;
+    const rows = [{...plan.enabled[0],id:"a"},{id:"b",label:"其他裁决",source:"DM",manual:true}];
+    expect(needsChoice(rows,false)).toBe(true);
+    const confirmed = arrange(rows,{order:["b","a"],declined:[]})![1];
+    if (!("hit" in confirmed)) throw Error("缺少已确认的灵气命中");
+    expect(confirmed.hit.owner).toBe(latest);
+    const after = applyPhaseCondition({...wood,conditions:["prone"]},confirmed.hit,plan.boundary,order,1);
+    expect(after.conditions).toEqual(["prone","slowed"]);
+    expect(after.effects).toHaveLength(1);
+  });
+
+  it("按当前阶段、范围、种群和开关规划，资料不足单独交 DM",()=>{
+    for (const id of [skeleton.cid,far.cid]) {
+      const plan = planPhaseTriggers("start",id,group,12,10,walls,trigger)!;
+      expect(plan.enabled).toEqual([]);
+      expect(plan.unknown).toEqual([]);
+    }
+    expect(planPhaseTriggers("end",wood.cid,group,12,10,walls,trigger)?.enabled).toEqual([]);
+    const unknown = {...wood,species:undefined,category:"类人生物"};
+    const plan = planPhaseTriggers("start",wood.cid,[unknown,holder],12,10,walls,trigger)!;
+    expect(plan.enabled).toEqual([]);
+    expect(plan.unknown).toMatchObject([{holder:{cid:holder.cid},power:{name:"死亡恶臭"}}]);
+    const off = {...trigger,aura:false};
+    expect(planPhaseTriggers("start",wood.cid,group,12,10,walls,off)?.enabled).toEqual([]);
+    expect(planPhaseTriggers("start",wood.cid,[unknown,holder],12,10,walls,off)?.unknown).toEqual([]);
+  });
+
+  it("大型食腐怪开始时仅活体敌人获得攻击骰 -2 投影，未写入目标",()=>{
+    const large = {...otyugh,pos:{x:1,y:3}};
+    const all = [wood,skeleton,far,large];
+    const plan = planPhaseTriggers("start",large.cid,all,12,10,walls,trigger)!;
+    expect(plan.ownerAuras).toMatchObject([{target:{cid:wood.cid},passive:true,eff:{effects:[{atkMods:-2}]}}]);
+    expect(plan.unknown).toEqual([]);
+    expect(plan.enabled).toEqual([]);
+    expect(roster(all,0,[large.cid,...order.slice(1)])).toContain("攻击骰-2");
+    expect(wood.effects).toBeUndefined();
+  });
+});
 
 describe("限定灵气的目标阶段回归",()=>{
   it("导入不固化限定载荷，重载同一妖鬼后按当前目标判定，撤回一次还原",()=>{
