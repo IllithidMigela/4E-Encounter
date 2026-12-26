@@ -48,7 +48,8 @@ export function effectText(e: ActiveEffect): string {
   const values = entries.map(([key, value]) => labels[key] + fmtMod(value)).join("、");
   const note = e.kind === "note" && e.label !== source ? e.label : "";
   const duration = expiry(e);
-  return [source, note, !source.includes(values) && values, !source.includes(duration) && duration].filter(Boolean).join(" · ");
+  const showsValues = source.includes(values) || source.replace(/\s/g, "") === values;
+  return [source, note, !showsValues && values, !source.includes(duration) && duration].filter(Boolean).join(" · ");
 }
 
 /** 攻加基数属于具体威能，伤害基数留在骰式中。parts 保留各项原值，取高和限速只看引擎。 */

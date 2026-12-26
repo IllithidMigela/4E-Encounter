@@ -1,4 +1,4 @@
-import type { Combatant, ActiveEffect } from "../types";
+import type { Combatant, ActiveEffect, DefenseKey } from "../types";
 import { tokenName } from "./ManualAttack";
 
 export function StatusSource({target,all,patch}:{
@@ -31,4 +31,32 @@ export function timedBuff(label:string,duration:string,target:string,current:str
     ["直到你下回合结束","直到目标下回合结束"].includes(duration)?"end":"keep";
   return {kind:"buff",label,duration:duration||undefined,
     manualTimer:{source:target,owner:target,at,skip:at==="end" && current===target}};
+}
+
+type EffectPreset = { label:string; stat?:DefenseKey|"atkMods"|"dmgMods" };
+export const EFFECT_PRESETS: readonly EffectPreset[] = [
+  {label:"全抗力"},
+  {label:"攻击骰 +2",stat:"atkMods"},
+  {label:"伤害骰 +2",stat:"dmgMods"},
+  {label:"AC +2",stat:"ac"},
+  {label:"反射 +2",stat:"ref"},
+  {label:"意志 +2",stat:"will"},
+  {label:"强韧 +2",stat:"fort"},
+  {label:"再生"},
+  {label:"隐形"},
+  {label:"飞行"},
+];
+
+/** 仅在选择预设时检查结构化修正，同名旧记录和手输文字不占用预设。 */
+export function hasPreset(effects:ActiveEffect[] = [], {label,stat}:EffectPreset) {
+  if (!stat) return false;
+  return effects.some(e => e.label === label &&
+    (stat === "atkMods" || stat === "dmgMods" ? e[stat] : e.defMods?.[stat]) === 2);
+}
+
+export function presetBuff({label,stat}:EffectPreset,duration:string,target:string,current:string) {
+  const effect = timedBuff(label,duration,target,current);
+  if (stat === "atkMods" || stat === "dmgMods") effect[stat] = 2;
+  else if (stat) effect.defMods = {[stat]:2};
+  return effect;
 }

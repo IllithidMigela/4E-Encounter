@@ -5,7 +5,7 @@ import type { ActiveEffect, Combatant, ConditionKey, DamageType } from "../types
 import { effectiveStatsOf, effectText, isRangeEffect } from "./effectiveStats";
 import { StatValue } from "./StatValue";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "../types";
-import { StatusSource,timedBuff } from "./StatusSource";
+import { EFFECT_PRESETS, hasPreset, presetBuff, StatusSource, timedBuff } from "./StatusSource";
 import { condUntilOf as condUntilOfShared, fmtMod } from "../engine";
 
 /** 可手动添加的状态：排除由生命值推导的重伤/濒死 */
@@ -34,20 +34,6 @@ function attackKindLabel(k: string): string {
   const map: Record<string, string> = { standard: "标准动作", move: "移动动作", minor: "次要动作", free: "自由动作", immediate: "触发", trait: "特性", aura: "灵气", none: "无动作" };
   return map[k] ?? k;
 }
-
-/** 常用正面效果快捷项：点击直接添加；如需精确时长再用手动输入 */
-const EFFECT_PRESETS = [
-  "全抗力",
-  "攻击骰 +2",
-  "伤害骰 +2",
-  "AC +2",
-  "反射 +2",
-  "意志 +2",
-  "强韧 +2",
-  "再生",
-  "隐形",
-  "飞行",
-];
 
 /** 效果持续时长的全部方式（覆盖 4E 标准时长；v="" 为空选项、v="__custom__" 触发自定义输入） */
 const DUR_OPTIONS: { v: string; label: string }[] = [
@@ -130,6 +116,7 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
   const [effDur, setEffDur] = useState("");
   /** 预设效果多选：选中的标签列表 */
   const [selEffs, setSelEffs] = useState<string[]>([]);
+  const pendingPresets = EFFECT_PRESETS.filter(p => selEffs.includes(p.label) && !hasPreset(c.effects,p));
   /** 改名：内联编辑棋子名字（Enter/失焦保存，Esc 取消） */
   const [nameEditing, setNameEditing] = useState(false);
   const [nameDraft, setNameDraft] = useState(c.name);
@@ -216,9 +203,8 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
 
   /** 把全部选中预设（+ 共享时长）一次性添加 */
   const addSelectedEffects = () => {
-    if (selEffs.length === 0) return;
-    const dur = effDur.trim() || undefined;
-    const tail: ActiveEffect[] = selEffs.map(label=>timedBuff(label,dur??"",c.cid,current));
+    if (pendingPresets.length === 0) return;
+    const tail = pendingPresets.map(p => presetBuff(p,effDur.trim(),c.cid,current));
     onPatchCid(c.cid, { effects: [...editableEffects, ...tail] });
     setSelEffs([]);
   };
@@ -480,21 +466,24 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
                 <div className="es-detail-cond-add">
                   <div className="es-detail-sec-sub">多选常用效果（可多选）</div>
                   <div className="es-detail-chiprow">
-                    {EFFECT_PRESETS.map((label) => {
-                      const on = selEffs.includes(label);
+                    {EFFECT_PRESETS.map((preset) => {
+                      const {label} = preset;
+                      const active = hasPreset(c.effects,preset);
+                      const on = pendingPresets.includes(preset);
                       return (
                         <button
                           key={label}
                           className={"es-detail-chip" + (on ? " on" : "")}
+                          disabled={active}
                           onClick={() => togglePreset(label)}
-                        >{label}</button>
+                        >{label}{active && "（已生效）"}</button>
                       );
                     })}
                   </div>
                   <span className="es-detail-hp-row">
                     <DurSelect value={effDur} onChange={setEffDur} />
-                    <button className="md-btn es-btn-sm" onClick={addSelectedEffects} disabled={selEffs.length === 0} title="添加所有选中的效果">
-                      添加选中{selEffs.length > 0 ? ` (${selEffs.length})` : ""}
+                    <button className="md-btn es-btn-sm" onClick={addSelectedEffects} disabled={pendingPresets.length === 0} title="添加所有选中的效果">
+                      添加选中{pendingPresets.length > 0 ? ` (${pendingPresets.length})` : ""}
                     </button>
                   </span>
                   <div className="es-detail-sec-sub mt">或手动输入单个效果</div>
