@@ -403,10 +403,11 @@ export function encounterPower(p:Entry,d:PowerStats,basics:AttackOption[],equipm
   // 效果与攻击是并列入口。无需构造假攻击或给治疗、传送补一条 vs。
   const html=p.details??p.fields?.details??"";
   const range=(p.range??p.fields?.range??"").replace(/\s/g,"");
+  const keywords=[p.keywords,p.fields?.keywords].filter(Boolean).join("，");
+  const stance=keywords.split(/[，,、\s]+/).includes("架势");
   const effects=(!p.fields?.details || p.fields.details===html) && !p.id.startsWith("item:") &&
-    !/架势/.test((p.keywords??"")+(p.fields?.keywords??"")) &&
-    /^(随意|遭遇|每日)$/.test(p.usageZh??"") &&
-    readPowerEffects(html,range,p.actionType??"",name=>d.mods[ABIL_ZH[name]]);
+    /^(随意|遭遇|每日)$/.test(p.usageZh??"") && (stance || !keywords.includes("架势")) &&
+    readPowerEffects(html,range,p.actionType??"",name=>d.mods[ABIL_ZH[name]],stance);
   if(effects) {
     const option=finishPower(p,basics,equipment,null);
     return {...option, powerEffects:effects};

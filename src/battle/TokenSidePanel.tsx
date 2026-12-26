@@ -13,6 +13,7 @@ import "./augment.css";
 import { augmentChoices } from "./augment";
 import { abilityChoices, encounterPower, weaponChoices } from "./pcPower";
 import { effectiveStatsOf } from "./effectiveStats";
+import { currentStance } from "./powerEffects";
 import { PowerValues } from "./StatValue";
 import ThemeScope from "../carbuild/ThemeScope";
 import "../4ebuild/sheet.css";
@@ -129,6 +130,7 @@ export default function TokenSidePanel({ combatants, round, c, sceneTool, onPatc
   }
 
   const stats = effectiveStatsOf(c);
+  const stance = currentStance(c);
   const nameBar = (
     <div className="es-side-namebar">
       {renaming ? (
@@ -179,6 +181,10 @@ export default function TokenSidePanel({ combatants, round, c, sceneTool, onPatc
   return (
     <div className="es-token-side" onMouseLeave={()=>preview(null)} onClickCapture={()=>preview(null)}>
       {nameBar}
+      {stance && <div className="es-detail-sec-head" style={{padding:"4px 8px"}}>
+        <strong>当前架势 · {stance.source}</strong>
+        <span>{c.effects?.filter(e=>e.kind==="stance").map(e=>e.label).join("，")}</span>
+      </div>}
       {editCid===c.cid && <MonsterCardEditor combatants={combatants} c={c} close={()=>setEditCid(undefined)} save={(patch,values)=>onPatchCid(c.cid,patch,values)}/> }
       {c.kind === "pc" && c.rawChar ? (
         <>

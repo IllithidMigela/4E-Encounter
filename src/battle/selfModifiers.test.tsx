@@ -11,7 +11,8 @@ import { PowerDeclarations, paidUses } from './declaration'
 import { effectiveStatsOf, effectText, type Stat } from './effectiveStats'
 import { tickNotes } from './ManualAttack'
 import { encounterPower } from './pcPower'
-import { previewEffects } from './powerEffects'
+import CombatantDetail from './CombatantDetail'
+import { closeStance, currentStance, previewEffects, withoutEffectAt } from './powerEffects'
 import { actionSlotOf, freshActionBudget, spendAction } from './resolve'
 import { StatValue } from './StatValue'
 
@@ -99,12 +100,148 @@ it('并列修正一次扣费、一步恢复，版本 1 存档库重载后仍只�
   expect(tickNotes(loaded,'a','end').effects).toEqual([])
 })
 
-it('架势关键词即使没有出现在正文中也拦截，不能截取条件、选择、未知类型或不同期限的半句',()=>{
+const originalPower=(id:string)=>encounterPower(powers.find(p=>p.id===id)!,profile,[])
+const undoFor=(before:Combatant)=>{
+  const unit:UndoUnit={id:1,round:1,label:'架势',before:{}}
+  snapshotBefore(unit,[before],before.cid)
+  return (after:Combatant)=>restoreCombatants([after],new Map(Object.entries(unit.before)),new Map())[0]
+}
+
+it('从威能条目开启、换势和关闭，各用一次操作前快照恢复费用、条目及有效值',()=>{
+  const shield=originalPower('护盾群集 Host of Shields')
+  const risk=originalPower('无畏势 Throw Caution to the Wind')
+  const base=add(actor,'你在伤害骰上获得+1加值。',shield.name)
+  const enter=(c:Combatant,power:typeof shield)=>{
+    const undo=undoFor(c)
+    const plan=previewEffects(power,c,c,[c],new Set())!
+    const payment=new PowerDeclarations().declare({},power,c.powerUses,1)
+    if (payment.status!=='accepted') throw new Error(payment.status)
+    const next={...plan.next,powerUses:paidUses(c.powerUses,payment),
+      actionBudget:spendAction(c.actionBudget!,actionSlotOf(power.kind)!)!}
+    expect(next.actionBudget.minor).toBe(false)
+    expect(next.powerUses[power.key]).toBe(1)
+    expect(undo(next)).toEqual(c)
+    return next
+  }
+  const first=enter(base,shield)
+  expect(effectiveStatsOf(first)).toMatchObject({ac:{delta:2},ref:{delta:2},will:{delta:0}})
+  const later={...tickNotes(first,'a','end'),actionBudget:freshActionBudget()}
+  const switched=enter(later,risk)
+  expect(currentStance(later)?.source).toBe(shield.name)
+  expect(switched.effects?.map(e=>e.source)).toEqual([shield.name,risk.name,risk.name])
+  expect(effectiveStatsOf(switched)).toMatchObject({ac:{delta:-2},ref:{delta:-2},attack:{delta:2},damage:{delta:1}})
+  const undo=undoFor(switched)
+  const closed={...switched,effects:withoutEffectAt(switched,2)}
+  expect(closed.effects).toEqual(base.effects)
+  expect(currentStance(closed)).toBeUndefined()
+  expect(effectiveStatsOf(closed)).toMatchObject({ac:{delta:0},attack:{delta:0},damage:{delta:1}})
+  expect(undo(closed)).toEqual(switched)
+  expect(closeStance(switched)).toEqual(closed)
+  expect(withoutEffectAt(switched,0)).toHaveLength(2)
+})
+
+// 量化后留出的两张原卡，仅在执行代码固定后用于独立核对。
+it('留出原卡切换同值异类加值，版本 1 重载保留来源，封存移除架势且旧档不补字段',async()=>{
+  const first=originalPower('骇人之姿 Fearsome Presence')
+  const second=originalPower('凝息防御 Centered Defense')
+  const base=add(actor,'你在所有防御上获得+1威能加值。','防护')
+  const entered=previewEffects(first,base,base,[base],new Set())!.next
+  expect(effectiveStatsOf(entered).ac.delta).toBe(3)
+  const undo=undoFor(entered)
+  const next=previewEffects(second,entered,entered,[entered],new Set())!.next
+  expect(effectiveStatsOf(next).ac.delta).toBe(2)
+  expect(undo(next)).toEqual(entered)
+  const legacy={...actor,cid:'b'}
+  delete legacy.effects
+  const save=async (combatants:Combatant[])=>{
+    expect(await putEncounter({id:'stances',savedAt:'2026-12-26',name:'架势',snapshot:{
+      version:1,map:{cols:5,rows:5},obstacles:[],difficult:[],fog:{},water:[],chasm:[],trap:[],
+      parties:[],combatants,turnOrder:['a','b'],turnIndex:0,round:1
+    }})).toBe(true)
+    return (await loadAllEncounters()).find(e=>e.id==='stances')!.snapshot.combatants
+  }
+  const loaded=await save([next,legacy])
+  expect(loaded).toEqual([next,legacy])
+  expect(currentStance(loaded[0])?.source).toBe(second.name)
+  expect(effectiveStatsOf(loaded[0]).will.delta).toBe(2)
+  const noop=()=>{}
+  const detail=renderToStaticMarkup(<CombatantDetail c={loaded[0]} onClose={noop} onApplyDamageTo={noop}
+    onApplyHealTo={noop} onPatchCid={noop} onToggleCondition={noop}/>)
+  expect(detail).toContain('当前架势 · '+second.name)
+  expect(detail).toContain('关闭架势')
+  expect(detail).toContain(second.name+' · AC+2')
+  const ended=await save(loaded.map(closeStance))
+  expect(ended).toEqual([base,legacy])
+  expect(ended[1]).not.toHaveProperty('effects')
+  expect(currentStance(ended[0])).toBeUndefined()
+  expect(effectiveStatsOf(ended[0]).ac.delta).toBe(1)
+})
+
+it('架势只接自身固定值，临时生命开启时取高，关闭不重发，受限原卡整项交 DM',()=>{
+  const fixed=compile('直到架势结束，你获得5点临时生命值。你在攻击骰和伤害骰上获得+2威能加值。','练习','架势')
+  const temp=compile('你获得3点临时生命值。','练习二','架势')
+  const gain=previewEffects(fixed,actor,actor,[actor],new Set())!.next
+  expect(gain.tempHp).toBe(5)
+  expect(effectiveStatsOf(gain).damage.delta).toBe(2)
+  const changed=previewEffects(temp,gain,gain,[gain],new Set())!.next
+  expect(changed.tempHp).toBe(5)
+  expect(currentStance(changed)?.source).toBe(temp.name)
+  expect(effectiveStatsOf(changed).damage.delta).toBe(0)
+  expect(closeStance({...changed,tempHp:1}).tempHp).toBe(1)
+  expect(undoFor(actor)(gain)).toEqual(actor)
+  expect(previewEffects(fixed,actor,{...actor,cid:'b'},[actor],new Set())).toBeUndefined()
+  expect(originalPower('咒火之光 Cursefire Light').powerEffects).toBeUndefined()
+  expect(originalPower('惊人步幅 Incredible Stride').powerEffects).toBeUndefined()
+  for(const text of ['你获得等同于你重伤值的临时生命值。','你获得1d6点临时生命值。','你恢复5点生命值。',
+    '你传送2格。','你在AC上获得+2加值直到你下回合开始。','你在AC上获得+2加值。你获得全伤害抗力5。'])
+    expect(compile(text,'练习','架势').powerEffects,text).toBeUndefined()
+})
+
+it('原卡声明、并列防御和前置期限，不放行其他架势',()=>{
+  const cards=powers.filter(p=>p.keywords?.includes('架势')).map(p=>encounterPower(p,profile,[]))
+    .filter(p=>p.powerEffects)
+  expect(cards.map(c=>c.name).sort()).toEqual(['无畏势','护盾群集','防御训练','大地守卫','图腾乱刺','骇人之姿','凝息防御'].sort())
+  for(const card of cards) {
+    expect(card.kind).toBe('minor')
+    const next=previewEffects(card,actor,actor,[actor],new Set())!.next
+    expect(currentStance(next)?.source).toBe(card.name)
+    expect(closeStance(next)).toEqual(actor)
+    if(card.name==='防御训练')expect(effectiveStatsOf(next)).toMatchObject({
+      ac:{delta:0},fort:{delta:2},ref:{delta:2},will:{delta:2}})
+    if(card.name==='图腾乱刺')expect(effectiveStatsOf(next)).toMatchObject({attack:{delta:1},ac:{delta:-2}})
+    if(card.name==='大地守卫')expect(effectiveStatsOf(next).ac.delta).toBe(1)
+  }
+})
+
+// 可指定 resource-inventory.mjs 在本批开工时生成的快照，逐项对照玩家程序，不加载怪物库。
+const baseline=process.env.STANCE_INVENTORY_BASE
+if(baseline) it('同一玩家清单原有程序逐项无变化，新增均来自架势缺口',()=>{
+  const {rows}=JSON.parse(readFileSync(baseline,'utf8')) as {rows:{id:string;program?:unknown;gaps:string[]}[]}
+  const byId=new Map(rows.map(r=>[r.id,r]))
+  const added:string[]=[]
+  let kept=0
+  for(const p of powers) {
+    const old=byId.get(JSON.stringify(['玩家威能',p.source,p.id,'details']))!
+    const program=encounterPower(p,{...profile,characterLevel:20},[]).powerEffects
+    if(!old.program && program?.stance) {
+      expect(old.gaps).toContain('玩家单一效果表未生成结构化附效')
+      added.push(p.name)
+    } else {
+      expect(program,p.id).toEqual(old.program)
+      if (old.program) kept++
+    }
+  }
+  expect([powers.length,kept,added.length]).toEqual([8939,10,7])
+})
+
+it('不能截取条件、选择、未知类型或不同期限的半句',()=>{
   const stance=powers.find(p=>p.id==='无畏势 Throw Caution to the Wind')!
   expect(stance.keywords).toContain('架势')
-  expect(encounterPower(stance,profile,[]).powerEffects).toBeUndefined()
+  expect(encounterPower(stance,profile,[]).powerEffects?.stance).toBe(true)
   const text='你在AC上获得+2加值'
-  expect(compile(text,'例','武术，架势').powerEffects).toBeUndefined()
+  expect(compile(text,'例','武术，架势').powerEffects?.stance).toBe(true)
+  expect(compile(text,'例','非架势').powerEffects).toBeUndefined()
+  expect(compile('直到架势结束，'+text+'直到遭遇结束','例','架势').powerEffects).toBeUndefined()
   for (const sentence of [
     text+'直到遭遇结束，或直到你失去意识','当你重伤时，'+text,'你可以花费一次回复力，且'+text,
     text+'直到你下回合开始。你在意志上获得+2加值直到你下回合结束。',

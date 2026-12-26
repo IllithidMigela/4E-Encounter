@@ -306,7 +306,7 @@ export interface ActiveEffect {
   aura?: { ownerCid: string; powerKey: string; status?: ConditionKey | "grantCA" };
   bonusType?: "power" | "item" | "untyped";
   manualTimer?: { source:string; owner:string; at:"start"|"end"|"keep"; skip:boolean };
-  kind: "condition" | "ongoing" | "mark" | "tempHp" | "regeneration" | "buff" | "note" | "other";
+  kind: "condition" | "ongoing" | "mark" | "tempHp" | "regeneration" | "buff" | "stance" | "note" | "other";
   label: string;
   /** 来源威能名 */
   source?: string;

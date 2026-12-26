@@ -16,6 +16,7 @@ type Step =
   | { op:'defense'; defenses:DefenseKey[]; bonus:number; at:'start'|'end' }
 export type PowerEffects = {
   recipient:'self'|'ally'|'creature'
+  stance?:true
   steps: Step[]
 }
 const defenses:Record<string,DefenseKey> = {AC:'ac',强韧:'fort',反射:'ref',意志:'will'}
@@ -114,8 +115,30 @@ export function parsePowerEffectsText(text:string,recipient:PowerEffects['recipi
   return {recipient,steps}
 }
 
+// 关键词确定互斥期限。只剥掉声明和共同期限，其他条件或操作整卡交 DM。
+function readStance(text:string):PowerEffects|undefined {
+  const body=text.normalize('NFKC').replace(/\s/g,'')
+    .replace(/^你(?:进入|采取)[\p{Script=Han}]{0,12}架势。/u,'')
+    .replace(/。$/,'')
+  const steps:Step[]=[]
+  for (const sentence of body.split('。')) {
+    if ((sentence.match(/直到/g)?.length??0)>1) return
+    const clause=sentence.replace(/^直到(?:此|该)?(?:架势|遭遇)结束,?/,'')
+      .replace(/,?直到(?:此|该)?(?:架势|遭遇)结束$/,'')
+    const temp=clause.match(/^你获得(\d+)点临时生命值?$/)
+    if (temp && small(+temp[1])) {
+      steps.push({op:'tempHp',value:{base:'fixed',add:+temp[1],factor:0,text:temp[1]}})
+      continue
+    }
+    const mods=selfModifiers(clause)
+    if (!mods || mods.steps.some(s=>s.op!=='modifier' || s.at!=='keep')) return
+    steps.push(...mods.steps)
+  }
+  return {recipient:'self',stance:true,steps}
+}
+
 // 只对单表、完整目标和明确动作作自动映射。角色的攻击、主次段和强化档位仍由各自入口负责。
-export function readPowerEffects(html:string,range:string,action:string,mod:(ability:string)=>number|undefined) {
+export function readPowerEffects(html:string,range:string,action:string,mod:(ability:string)=>number|undefined,stance=false) {
   if (!/^(标准|移动|次要)动作$/.test(action)) return
   const table = html.trim().match(/^<table(?: class=["']?details["']?)?>\s*(?:<tbody>)?\s*([\s\S]+?)\s*(?:<\/tbody>)?\s*<\/table>$/i)
   const rows = table?.[1].match(/^(?:<tr>\s*<th>目标[：:]<\/th>\s*<td>([^<]+)<\/td>\s*<\/tr>\s*)?<tr>\s*<th>效果[：:]<\/th>\s*<td>([^<]+)<\/td>\s*<\/tr>$/)
@@ -124,7 +147,23 @@ export function readPowerEffects(html:string,range:string,action:string,mod:(abi
   const recipient = range==='自身' && (!target || target==='你')?'self':
     range==='近战1' && target==='一个盟友'?'ally':
     range==='近战1' && target==='一个生物'?'creature':undefined
+  if (stance) return recipient==='self' && action==='次要动作' ? readStance(rows[2]) : undefined
   return recipient ? parsePowerEffectsText(rows[2],recipient,mod) : undefined
+}
+
+// 持有者的架势条目共同决定当前架势。不按来源名删除普通效果。
+export function currentStance(c:Combatant) {
+  return c.effects?.find(e=>e.kind==='stance')
+}
+
+export function closeStance(c:Combatant):Combatant {
+  if (!c.effects?.some(e=>e.kind==='stance')) return c
+  return {...c,effects:c.effects.filter(e=>e.kind!=='stance')}
+}
+
+export function withoutEffectAt(c:Combatant,index:number) {
+  const effects=c.effects??[]
+  return effects[index]?.kind==='stance' ? closeStance(c).effects??[] : effects.filter((_,i)=>i!==index)
 }
 
 export function previewEffects(attack:AttackOption,actor:Combatant,target:Combatant,units:Combatant[],walls:ReadonlySet<string>) {
@@ -138,8 +177,13 @@ export function previewEffects(attack:AttackOption,actor:Combatant,target:Combat
     if (tokenDistance(actor.pos,actor.size,target.pos,target.size)>1 ||
         losBlocked(actor.pos,target.pos,walls,actor.size,target.size)) return
   }
-  const next={...target,conditions:[...target.conditions]}
+  const next={...(program.stance?closeStance(target):target),conditions:[...target.conditions]}
   const lines:string[]=[]
+  if (program.stance) {
+    if (program.recipient!=='self' || actor.conditions.includes('unconscious')) return
+    const previous=currentStance(target)
+    lines.push(previous?'关闭架势「'+previous.source+'」，进入「'+attack.name+'」':'进入架势「'+attack.name+'」')
+  }
   let distance:number|undefined
   for (const step of program.steps) {
     if (step.op==='teleport') {
@@ -148,10 +192,11 @@ export function previewEffects(attack:AttackOption,actor:Combatant,target:Combat
     } else if (step.op==='defense' || step.op==='modifier') {
       const stats = step.op==='defense'?step.defenses:step.stats
       const bonusType = step.op==='defense'?'power':step.bonusType
-      const duration = {start:'施放者下回合开始',end:'施放者下回合结束',encounter:'直到遭遇结束',keep:'手动移除'}[step.at]
+      const duration = program.stance?'直到架势结束':
+        {start:'施放者下回合开始',end:'施放者下回合结束',encounter:'直到遭遇结束',keep:'手动移除'}[step.at]
       const at=step.at==='encounter'?'keep':step.at
       const label=stats.map(k=>statNames[k]).join('、')+' '+fmtMod(step.bonus)+' '+(bonusType?bonusNames[bonusType]+'加值':'减值')
-      const effect:ActiveEffect={kind:'buff',source:attack.name,raw:attack.effectText,
+      const effect:ActiveEffect={kind:program.stance?'stance':'buff',source:attack.name,raw:attack.effectText,
         label,duration,bonusType,manualTimer:{owner:actor.cid,source:actor.cid,at,skip:at==='end'}}
       for (const k of stats) {
         if (k==='attack') effect.atkMods=step.bonus
@@ -169,6 +214,9 @@ export function previewEffects(attack:AttackOption,actor:Combatant,target:Combat
       if (step.op==='tempHp') {
         const before=next.tempHp
         next.tempHp=grantTempHp(before,n)
+        // HP-05：授予一次，关闭仅撤去来源条目，不回收或重新发放已结算的点数。
+        if (program.stance) next.effects=[...next.effects??[],{kind:'stance',source:attack.name,
+          raw:attack.effectText,label:'开启时获得 '+n+' 点临时生命（取高）'}]
         lines.push('临时生命 '+before+' → '+next.tempHp+'（获得 '+n+'，取高）')
       } else {
         const before=next.hp

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { ActiveEffect, Combatant, ConditionKey, DamageType } from "../types";
 import { effectiveStatsOf, effectText, isRangeEffect } from "./effectiveStats";
+import { closeStance, currentStance, withoutEffectAt } from "./powerEffects";
 import { StatValue } from "./StatValue";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "../types";
 import { EFFECT_PRESETS, hasPreset, presetBuff, StatusSource, timedBuff } from "./StatusSource";
@@ -89,6 +90,7 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
   const bloodied = !dead && c.hp <= c.bloodied;
   const ongoing = c.ongoingDamage ?? [];
   const stats = effectiveStatsOf(c);
+  const stance = currentStance(c);
   const editableEffects = (c.effects ?? []).filter(e => !isRangeEffect(e));
   const budget = c.actionBudget;
   const quarter = Math.max(1, Math.floor(c.maxHp / 4));
@@ -220,7 +222,7 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
   };
 
   const removeEffect = (i: number) => {
-    onPatchCid(c.cid, { effects: editableEffects.filter(e => e !== c.effects?.[i]) });
+    onPatchCid(c.cid, { effects: withoutEffectAt(c,i).filter(e=>!isRangeEffect(e)) });
   };
 
   /** 提交改名：空值或未变化则还原；否则写回棋子数据（cid 不变，先攻/绑定等引用不受影响） */
@@ -450,6 +452,10 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
                 <div className="es-detail-sec-title">当前效果</div>
                 <button className="es-detail-step" onClick={() => setAddingEff((v) => !v)}>{addingEff ? "收起添加" : "添加正面效果"}</button>
               </div>
+              {stance && <div className="es-detail-sec-head">
+                <strong>当前架势 · {stance.source}</strong>
+                <button className="es-detail-step" onClick={() => onPatchCid(c.cid,{effects:closeStance(c).effects?.filter(e=>!isRangeEffect(e))})}>关闭架势</button>
+              </div>}
               <div className="es-detail-chiprow">
                 {(c.effects?.length ?? 0) === 0 ? (
                   <span className="es-detail-empty">无</span>
@@ -457,7 +463,7 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
                   c.effects!.map((e, i) => (
                     <div key={i} className="es-detail-chip">
                       {effectText(e)}
-                      {!isRangeEffect(e) && <button className="es-detail-del" onClick={() => removeEffect(i)} title="移除该效果">×</button>}
+                      {e.kind!=="stance" && !isRangeEffect(e) && <button className="es-detail-del" onClick={() => removeEffect(i)} title="移除该效果">×</button>}
                     </div>
                   ))
                 )}

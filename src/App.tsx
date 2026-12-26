@@ -20,7 +20,7 @@ import {featResponses} from "./compile/damageResponse";
 import {reviewAttackDamage} from "./battle/attackDamage";
 import {type DamageReceipt} from "./battle/quickDamage";
 import {previewPower} from "./battle/manualPower";
-import {previewEffects} from "./battle/powerEffects";
+import {closeStance, currentStance, previewEffects, withoutEffectAt} from "./battle/powerEffects";
 import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AppView,
@@ -294,6 +294,7 @@ function resolveCombatants(
 
 /** 棋子只保留自己的账本：位置归永久物、行动经济归 world.economy，写入时清空重复字段。 */
 function normalizeRuntime(c: Combatant): Combatant {
+  if (c.conditions.includes("unconscious") || isDead(c)) c=closeStance(c);
   if (
     c.pos === null &&
     c.actionBudget === undefined &&
@@ -4772,9 +4773,11 @@ export default function App() {
       const actor = combatants.find(c=>c.cid===cid);
       const auraChange = actor && patch.hp !== undefined && actor.attacks?.some(p=>p.kind==="aura") &&
         (actor.hp > 0) !== (patch.hp > 0);
+      const closing = actor && patch.effects && !patch.effects.some(e=>e.kind==="stance") && currentStance(actor);
+      const effectChange = closing ? "关闭架势「"+closing.source+"」" : "调整当前效果";
       const tracksEffects = !!patch.effects || auraChange;
       const ownUndo = tracksEffects && !undoRef.current;
-      if (ownUndo) beginUndo(round,turnOrder[turnIndex],"调整当前效果");
+      if (ownUndo) beginUndo(round,turnOrder[turnIndex],effectChange);
       if (tracksEffects) snapBefore(cid);
       patchCombatant(cid, (c) => {
         const next = { ...(patch.effects ? withAuraEffects(c,patch.effects) : c), ...patch };
@@ -4783,7 +4786,7 @@ export default function App() {
         return next;
       });
       if (ownUndo) {
-        pushTurnLog(actor?.name+" · 调整当前效果","normal","action",turnOrder[turnIndex],{actorId:cid});
+        pushTurnLog(actor?.name+" · "+effectChange,"normal","action",turnOrder[turnIndex],{actorId:cid});
         commitUndo();
       }
     },
@@ -5455,7 +5458,7 @@ export default function App() {
       beginUndo(round, turnOrder[turnIndex], `${c.name} 移除效果`);
       snapBefore(cid);
       const eff = c.effects[index];
-      patchCombatant(cid, (x) => withAuraEffects(x,(x.effects ?? []).filter((_, i) => i !== index)));
+      patchCombatant(cid, (x) => withAuraEffects(x,withoutEffectAt(x,index)));
       pushTurnLog(`${c.name} 移除了${eff.kind === "note" ? "备注" : "效果"}：${eff.label}${eff.source ? `（${eff.source}）` : ""}。`, "normal", "action", cid);
       commitUndo();
     },
@@ -5817,7 +5820,7 @@ export default function App() {
         // 自动条目同时刷新攻击、伤害、触及和副手。
         const basic=c.kind==="pc" && c.rawChar?buildCharacterCombatant(c.rawChar,buildCtx()).attacks:[];
         restored.push({
-          ...c,
+          ...(c.pos ? c : closeStance(c)),
           attacks:c.kind==="pc" && c.rawChar ? refreshBasicAttacks(c.attacks??[],basic) : c.attacks??[],
           size:gridSize(c),
           pos: c.pos && typeof c.pos.x === "number" ? { x: c.pos.x, y: c.pos.y } : null,
@@ -6125,7 +6128,7 @@ export default function App() {
     }
   };
 
-  const addToLib = useCallback(async () => {
+  const addToLib = useCallback(async (ending=false) => {
     if (!encLibReady || libraryBusy.current) {
       pushLog("存档库正在忙，请稍后重试。", "warn");
       return false;
@@ -6133,7 +6136,9 @@ export default function App() {
     libraryBusy.current = true;
     try {
       saveDialog.current?.showModal();
-      const snapshot = await stripSnapshotPortraits(buildSnapshot());
+      const data = buildSnapshot();
+      if (ending) data.combatants = data.combatants.map(closeStance);
+      const snapshot = await stripSnapshotPortraits(data);
       const savedAt = new Date().toISOString();
       const entry: EncounterMeta = {
         id: currentEnc?.id ?? crypto.randomUUID(),
@@ -6269,7 +6274,8 @@ export default function App() {
 
   /** 封存：清空瞬时状态、当前遭遇存入存档库、返回管理阶段 */
   const endEncounter = useCallback(async () => {
-    if (!await addToLib()) return;
+    if (!await addToLib(true)) return;
+    setCombatants(prev=>prev.map(closeStance));
     setMovePreview(null);
     setPendingPlace(null);
     setPendingAttack(null);
@@ -6281,7 +6287,7 @@ export default function App() {
     setCurrentEnc(null);
     setStage("manage");
     pushLog("遭遇已封存，存入存档库，返回管理阶段。", "normal");
-  }, [addToLib, pushLog]);
+  }, [addToLib, pushLog, setCombatants]);
 
   // ---------- 视图导航 ----------
   const handleNav = useCallback((v: AppView) => {
@@ -6986,7 +6992,7 @@ export default function App() {
           snapBefore(target.cid);
           patchCombatant(target.cid,c=>{
             if(!ok)return markDone(c,round,keys.map(k=>"save:"+k));
-            if(index>=0)return withAuraEffects(c,(c.effects??[]).filter((_,i)=>i!==index));
+            if(index>=0)return withAuraEffects(c,withoutEffectAt(c,index));
             const until={...c.condUntil};
             for(const k of keys)removeSavedCondition(until,k);
             const next = {...c,condUntil:until,conditions:c.conditions.filter(k=>!keys.includes(k) || until[k])};
@@ -7006,6 +7012,7 @@ export default function App() {
               <div className="ff-meta">{KIND_LABEL[pendingAttack.attack.kind]}　{pendingAttack.attack.freq}　→ {effectTarget.name}</div>
               <details><summary>查看威能原文</summary>{pendingAttack.attack.effectText}</details>
               {effectPreview.lines.map((line,i)=><p key={i}>{line}</p>)}
+              {pendingAttack.attack.powerEffects?.stance && <small>每回合只能进入一个架势，请确认本回合尚未进入过架势。</small>}
               {effectPreview.distance && <small>选定落点后结算全部效果，右键取消不消耗动作或次数。</small>}
             </section></div>
             <div className="manual-target">
