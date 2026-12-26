@@ -16,7 +16,6 @@ import {
   isDead,
   losBlocked,
   parseRange,
-  parseTargetSpec,
   sameTeam,
   threatCells,
   threatReachOf,
@@ -26,6 +25,8 @@ import {
   type Point,
 } from "../engine";
 import { applyEffectToCombatant } from "./resolve";
+import { readAura, type AuraSpec } from "./auraSpec";
+import { DEFENSE_LABEL } from "../types";
 import { attackModOf } from "./conditionRules";
 import { maxDamage, parseDiceExpr } from "../dice";
 
@@ -443,16 +444,45 @@ export function auraCellsOf(
   return out;
 }
 
-/** 灵气命中效果（auto=可直接挂载；manual=null → 日志标注 + EffectDialog 兜底） */
-export function auraEffectTargets(holder: Combatant, power: AttackOption): EffectApplyTarget | null {
-  const specs = power.effectSpecs ?? [];
-  if (specs.length === 0 || specs.some((s) => s.kind === "manual")) return null;
-  return specsToApplyTarget(holder, specs);
+type AuraHit = {
+  owner: Combatant; power: AttackOption; target: Combatant;
+  eff: EffectApplyTarget | null; passive: boolean; raw: string;
+};
+
+/** 范围与事件由调用方确认。这里只绑定阵营、条件和目标，绝不把描述性旧规格当作效果。 */
+function auraHit(owner: Combatant, power: AttackOption, target: Combatant, byCid: Map<string,Combatant>,
+  spec: Exclude<ReturnType<typeof readAura>, {mode:"phase"}>): AuraHit | undefined {
+  if (target.hp <= 0 || owner.cid === target.cid) return;
+  const hit = {owner, power, target, raw:spec.raw, passive:false};
+  if (spec.mode === "manual") return {...hit, eff:null};
+  if (spec.target !== "any" && sameTeam(owner,target,byCid) !== (spec.target === "ally")) return;
+  if (spec.condition.without && target.conditions.includes(spec.condition.without)) return;
+  const passive = spec.effect.kind === "modifier" && spec.effect.duration === "inside";
+  return {...hit, passive, eff:auraEffectTargets(owner, power, target, spec)};
 }
 
-/** 灵气是否「进入触发」（trigger/效果原文含「进入」） */
-export function auraTriggersOnEnter(power: AttackOption): boolean {
-  return /进入/.test(power.trigger ?? "") || /进入/.test(power.effectText ?? "");
+export function auraEffectTargets(holder: Combatant, power: AttackOption, target = holder,
+  spec: ReturnType<typeof readAura> = readAura(power,holder.name)): EffectApplyTarget | null {
+  if (spec.mode !== "auto") return null;
+  const effect = spec.effect;
+  const base: EffectApplyTarget = {cid:target.cid, conditions:[]};
+  if (effect.kind === "damage") return {...base, damage:effect.amount, damageType:effect.type};
+  const checks = effect.checks.map(k=>k === "attack" ? "攻击骰" : DEFENSE_LABEL[k]).join("、");
+  const label = holder.name+"【"+power.name+"】"+checks+fmtMod(effect.value);
+  const inside = effect.duration === "inside";
+  const duration = inside ? "灵气内" : effect.duration === "ownerEnd" ? "直到持有者回合结束" : "直到目标回合结束";
+  return {...base, effects:[{
+    kind:"buff", label:label+"（"+duration+"）", source:power.name, raw:spec.raw, duration,
+    ...(effect.power ? {bonusType:"power"} : {}),
+    ...(effect.checks.includes("attack") ? {atkMods:effect.value}
+      : {defMods:Object.fromEntries(effect.checks.map(k=>[k,effect.value]))}),
+    ...(!inside ? {manualTimer:{source:holder.cid,owner:effect.duration === "ownerEnd" ? holder.cid : target.cid,
+      at:"end",skip:false}} : {}),
+  }]};
+}
+
+function listens(spec: ReturnType<typeof readAura>, event: AuraSpec["events"][number]) {
+  return spec.mode === "auto" ? spec.events.includes(event) : spec.mode === "manual" && spec.event === event;
 }
 
 /** zone 对范围内棋子结算（trigger=enter/start/end 时调用）：
@@ -499,7 +529,7 @@ export function zoneEnterDetect(from: Point, to: Point, size: number, zones: Zon
   return zonesAt(zones, entered).filter((z) => z.trigger === "enter");
 }
 
-/** 移动后新进入的灵气（持有者 ≠ mover、进入触发型灵气、新占格与其灵气格相交）。 */
+/** 占地从完全在外到至少一格在内，只在跨越边界时触发。 */
 export function auraEnterDetect(
   mover: Combatant,
   from: Point,
@@ -508,51 +538,60 @@ export function auraEnterDetect(
   cols: number,
   rows: number,
   blocked?: Set<string>,
-): { owner: Combatant; power: AttackOption }[] {
-  const entered = enterCellsOf(from, to, mover.size ?? 1);
-  const out: { owner: Combatant; power: AttackOption }[] = [];
+): AuraHit[] {
+  const out: AuraHit[] = [];
+  const byCid = new Map(combatants.map(c=>[c.cid,c]));
   for (const c of combatants) {
     if (c.cid === mover.cid || !c.pos || c.hp <= 0) continue;
-    const aura = (c.attacks ?? []).find((a) => auraRadius(a.range) !== null);
-    if (!aura || !auraTriggersOnEnter(aura)) continue;
-    const cells = auraCellsOf(c, aura, cols, rows, blocked);
-    let enter = false;
-    for (const k of entered) {
-      if (cells.has(k)) { enter = true; break; }
+    for (const power of c.attacks ?? []) {
+      if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
+      const spec = readAura(power,c.name);
+      if (spec.mode === "phase" || !listens(spec,"enter")) continue;
+      const cells = auraCellsOf(c, power, cols, rows, blocked);
+      if (spaceIntersects(from,mover.size,cells) || !spaceIntersects(to,mover.size,cells)) continue;
+      const hit = auraHit(c,power,mover,byCid,spec);
+      if (hit) out.push(hit);
     }
-    if (enter) out.push({ owner: c, power: aura });
   }
   return out;
 }
 
-/** 回合开始灵气结算检测：返回灵气威能 + 覆盖范围内目标棋子 + 可自动挂载效果。
- * inside=需结算的棋子（已按目标词条阵营/死亡过滤）；eff=可自动挂载效果（null=含 manual → 需 DM 裁决）。
- * 不突变入参；App 侧按增量应用（applyEffectToCombatant(cur, eff)），避免覆盖同单元前序修改。 */
+/** 持有者回合开始，按灵气、目标逐条返回。检定只读取范围内常驻修正。 */
 export function auraTurnStartTick(
   holder: Combatant,
   combatants: Combatant[],
   cols: number,
   rows: number,
   blocked?: Set<string>,
-): { aura: AttackOption; inside: Combatant[]; eff: EffectApplyTarget | null } | null {
-  if (!holder.pos) return null;
-  const aura = (holder.attacks ?? []).find((a) => auraRadius(a.range) !== null);
-  if (!aura) return null;
-  // 批 6/6b/6c/6d：含 auraDamage/auraHeal/auraOngoing/auraCondition 的灵气由目标回合开始/结束触发
-  // （auraDamageTick/auraHealTick/auraOngoingTick/auraConditionTick），不由持有者回合开始触发，避免错时点重复结算
-  if ((aura.effectSpecs ?? []).some((s) =>
-    s.kind === "auraDamage" || s.kind === "auraHeal" || s.kind === "auraOngoing" || s.kind === "auraCondition",
-  )) return null;
-  const cells = auraCellsOf(holder, aura, cols, rows, blocked);
-  const spec = parseTargetSpec(aura.target);
+): AuraHit[] {
+  const hits: AuraHit[] = [];
+  if (!holder.pos || holder.hp <= 0) return hits;
   const byCid = new Map(combatants.map((c) => [c.cid, c]));
-  const inside = affectedIn(combatants, cells, holder.cid).filter((c) => {
-    if (c.hp <= 0) return false;
-    if (spec.faction === "enemy") return !sameTeam(c, holder, byCid);
-    if (spec.faction === "ally") return sameTeam(c, holder, byCid);
-    return true;
-  });
-  return { aura, inside, eff: auraEffectTargets(holder, aura) };
+  for (const power of holder.attacks ?? []) {
+    if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
+    const spec = readAura(power,holder.name);
+    if (spec.mode === "phase" || !listens(spec,"ownerStart")) continue;
+    const cells = auraCellsOf(holder,power,cols,rows,blocked);
+    for (const target of affectedIn(combatants,cells,holder.cid)) {
+      const hit = auraHit(holder,power,target,byCid,spec);
+      if (hit) hits.push(hit);
+    }
+  }
+  return hits;
+}
+
+/** 仅传给检定界面。由当前足迹重建，不写棋子、快照或撤回栈。 */
+export function auraCheckView(combatants: Combatant[], cols: number, rows: number, blocked: Set<string>) {
+  const view = new Map<string,Combatant>();
+  for (const owner of combatants) {
+    if (!owner.attacks.some(p=>p.kind === "aura")) continue;
+    for (const hit of auraTurnStartTick(owner,combatants,cols,rows,blocked)) {
+      if (!hit.passive || !hit.eff) continue;
+      const target = view.get(hit.target.cid) ?? hit.target;
+      view.set(target.cid,applyEffectToCombatant(target,hit.eff));
+    }
+  }
+  return view.size ? combatants.map(c=>view.get(c.cid) ?? c) : combatants;
 }
 
 // ---------- 批 7：阶段检查 · 效应触发器接口（灵光 + 反应类威能统一触发） ----------
@@ -628,6 +667,9 @@ export function phaseTriggerCheck(
     // --- 灵气回合触发 ---
     for (const power of h.attacks ?? []) {
       if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
+      // 旧存档可能仍有从复合句截出的局部伤害，不允许绕过整句裁决。
+      const reading = readAura(power,h.name);
+      if (reading.mode === "manual" || (reading.mode === "auto" && !reading.keepPhase)) continue;
       const cells = auraCellsOf(h, power, cols, rows, blocked);
       if (affectedIn([target], cells, h.cid).length === 0) continue; // target 的占格与灵气格相交
       const bloodied = h.hp > 0 && h.hp <= h.bloodied;
@@ -714,7 +756,7 @@ export function ownerTriggerCheck(
   for (const power of holder.attacks ?? []) {
     if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
     const specs = (power.effectSpecs ?? []).filter((s) => s.kind === "auraCondition" && s.ownerTrigger);
-    if (specs.length === 0) continue;
+    if (specs.length === 0 || readAura(power,holder.name).mode !== "phase") continue;
     const cells = auraCellsOf(holder, power, cols, rows, blocked);
     const byCid = new Map(combatants.map((c) => [c.cid, c]));
     const inside = affectedIn(combatants, cells, holder.cid).filter((c) => {

@@ -109,7 +109,7 @@ import { parseDebugCommand, debugHelpText } from "./battle/debugCommands";
 import { battleBus } from "./battle/events";
 import { undoKey } from "./battle/undoKey";
 import { diagnosticSnapshot, restoreDiagnostics, logEvt, resetDiagLog } from "./diagLog";
-import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, ownerTriggerCheck, hitReactionDetect, auraEffectTargets, auraCellsOf, applyOaDamage } from "./battle/triggers";
+import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, ownerTriggerCheck, hitReactionDetect, auraCheckView, auraCellsOf, applyOaDamage } from "./battle/triggers";
 import SurpriseDialog from "./battle/SurpriseDialog";
 import ManualInitiativeDialog from "./battle/ManualInitiativeDialog";
 import type { ManualInitValue } from "./battle/ManualInitiativeDialog";
@@ -454,7 +454,7 @@ interface MoveSession {
   oaChecked?: boolean;
   /** 本次移动会话已触发过的 zoneId（同一移动里，同一效果只触发一次） */
   zonesFired?: Set<string>;
-  /** 本次移动会话已触发过的灵气持有者 cid（避免跨格重复触发） */
+  /** 本次移动会话已触发过的持有者与灵气组合 */
   aurasFired?: Set<string>;
 }
 
@@ -823,6 +823,9 @@ export default function App() {
     trigger:{aura:false,oppDetect:false,oppResolve:false,provoke:false,zone:false},
     resource:{actionPoint:false}
   }} : preferences,[preferences,manual]);
+  const checkCombatants = useMemo(() => settings.auto.trigger.aura && (pendingAttack || pendingOA)
+    ? auraCheckView(combatants,mapCols,mapRows,obstacles) : combatants,
+    [settings.auto.trigger.aura,pendingAttack,pendingOA,combatants,mapCols,mapRows,obstacles]);
   const [teams, setTeams] = useState<MonsterTeam[]>(loadTeams);
   // 怪物编队配色变化时同步地图棋子：带 `mt:${teamId}` 标记的棋子按「成员色 > 队伍色」更新描边与投影颜色
   useEffect(() => {
@@ -2682,7 +2685,7 @@ export default function App() {
 
   /** 批 2b-2/2b-5：落子后进入 zone / 灵气的副作用结算（同一 undo 单元内增量应用，不破坏前序修改）。
    * 由 finishMove / 强制移动落子点调用：zone 进入（trigger=enter）+ 进入触发型灵气（emit enterAura）。
-   * fired 可选：传入本次移动会话已触发过的 zoneId/灵气持有者 cid，同一效果只触发一次（用户口径）。 */
+   * fired 可选：传入本次移动会话已触发过的区域或灵气键，同一效果只触发一次（用户口径）。 */
   const applyEnterSideEffects = useCallback(
     (
       mover: Combatant,
@@ -2693,7 +2696,7 @@ export default function App() {
     ): {
       notices: PendingNotice[];
       touched: boolean;
-      /** 本次新触发的 zoneId 与灵气持有者 cid，供调用方合并进会话 */
+      /** 本次新触发的区域与灵气键，供调用方合并进会话 */
       firedNow: { zones: string[]; auras: string[] };
     } => {
       // D-053：可自动结算的效果照旧自动结算并记日志；含 DM 裁决项的进入通过弹窗提示（返回给调用方入队）
@@ -2734,15 +2737,19 @@ export default function App() {
       if (settings.auto.trigger.aura) {
         const enteredAuras = auraEnterDetect(moverNext, from, to, combatants, mapCols, mapRows, obstacles);
         for (const ea of enteredAuras) {
-          if (firedAuras.has(ea.owner.cid)) continue; // 同一次移动，同一灵气只触发一次
-          firedNow.auras.push(ea.owner.cid);
+          const key = JSON.stringify([ea.owner.cid,ea.power.key]);
+          if (firedAuras.has(key)) continue;
+          firedNow.auras.push(key);
           touched = true;
           battleBus.emit({ type: "enterAura", cid: moverNext.cid, auraOwner: ea.owner.cid, power: ea.power });
-          const eff = auraEffectTargets(ea.owner, ea.power);
+          const eff = ea.eff;
+          const evidence = "原文「"+ea.power.range+" "+ea.raw+"」";
           if (eff) {
+            const detail = eff.damage ? "减免前伤害 "+eff.damage : effectApplyParts(eff).join("、");
+            pushTurnLog(`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】：${detail}。${evidence}`, "warn", "action", mover.cid, { act: "move" });
+            if (ea.passive) continue;
             snapBefore(moverNext.cid);
-            patchCombatant(moverNext.cid, (curc) => applyEffectToCombatant(curc, { ...eff, cid: moverNext.cid }, settings.auto.life.damageMods ? undefined : { noMod: true }));
-            pushTurnLog(`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】：${effectApplyParts({ ...eff, cid: moverNext.cid }).join("、")}。`, "warn", "action", mover.cid, { act: "move" });
+            patchCombatant(moverNext.cid, (curc) => applyEffectToCombatant(curc, eff, settings.auto.life.damageMods ? undefined : { noMod: true }));
             try {
               const ft = runEffectTargetWithFlow({ ...eff, cid: moverNext.cid }, combatants, turnOrder, round, ea.owner.cid, `灵气【${ea.power.name}】→ ${mover.name}`);
               if (ft.length) {
@@ -2751,10 +2758,10 @@ export default function App() {
               }
             } catch (err) { logEvt("op", `FightFlow aura trace 收集失败：${err instanceof Error ? err.message : err}`); }
           } else {
-            pushTurnLog(`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】（含 DM 裁决项，请手动结算）。`, "warn", "action", mover.cid, { act: "move" });
+            pushTurnLog(`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】（需 DM 裁决）。${evidence}`, "warn", "action", mover.cid, { act: "move" });
             notices.push({
               title: `进入灵气【${ea.power.name}】`,
-              lines: [`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】（${to.x + 1}, ${to.y + 1}）。`, "该灵气含无法自动结算的效果，请 DM 手动结算后继续。"],
+              lines: [`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】（${to.x + 1}, ${to.y + 1}）。`, evidence, "请 DM 手动裁决后继续。"],
             });
           }
         }
@@ -3663,7 +3670,7 @@ export default function App() {
             const applied = dealDamage(after, hit.dmg!, dmgOpts);
             const dmgLabel = (hit.type ? DAMAGE_TYPE_LABEL[hit.type as DamageType] ?? hit.type : "") || "";
             record(
-              `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，受到 ${applied}${dmgLabel}伤害${hit.bloodied ? "（持有者重伤）" : ""}，HP ${after.hp}/${after.maxHp}。`,
+              `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，受到 ${applied}${dmgLabel}伤害${hit.bloodied ? "（持有者重伤）" : ""}，HP ${after.hp}/${after.maxHp}。原文「${hit.power.effectText}」`,
               "warn",
               logPhase,
               t.cid,
@@ -3907,8 +3914,22 @@ export default function App() {
       }
     };
     if (start && auto.trigger.aura) {
-      const tick = auraTurnStartTick(actor,combatants,mapCols,mapRows,obstacles);
-      if (tick) area("灵气【"+tick.aura.name+"】",tick.inside,tick.eff);
+      for (const hit of auraTurnStartTick(actor,combatants,mapCols,mapRows,obstacles)) {
+        const {target, power, eff, passive, raw} = hit;
+        const label = actor.name+" 的灵气【"+power.name+"】";
+        const evidence = "原文「"+power.range+" "+raw+"」";
+        const detail = eff ? effectApplyParts(eff).join("、") : "需 DM 裁决";
+        add(label+" · "+detail,target.name+" · "+evidence,()=>{
+          if (get().hp<=0 || get(target.cid).hp<=0) {
+            node.status="skipped";
+            log(label+" 触发条件已不满足，跳过。","normal",target.cid);
+            return;
+          }
+          if (eff && !passive) change(target.cid,x=>applyEffectToCombatant(x,eff,dmg));
+          const result = eff?.damage ? "减免前伤害 "+eff.damage+"，结算后 HP "+get(target.cid).hp : detail;
+          log(label+" 影响 "+target.name+"："+result+"。"+evidence,"warn",target.cid);
+        },{manual:!eff});
+      }
     }
     const boundary: BattlePhase = start ? "turnStart" : "turnEnd";
     const hits = phaseTriggerCheck(boundary,actor,combatants,mapCols,mapRows,obstacles);
@@ -7357,7 +7378,7 @@ export default function App() {
           onClose={()=>setPendingAttack(null)} onApply={recordManual}/> :
         <AttackDialog
           responses={pendingAttack.review?undefined:{
-            ctx:{combatants,cols:mapCols,rows:mapRows,obstacles},current:turnOrder[turnIndex],
+            ctx:{combatants:checkCombatants,cols:mapCols,rows:mapRows,obstacles},current:turnOrder[turnIndex],
             enforce:settings.auto.turn.actionBudget,used:pendingAttack.responses,onApply:recordManual,
             picking:!!aim,pick:(id,power,callback)=>{
               extraPick.current=callback;
@@ -7367,11 +7388,11 @@ export default function App() {
           }}
           review={pendingAttack.review}
           segmentTargets={pendingAttack.segmentTargets}
-          attacker={combatants.find((c) => c.cid === pendingAttack.attackerId)!}
+          attacker={checkCombatants.find((c) => c.cid === pendingAttack.attackerId)!}
           attack={pendingAttack.attack}
           targets={pendingAttack.targetIds
             .map((cid) => {
-              const c = combatants.find((x) => x.cid === cid);
+              const c = checkCombatants.find((x) => x.cid === cid);
               if (c) return c;
               // 批 4-4a-3：物体目标 → 伪 Combatant（防御/HP 取物体数据；will 极高=免疫意志攻击）
               const o = objects[cid];
@@ -7413,9 +7434,9 @@ export default function App() {
             .map((p) => `${p.enemyCid}@${p.fromCell.x},${p.fromCell.y}#${p.atIndex}`)
             .join(";")}`}
           kind={pendingOA.kind}
-          mover={pendingOA.mover}
+          mover={checkCombatants === combatants ? pendingOA.mover : checkCombatants.find(c=>c.cid===pendingOA.mover.cid) ?? pendingOA.mover}
           provokers={pendingOA.provokers}
-          ctx={{ combatants, cols: mapCols, rows: mapRows, obstacles,noDamageMods:!settings.auto.life.damageMods }}
+          ctx={{ combatants:checkCombatants, cols: mapCols, rows: mapRows, obstacles,noDamageMods:!settings.auto.life.damageMods }}
           autoResolve={settings.auto.trigger.oppResolve}
           enforceBudget={settings.auto.turn.actionBudget}
           rosterOpen={rosterOpen}
