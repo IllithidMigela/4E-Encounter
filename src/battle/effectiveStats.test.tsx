@@ -97,6 +97,20 @@ it("同名灵气按来源独立进出，离场、死亡、还原及重载均从�
   expect(view(JSON.parse(snapshot))).toEqual(inside);
 });
 
+const auraPenalty:ActiveEffect = {kind:"buff", label:"压制", source:"甲【压制】",
+  aura:{ownerCid:"a",powerKey:"p"}, bonusType:"untyped", defMods:{ac:-2}};
+
+it("同一持有者的同一灵气重复投影只取最低罚值", () => {
+  const weaker = {...auraPenalty,defMods:{ac:-1}};
+  const c = {...target,effects:[weaker,auraPenalty,{...auraPenalty},weaker]};
+  expect(renderAC(c)).toContain("16↓");
+});
+
+it("同一灵气的无类型加值与罚值分别计算", () => {
+  const bonus = {...auraPenalty,defMods:{ac:3}};
+  expect(renderAC({...target,effects:[auraPenalty,bonus]})).toContain("19↑");
+});
+
 it("回合结束型灵气离开范围继续计时，持有者死亡或离场清除", () => {
   const owner = token("来源",2);
   const aura:AttackOption = {...power,kind:"aura",attack:null,range:"灵气 1",damageExpr:"",

@@ -110,7 +110,9 @@ export function isRunning(c: Pick<Combatant, "effects">): boolean {
   return (c.effects ?? []).some((e) => e.runSpeed === true);
 }
 
-/** MOD-02～04。每项数值独立取高，同名无类型加值和罚值分开比较。旧档无来源的修正仍逐项相加。 */
+/** MOD-02～04。每项数值独立取高，同名无类型加值和罚值分开比较。
+ * 罚值按来源实例分组，同一来源取最低值。显示名相同但持有者不同的灵气分别计算。
+ * 旧档无来源的修正仍逐项相加。 */
 export function effectModifier(c: Pick<Combatant, "effects">, key: DefenseKey | "attack" | "damage" | "speed"): number {
   if (!c.effects?.length) return 0;
   let total=0;
@@ -121,7 +123,9 @@ export function effectModifier(c: Pick<Combatant, "effects">, key: DefenseKey | 
     if (!value) continue;
     const type = e.bonusType;
     let group: string | undefined;
-    if (value<0 && e.source) group="penalty:"+e.source;
+    if (value<0 && e.source) group = e.aura
+      ? "auraPenalty:"+JSON.stringify([e.aura.ownerCid,e.source])
+      : "penalty:"+e.source;
     if (value>0 && (type==="power" || type==="item")) group=type;
     if (value>0 && type==="untyped" && e.source) group="bonus:"+e.source;
     if (!group) total+=value;
