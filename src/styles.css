@@ -6008,11 +6008,51 @@ body.es-no-grid .es-cell-color {
 
 .es-mons-cols {
   display: grid;
-  /* 中栏（怪物队伍）收紧，右侧怪物卡区域占满剩余宽度，便于中英文并排对照 */
-  grid-template-columns: 400px minmax(240px, 280px) minmax(0, 1fr);
-  gap: 16px;
+  /* 左栏 / 中栏宽度由分隔条拖动调整（MonstersView 写入 CSS 变量），空隙即拖动条本身；右栏占满剩余宽度 */
+  grid-template-columns: var(--mons-left, 400px) 16px var(--mons-main, 280px) 16px minmax(0, 1fr);
+  gap: 0;
   flex: 1;
   min-height: 0;
+}
+
+/* 三栏之间的宽度拖动条：占满列间空隙，悬停/拖动/键盘聚焦时显示中线 */
+.es-col-resizer {
+  position: relative;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+
+.es-col-resizer::before {
+  content: "";
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 7px;
+  width: 2px;
+  border-radius: 2px;
+  background: transparent;
+  transition: background 0.12s ease;
+}
+
+.es-col-resizer:hover::before,
+.es-col-resizer.dragging::before,
+.es-col-resizer:focus-visible::before {
+  background: var(--md-sys-color-primary);
+}
+
+.es-col-resizer:focus-visible {
+  outline: 2px solid var(--md-sys-color-primary);
+  outline-offset: -3px;
+  border-radius: 4px;
+}
+
+/* 拖动列宽时全局保持列宽光标并禁止选中文字 */
+body.col-resizing,
+body.col-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
 }
 
 .es-mons-left {
@@ -6021,6 +6061,7 @@ body.es-no-grid .es-cell-color {
   gap: 10px;
   height: 100%;
   min-height: 0;
+  min-width: 0;
   overflow: hidden;
 }
 

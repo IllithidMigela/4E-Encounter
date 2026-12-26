@@ -2,12 +2,66 @@
 // 左栏：完整怪物库（全条目 + 标签筛选）+ 勾选加入目标队伍
 // 中栏：怪物队伍管理（新建/删除/展开详情 + 队伍级/成员级描边色彩管理 + 加入遭遇）
 // 右栏：复用棋子栏·怪物面板 (SidePanel/WikiStatBlock) 展示选中怪物的战斗数据（只读向导）
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { Combatant, CombatantStats } from "./types";
 import type { MonsterTeam } from "./uiPrefs";
 import SidePanel from "./SidePanel";
 import EnglishStatBlock from "./EnglishStatBlock";
 import ColorSwatch from "./battle/ColorSwatch";
+import { safeSetItem } from "./4ebuild/lib/storage";
+
+// 三栏宽度可拖动调整，记忆到本地偏好（与设置同组）
+const COL_WIDTH_KEY = "fightflow.monsters.cols.v1";
+const COL_HANDLE_W = 16;
+const COL_DEFAULT = { left: 400, main: 280 };
+const COL_LIMIT = {
+  left: { min: 240, max: 620 },
+  main: { min: 180, max: 560 },
+  right: { min: 360 },
+};
+
+interface ColWidths {
+  left: number;
+  main: number;
+}
+
+/** 按容器宽度夹取左右两栏宽度，保证右侧怪卡区不被挤扁；容器过窄时按比例放宽下限 */
+function clampColWidths(left: number, main: number, containerW: number): ColWidths {
+  const hasW = Number.isFinite(containerW) && containerW > 0;
+  const avail = hasW ? Math.max(0, containerW - COL_HANDLE_W * 2) : Infinity;
+  const minLeft = hasW ? Math.min(COL_LIMIT.left.min, Math.max(120, avail * 0.2)) : COL_LIMIT.left.min;
+  const minMain = hasW ? Math.min(COL_LIMIT.main.min, Math.max(120, avail * 0.15)) : COL_LIMIT.main.min;
+  const minRight = hasW ? Math.min(COL_LIMIT.right.min, Math.max(200, avail * 0.25)) : COL_LIMIT.right.min;
+  let l = Math.max(minLeft, Math.min(Number.isFinite(left) ? left : COL_DEFAULT.left, COL_LIMIT.left.max));
+  let m = Math.max(minMain, Math.min(Number.isFinite(main) ? main : COL_DEFAULT.main, COL_LIMIT.main.max));
+  if (hasW) {
+    const over = l + m + minRight - avail;
+    if (over > 0) {
+      const cutMain = Math.min(over, m - minMain);
+      m -= cutMain;
+      const cutLeft = over - cutMain;
+      if (cutLeft > 0) l = Math.max(minLeft, l - cutLeft);
+    }
+  }
+  return { left: Math.round(l), main: Math.round(m) };
+}
+
+function loadColWidths(): ColWidths {
+  try {
+    const raw = localStorage.getItem(COL_WIDTH_KEY);
+    if (raw) {
+      const p = JSON.parse(raw);
+      if (p && Number.isFinite(p.left) && Number.isFinite(p.main)) return clampColWidths(p.left, p.main, 0);
+    }
+  } catch {
+    // 存储不可用或数据损坏时用默认宽度
+  }
+  return { ...COL_DEFAULT };
+}
+
+function saveColWidths(w: ColWidths) {
+  safeSetItem(COL_WIDTH_KEY, JSON.stringify(w), "appearance");
+}
 
 interface Props {
   monsters: CombatantStats[];
@@ -63,6 +117,102 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
   const [detail, setDetail] = useState<CombatantStats | null>(null);
   // 右栏是否并排显示英文原文（点击右上角按钮切换）
   const [showEn, setShowEn] = useState(false);
+
+  // 三栏宽度：可拖动列间分隔条手动调整（左栏/中栏宽度记忆到本地，右栏占剩余宽度）
+  const [colW, setColW] = useState<ColWidths>(loadColWidths);
+  const [colsW, setColsW] = useState(0);
+  const [dragCol, setDragCol] = useState<"left" | "main" | null>(null);
+  const colsRef = useRef<HTMLDivElement>(null);
+  const colDragRef = useRef<{ which: "left" | "main"; startX: number; startLeft: number; startMain: number; width: number } | null>(null);
+
+  useEffect(() => {
+    const el = colsRef.current;
+    if (!el) return;
+    const measure = () => setColsW(el.clientWidth);
+    measure();
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined") {
+      ro = new ResizeObserver(measure);
+      ro.observe(el);
+    }
+    window.addEventListener("resize", measure);
+    return () => {
+      ro?.disconnect();
+      window.removeEventListener("resize", measure);
+    };
+  }, []);
+
+  // 拖动过程中组件卸载时清掉全局光标/禁选状态
+  useEffect(() => () => document.body.classList.remove("col-resizing"), []);
+
+  const effColW = useMemo(
+    () => (colsW > 0 ? clampColWidths(colW.left, colW.main, colsW) : colW),
+    [colW, colsW],
+  );
+  const colWLatestRef = useRef(effColW);
+  colWLatestRef.current = effColW;
+
+  const applyColWidths = (left: number, main: number, width: number, persist = false) => {
+    const next = clampColWidths(left, main, width);
+    colWLatestRef.current = next;
+    setColW(next);
+    if (persist) saveColWidths(next);
+  };
+
+  const beginColDrag = (e: React.PointerEvent<HTMLDivElement>, which: "left" | "main") => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const width = colsRef.current?.clientWidth ?? 0;
+    const cur = width > 0 ? clampColWidths(colW.left, colW.main, width) : colW;
+    colDragRef.current = { which, startX: e.clientX, startLeft: cur.left, startMain: cur.main, width };
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    setDragCol(which);
+    document.body.classList.add("col-resizing");
+  };
+
+  const moveColDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    const d = colDragRef.current;
+    if (!d) return;
+    const dx = e.clientX - d.startX;
+    applyColWidths(
+      d.which === "left" ? d.startLeft + dx : d.startLeft,
+      d.which === "main" ? d.startMain + dx : d.startMain,
+      d.width,
+    );
+  };
+
+  const endColDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!colDragRef.current) return;
+    colDragRef.current = null;
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+      // 指针捕获已释放
+    }
+    setDragCol(null);
+    document.body.classList.remove("col-resizing");
+    saveColWidths(colWLatestRef.current);
+  };
+
+  const resetColWidths = () => {
+    const width = colsRef.current?.clientWidth ?? 0;
+    applyColWidths(COL_DEFAULT.left, COL_DEFAULT.main, width, true);
+  };
+
+  const nudgeColWidth = (e: React.KeyboardEvent<HTMLDivElement>, which: "left" | "main") => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const step = e.shiftKey ? 48 : 16;
+    const dir = e.key === "ArrowRight" ? 1 : -1;
+    const width = colsRef.current?.clientWidth ?? 0;
+    const cur = width > 0 ? clampColWidths(colW.left, colW.main, width) : colW;
+    applyColWidths(
+      which === "left" ? cur.left + dir * step : cur.left,
+      which === "main" ? cur.main + dir * step : cur.main,
+      width,
+      true,
+    );
+  };
 
   // 各维度的可选值（来自当前怪物库）
   const roleOpts = useMemo(() => [...new Set(monsters.map((m) => m.role).filter((r): r is string => !!r))].sort(), [monsters]);
@@ -292,7 +442,11 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
         <span className="es-view-sub">{monsters.length} 条怪物数据 · {teams.length} 支队伍</span>
       </header>
 
-      <div className="es-mons-cols">
+      <div
+        className={"es-mons-cols" + (dragCol ? " resizing" : "")}
+        ref={colsRef}
+        style={{ "--mons-left": `${effColW.left}px`, "--mons-main": `${effColW.main}px` } as React.CSSProperties}
+      >
         {/* 左栏：完整怪物库（全条目 + 标签筛选 + 勾选加入队伍） */}
         <aside className="es-mons-left">
           <section className="es-mon-panel es-mon-lib">
@@ -449,6 +603,23 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
           </section>
         </aside>
 
+        {/* 列宽拖动手柄：分隔左栏与中栏 */}
+        <div
+          className={"es-col-resizer" + (dragCol === "left" ? " dragging" : "")}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整怪物列表宽度"
+          title="拖动调整怪物列表宽度（双击恢复默认）"
+          tabIndex={0}
+          onPointerDown={(e) => beginColDrag(e, "left")}
+          onPointerMove={moveColDrag}
+          onPointerUp={endColDrag}
+          onPointerCancel={endColDrag}
+          onLostPointerCapture={endColDrag}
+          onDoubleClick={resetColWidths}
+          onKeyDown={(e) => nudgeColWidth(e, "left")}
+        />
+
         {/* 中栏：怪物队伍 + 详情 + 色彩管理 */}
         <main className="es-mons-main">
           <section className="es-mon-panel es-mon-panel-team">
@@ -538,6 +709,23 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
             ))}
           </section>
         </main>
+
+        {/* 列宽拖动手柄：分隔中栏与右栏 */}
+        <div
+          className={"es-col-resizer" + (dragCol === "main" ? " dragging" : "")}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整怪物队伍宽度"
+          title="拖动调整怪物队伍宽度（双击恢复默认）"
+          tabIndex={0}
+          onPointerDown={(e) => beginColDrag(e, "main")}
+          onPointerMove={moveColDrag}
+          onPointerUp={endColDrag}
+          onPointerCancel={endColDrag}
+          onLostPointerCapture={endColDrag}
+          onDoubleClick={resetColWidths}
+          onKeyDown={(e) => nudgeColWidth(e, "main")}
+        />
 
         {/* 右栏：复用棋子栏·怪物面板（wiki 属性块）展示选中怪物详情；可并排显示英文原文 */}
         <aside className={"es-mons-right" + (detail && showEn ? " es-mons-right--split" : "")}>
