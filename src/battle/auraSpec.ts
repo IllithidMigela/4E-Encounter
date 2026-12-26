@@ -1,22 +1,21 @@
-import { DAMAGE_TYPE_ZH, type AttackOption, type ConditionKey, type DamageType, type DefenseKey } from "../types.ts";
+import { DAMAGE_TYPE_ZH, type AttackOption, type ConditionKey, type DamageType, type DefenseKey, type EffectSpec } from "../types.ts";
 
-type AuraEvent = "ownerStart" | "enter";
+type AuraEvent = "ownerStart" | "enter" | "targetStart" | "targetEnd";
 type AuraEffect =
   | { kind: "damage"; amount: number; type?: DamageType }
   | { kind: "modifier"; checks: ("attack" | DefenseKey)[]; value: number; power: boolean;
       duration: "inside" | "ownerEnd" | "targetEnd" };
 
 /** 从原文即时编译，旧存档也走同一入口。范围修正只在检定时投影，两个钩子都提示来源。 */
-export type AuraSpec = {
+type AuraRule = {
   mode: "auto";
   events: AuraEvent[];
   condition: { inside: true; without?: ConditionKey };
   target: "enemy" | "ally" | "any";
   effect: AuraEffect;
   raw: string;
-  /** 仅保留原有目标阶段处理器已识别的独立分句。 */
-  keepPhase?: boolean;
 };
+export type AuraSpec = AuraRule & { additional?: AuraRule[] };
 type AuraReading = AuraSpec | { mode: "manual"; event: AuraEvent; raw: string } | { mode: "phase" };
 
 const defenses: Record<string, DefenseKey> = { AC:"ac", 强韧:"fort", 反射:"ref", 意志:"will" };
@@ -24,7 +23,7 @@ const defenses: Record<string, DefenseKey> = { AC:"ac", 强韧:"fort", 反射:"r
 function readEffect(text: string, passive: boolean): AuraEffect | undefined {
   const damage = /^(?:将)?受到([1-9]\d*)点?([\u4e00-\u9fff]{0,3})伤害$/.exec(text);
   if (damage && !passive) {
-    const type = damage[2] === "寒冷" ? "cold" : DAMAGE_TYPE_ZH[damage[2]];
+    const type = damage[2] === "寒冷" ? "cold" : damage[2] === "黯蚀" ? "necrotic" : DAMAGE_TYPE_ZH[damage[2]];
     if ((damage[2] && !type) || !Number.isSafeInteger(+damage[1])) return;
     return {kind:"damage", amount:+damage[1], type};
   }
@@ -42,24 +41,38 @@ function readEffect(text: string, passive: boolean): AuraEffect | undefined {
   };
 }
 
-/** 整句匹配。不得从一个可识别的数字或旧的描述性 buff 推测余下的限制。 */
-export function readAura(power: AttackOption, ownerName: string): AuraReading {
-  const raw = power.effectText?.trim() ?? "";
-  const text = raw.replace(/\s/g,"").replace(/[。.]$/,"");
-  const manual = {mode:"manual", event:/进入/.test(text + (power.trigger ?? "")) ? "enter" : "ownerStart", raw} as const;
-  if (!/^灵气\s*[1-9]\d*$/.test(power.range) || (power.freq && power.freq !== power.range) ||
-      power.usageReview || power.roundLimit || power.triggerAction || power.trigger || power.attack != null ||
-      /每轮|每回合|首次|可以|可选择/.test(text)) return manual;
+function faction(word: string): AuraRule["target"] {
+  return word === "敌人" ? "enemy" : word === "盟友" ? "ally" : "any";
+}
+
+/** 目标自己的回合不能借用持有者开始钩子。双时点共用同一目标和效果。 */
+function readTargetDamage(text: string, raw: string): AuraRule | undefined {
+  const after = /^(?:任何|所有)?((?:进入或)?在(?:该|此)?灵气内|进入(?:该|此)灵气或在其内)(开始和结束|开始|结束)(?:其)?回合的(敌人|盟友|生物)(.+)$/.exec(text);
+  const before = /^(?:任何|所有)?(敌人|盟友|生物)在(?:该|此)?灵气内(开始和结束|开始|结束)(?:其)?回合时[，,]?(?:该目标|它|其)?(.+)$/.exec(text);
+  const inside = /^(?:任何|所有)?(?:在)?(?:该|此)?灵气内的(敌人|盟友|生物)在其(?:每个?)?回合(开始和结束|开始|结束)时[，,]?(.+)$/.exec(text);
+  const parts = after ? [after[3], after[2], after[4]] : (before ?? inside)?.slice(1);
+  if (!parts) return;
+  const [who, when, body] = parts;
+  const effect = readEffect(body, false);
+  if (effect?.kind !== "damage") return;
+  const events: AuraEvent[] = [];
+  if (after?.[1].startsWith("进入")) events.push("enter");
+  if (when.includes("开始")) events.push("targetStart");
+  if (when.includes("结束")) events.push("targetEnd");
+  return {mode:"auto", raw, events, target:faction(who), condition:{inside:true}, effect};
+}
+
+function readClause(text: string, ownerName: string, raw: string): AuraRule | "manual" | undefined {
+  const damage = readTargetDamage(text, raw);
+  if (damage) return damage;
 
   const owner = /^(?:任何|所有)?在(.+?)回合开始时位于(?:该|此)?灵气内的(敌人|盟友|生物)(.+)$/.exec(text)
     ?? /^(?:在|当)?(.+?)回合开始时[，,](?:所有|任何)?(?:在)?(?:该|此)?灵气内的(敌人|盟友|生物)(.+)$/.exec(text);
   if (owner) {
     const subject = owner[1].replace(/的$/,"");
-    if (!["持有者","灵气持有者","该灵气持有者","该生物","该"+ownerName.replace(/\s/g,"")].includes(subject)) return manual;
+    if (!["持有者","灵气持有者","该灵气持有者","该生物","该"+ownerName.replace(/\s/g,"")].includes(subject)) return "manual";
   }
-  // 「进入或在该灵气内开始回合」的后半句仍属原有目标回合检查。
-  const dual = /^任何进入或在(?:该|此)灵气内开始回合的(敌人|生物)((?:将)?受到.+伤害)$/.exec(text);
-  const enter = dual ?? /^(?:任何|所有)?进入(?:该|此)?灵气内?的(敌人|盟友|生物)(.+)$/.exec(text)
+  const enter = /^(?:任何|所有)?进入(?:该|此)?灵气内?的(敌人|盟友|生物)(.+)$/.exec(text)
     ?? /^(?:当|每当)?(敌人|盟友|生物)进入(?:该|此)?灵气内?时[，,]?(?:该目标|目标|它|其)?(.+)$/.exec(text);
   const inside = /^(?:所有|任何)?(?:在)?(?:该|此)?灵气内(?:的|没有耳聋的)(敌人|生物|盟友)(.+)$/.exec(text)
     ?? /^(敌人|生物|盟友)在(?:该|此)?灵气内时?(.+)$/.exec(text);
@@ -68,14 +81,57 @@ export function readAura(power: AttackOption, ownerName: string): AuraReading {
     const effect = readEffect(match[1], !!inside);
     if (effect) return {
       mode:"auto", raw, effect, events:owner ? ["ownerStart"] : enter ? ["enter"] : ["ownerStart","enter"],
-      ...(dual ? {keepPhase:true} : {}),
       condition:text.includes("没有耳聋的") ? {inside:true, without:"deafened"} : {inside:true},
-      target:match[0] === "敌人" ? "enemy" : match[0] === "盟友" ? "ally" : "any",
+      target:faction(match[0]),
     };
   }
+}
+
+/** 整项匹配。不得从一个可识别的数字或旧的描述性 buff 推测余下的限制。 */
+export function readAura(power: AttackOption, ownerName: string): AuraReading {
+  const raw = power.effectText?.trim() ?? "";
+  const text = raw.replace(/\s/g,"").replace(/[。.]$/,"");
+  const manual = {mode:"manual", event:/进入/.test(text + (power.trigger ?? "")) ? "enter" : "ownerStart", raw} as const;
+  if (!/^灵气\s*[1-9]\d*$/.test(power.range) || (power.freq && power.freq !== power.range) ||
+      power.usageReview || power.roundLimit || power.triggerAction || power.trigger || power.attack != null ||
+      /每轮|首次|可以|可选择/.test(text)) return manual;
+
+  const clauses = text.split(/[。；;]/);
+  const rules: AuraRule[] = [];
+  for (const clause of clauses) {
+    const rule = readClause(clause, ownerName, raw);
+    if (rule === "manual") return manual;
+    if (!rule) break;
+    rules.push(rule);
+  }
+  if (rules.length === clauses.length) {
+    // 同一来源同一威能共享一个修正归属，不能让两个修正互相覆盖。
+    if (rules.filter(r => r.effect.kind === "modifier").length > 1) return manual;
+    return rules.length === 1 ? rules[0] : {...rules[0], additional:rules.slice(1)};
+  }
+  // 旧档的局部阶段标注不能跳过正文中的附带效果。
+  if (clauses.length > 1 || /每回合|伤害[，,]?(?:且|并|以及|同时)/.test(text)) return manual;
   // 保留已有独立阶段处理的灵气，避免又在持有者侧挂载一次。
   if (manual.event !== "enter" && power.effectSpecs?.some(s =>
     s.kind === "auraDamage" || s.kind === "auraHeal" || s.kind === "auraOngoing" || s.kind === "auraCondition"
   )) return {mode:"phase"};
   return manual;
+}
+
+export function auraRules(spec: AuraSpec) {
+  return [spec, ...(spec.additional ?? [])];
+}
+
+/** 在现有阶段入口生成载荷，旧档缺标注或残留局部标注时也只执行原文一次。 */
+export function targetPhaseEffects(spec: AuraSpec): EffectSpec[] {
+  const effects: EffectSpec[] = [];
+  for (const rule of auraRules(spec)) {
+    if (rule.effect.kind !== "damage") continue;
+    for (const event of rule.events) {
+      if (event !== "targetStart" && event !== "targetEnd") continue;
+      effects.push({kind:"auraDamage", raw:rule.raw, trigger:event === "targetStart" ? "start" : "end",
+        faction:rule.target === "any" ? undefined : rule.target, value:rule.effect.amount, type:rule.effect.type});
+    }
+  }
+  return effects;
 }

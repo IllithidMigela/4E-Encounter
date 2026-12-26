@@ -24,7 +24,7 @@ import {
   type Point,
 } from "../engine";
 import { applyEffectToCombatant } from "./resolve";
-import { readAura, type AuraSpec } from "./auraSpec";
+import { auraRules, readAura, targetPhaseEffects } from "./auraSpec";
 import { DEFENSE_LABEL } from "../types";
 import { effectiveStatsOf, isRangeEffect } from "./effectiveStats";
 import { maxDamage, parseDiceExpr } from "../dice";
@@ -482,8 +482,9 @@ export function auraEffectTargets(holder: Combatant, power: AttackOption, target
   }]};
 }
 
-function listens(spec: ReturnType<typeof readAura>, event: AuraSpec["events"][number]) {
-  return spec.mode === "auto" ? spec.events.includes(event) : spec.mode === "manual" && spec.event === event;
+function listeners(spec: ReturnType<typeof readAura>, event: "ownerStart" | "enter") {
+  if (spec.mode === "auto") return auraRules(spec).filter(r => r.events.includes(event));
+  return spec.mode === "manual" && spec.event === event ? [spec] : [];
 }
 
 /** zone 对范围内棋子结算（trigger=enter/start/end 时调用）：
@@ -546,12 +547,14 @@ export function auraEnterDetect(
     if (c.cid === mover.cid || !c.pos || c.hp <= 0) continue;
     for (const power of c.attacks ?? []) {
       if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
-      const spec = readAura(power,c.name);
-      if (spec.mode === "phase" || !listens(spec,"enter")) continue;
+      const rules = listeners(readAura(power,c.name),"enter");
+      if (!rules.length) continue;
       const cells = auraCellsOf(c, power, cols, rows, blocked);
       if (spaceIntersects(from,mover.size,cells) || !spaceIntersects(to,mover.size,cells)) continue;
-      const hit = auraHit(c,power,mover,byCid,spec);
-      if (hit) out.push(hit);
+      for (const rule of rules) {
+        const hit = auraHit(c,power,mover,byCid,rule);
+        if (hit) out.push(hit);
+      }
     }
   }
   return out;
@@ -570,12 +573,14 @@ export function auraTurnStartTick(
   const byCid = new Map(combatants.map((c) => [c.cid, c]));
   for (const power of holder.attacks ?? []) {
     if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
-    const spec = readAura(power,holder.name);
-    if (spec.mode === "phase" || !listens(spec,"ownerStart")) continue;
+    const rules = listeners(readAura(power,holder.name),"ownerStart");
+    if (!rules.length) continue;
     const cells = auraCellsOf(holder,power,cols,rows,blocked);
     for (const target of affectedIn(combatants,cells,holder.cid)) {
-      const hit = auraHit(holder,power,target,byCid,spec);
-      if (hit) hits.push(hit);
+      for (const rule of rules) {
+        const hit = auraHit(holder,power,target,byCid,rule);
+        if (hit) hits.push(hit);
+      }
     }
   }
   return hits;
@@ -687,11 +692,13 @@ export function phaseTriggerCheck(
       if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
       // 旧存档可能仍有从复合句截出的局部伤害，不允许绕过整句裁决。
       const reading = readAura(power,h.name);
-      if (reading.mode === "manual" || (reading.mode === "auto" && !reading.keepPhase)) continue;
+      if (reading.mode === "manual") continue;
+      const specs = reading.mode === "auto" ? targetPhaseEffects(reading) : power.effectSpecs;
+      if (!specs?.length) continue;
       const cells = auraCellsOf(h, power, cols, rows, blocked);
       if (affectedIn([target], cells, h.cid).length === 0) continue; // target 的占格与灵气格相交
       const bloodied = h.hp > 0 && h.hp <= h.bloodied;
-      for (const spec of power.effectSpecs ?? []) {
+      for (const spec of specs) {
         if (spec.kind !== "auraDamage" && spec.kind !== "auraHeal" && spec.kind !== "auraOngoing" && spec.kind !== "auraCondition") continue;
         if (spec.ownerTrigger) continue; // 持有者侧检查承接
         if (specTriggerPhase(spec.trigger) !== phase) continue;

@@ -108,6 +108,7 @@ import DebugConsole from "./battle/DebugConsole";
 import { parseDebugCommand, debugHelpText } from "./battle/debugCommands";
 import { battleBus } from "./battle/events";
 import { undoKey } from "./battle/undoKey";
+import { restoreCombatants, snapshotBefore } from "./battle/combatantUndo";
 import { diagnosticSnapshot, restoreDiagnostics, logEvt, resetDiagLog } from "./diagLog";
 import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, ownerTriggerCheck, hitReactionDetect, auraCheckView, auraCellsOf, applyOaDamage, withoutExpiredAuras } from "./battle/triggers";
 import { effectText } from "./battle/effectiveStats";
@@ -1301,14 +1302,7 @@ export default function App() {
   const snapBefore = useCallback((cid: string) => {
     const u = undoRef.current;
     if (!u) return;
-    const c = combatants.find((x) => x.cid === cid);
-    if (c && !u.before[cid]) u.before[cid] = { ...c, conditions:[...c.conditions] };
-    // 同一操作若使来源死亡或离场，其定时灵气也须由同一个撤回单元恢复。
-    for (const target of combatants) {
-      if (!u.before[target.cid] && target.effects?.some(e => e.aura?.ownerCid === cid)) {
-        u.before[target.cid] = {...target, conditions:[...target.conditions]};
-      }
-    }
+    snapshotBefore(u,combatants,cid);
   }, [combatants]);
   const commitUndo = useCallback(
     (label?: string, zonesNow?: Zone[], obstaclesNow?: Set<string>) => {
@@ -1372,14 +1366,7 @@ export default function App() {
         }
       }
       if (restore.size > 0) {
-        setCombatants(prev => {
-          const next = prev.map(c => restore.get(c.cid) ?? c);
-          for (const [id,slot] of [...returning].sort((a,b)=>a[1].row-b[1].row)) {
-            const owner = restore.get(id);
-            if (owner && !next.some(c=>c.cid===id)) next.splice(slot.row,0,owner);
-          }
-          return next;
-        });
+        setCombatants(prev => restoreCombatants(prev,restore,returning));
         if (returning.size) setTurnOrder(restoredOrder);
         // 位置与行动经济以世界为账本：撤回时把快照里的坐标/预算一起写回世界。
         updateWorld((w) => {

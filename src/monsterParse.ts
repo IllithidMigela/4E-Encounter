@@ -4,7 +4,7 @@
 // 注意：本文件相对导入必须带 .ts 扩展名（Node 原生 TS 执行要求）。
 import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey, EffectSpec } from "./types.ts";
 import { DAMAGE_TYPE_ZH } from "./types.ts";
-import { readAura } from "./battle/auraSpec.ts";
+import { readAura, targetPhaseEffects } from "./battle/auraSpec.ts";
 
 export interface Entry {
   id: string;
@@ -1709,9 +1709,10 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         } else if (reading.mode === "auto") {
           opt.coverage = "fully";
           opt.unparsed = undefined;
-          // 无「效果：」分段时 seg.effect 为空。仅把已核准的双时点整句送回原有阶段解析器。
+          // 导入和旧档重读共用同一套目标阶段载荷。
           // 常驻修正按当前覆盖格读取，不能作为一次性 buff 从侧栏挂载。
-          opt.effectSpecs = reading.keepPhase ? timedEffects(desc).filter(s=>s.kind === "auraDamage") : undefined;
+          const phases = targetPhaseEffects(reading);
+          opt.effectSpecs = phases.length ? phases : undefined;
         }
       }
       stats.attacks.push(opt);
