@@ -31,6 +31,51 @@ function before(h:Combatant,t:Combatant) {
   return (after:Combatant)=>restoreCombatants([h,after],new Map(Object.entries(unit.before)),new Map())[1];
 }
 
+describe("限定灵气的目标阶段回归",()=>{
+  it("导入不固化限定载荷，重载同一妖鬼后按当前目标判定，撤回一次还原",()=>{
+    const aura = ghast.attacks.find(p=>p.kind==="aura")!;
+    expect(aura.coverage).toBe("fully");
+    expect(aura.effectSpecs).toBeUndefined();
+    const holder:Combatant = JSON.parse(JSON.stringify(ghast));
+    const unknown = {...dummy,cid:"unknown",pos:{x:3,y:2},species:undefined,category:"类人生物"};
+    const undead = {...skeleton,pos:{x:2,y:1}};
+    const group = [holder,dummy,undead,unknown];
+    const manual:string[][] = [];
+    const start = (target:Combatant)=>phaseTriggerCheck("turnStart",target,group,12,12,undefined,
+      (owner,power)=>manual.push([owner.cid,power.name]));
+
+    expect(start(undead)).toEqual([]);
+    expect(manual).toEqual([]);
+    expect(start(unknown)).toEqual([]);
+    expect(manual).toEqual([[holder.cid,aura.name]]);
+    const hits = start(dummy);
+    expect(hits).toMatchObject([{kind:"auraCondition",target:{cid:dummy.cid},condition:"slowed"}]);
+    expect(manual).toHaveLength(1);
+    const undo = before(holder,dummy);
+    const applied = applyEffectToCombatant(dummy,hits[0].auraEffect!);
+    expect(applied.conditions).toEqual(["slowed"]);
+    expect(applied.effects).toHaveLength(1);
+    expect(undo(applied)).toEqual(dummy);
+  });
+
+  it("仅改正文为回合结束伤害，等级不明只在对应阶段、阵营和范围内提示一次",()=>{
+    const holder = {...ghast,attacks:ghast.attacks.map(p=>p.kind==="aura"
+      ? {...p,effectText:"任何在该灵气内结束回合的等级5或更低的活体敌人受到3点寒冷伤害。"} : p)};
+    const manual:string[] = [];
+    const check = (target:Combatant,phase:"turnStart"|"turnEnd"="turnEnd")=>
+      phaseTriggerCheck(phase,target,[holder,target],12,12,undefined,(_,p)=>manual.push(p.name));
+    expect(check(dummy)).toMatchObject([{kind:"auraDamage",dmg:3,type:"cold"}]);
+    expect(check({...dummy,level:6})).toEqual([]);
+    const unknown = {...dummy,level:undefined};
+    expect(check(unknown,"turnStart")).toEqual([]);
+    expect(check({...unknown,team:holder.team})).toEqual([]);
+    expect(check({...unknown,pos:outside})).toEqual([]);
+    expect(manual).toEqual([]);
+    expect(check(unknown)).toEqual([]);
+    expect(manual).toEqual(["死亡恶臭"]);
+  });
+});
+
 describe("怪物库灵气与类人生物木靶",()=>{
   it("食腐怪进入与持有者开始均有自动载荷，圈内只投影一次，撤回出圈后恢复",()=>{
     expect(auraEnterDetect(dummy,outside,dummy.pos!,[otyugh,dummy],12,12))
