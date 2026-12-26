@@ -20,7 +20,7 @@ import {featResponses} from "./compile/damageResponse";
 import {reviewAttackDamage} from "./battle/attackDamage";
 import {type DamageReceipt} from "./battle/quickDamage";
 import {previewPower} from "./battle/manualPower";
-import {closeStance, currentStance, previewEffects, withoutEffectAt} from "./battle/powerEffects";
+import {closeStance, currentStance, endEncounterEffects, previewEffects, withoutEffectAt} from "./battle/powerEffects";
 import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AppView,
@@ -6137,7 +6137,7 @@ export default function App() {
     try {
       saveDialog.current?.showModal();
       const data = buildSnapshot();
-      if (ending) data.combatants = data.combatants.map(closeStance);
+      if (ending) data.combatants = data.combatants.map(endEncounterEffects);
       const snapshot = await stripSnapshotPortraits(data);
       const savedAt = new Date().toISOString();
       const entry: EncounterMeta = {
@@ -6275,7 +6275,7 @@ export default function App() {
   /** 封存：清空瞬时状态、当前遭遇存入存档库、返回管理阶段 */
   const endEncounter = useCallback(async () => {
     if (!await addToLib(true)) return;
-    setCombatants(prev=>prev.map(closeStance));
+    setCombatants(prev=>prev.map(endEncounterEffects));
     setMovePreview(null);
     setPendingPlace(null);
     setPendingAttack(null);

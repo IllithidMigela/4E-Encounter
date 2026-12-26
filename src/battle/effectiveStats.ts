@@ -1,4 +1,4 @@
-import { defModOf, effectiveMoveLimit, fmtMod } from "../engine";
+import { defModOf, effectiveMoveLimit, fmtMod, RUN_SPEED_BONUS } from "../engine";
 import { DEFENSE_LABEL, type ActiveEffect, type Combatant, type DefenseKey } from "../types";
 import { attackModOf, damageModOf } from "./conditionRules";
 
@@ -29,9 +29,8 @@ function modifiers(e: ActiveEffect) {
   }
   if (e.atkMods) entries.push(["attack", e.atkMods]);
   if (e.dmgMods) entries.push(["damage", e.dmgMods]);
-  if (e.runSpeed) {
-    entries.push(["speed", effectiveMoveLimit({ speed: 0, conditions: [], effects: [e] })]);
-  }
+  if (e.speedMod) entries.push(["speed", e.speedMod]);
+  if (e.runSpeed) entries.push(["speed", RUN_SPEED_BONUS]);
   return entries;
 }
 
@@ -45,10 +44,11 @@ export function effectText(e: ActiveEffect): string {
       e.source && !e.label.includes(e.source) && e.source].filter(Boolean).join(" · ");
   }
   const source = e.source || e.label;
-  const values = entries.map(([key, value]) => labels[key] + fmtMod(value)).join("、");
+  const values = entries.map(([key, value]) =>
+    labels[key] + (key === "speed" && e.speedMod ? " " : "") + fmtMod(value)).join("、");
   const note = e.kind === "note" && e.label !== source ? e.label : "";
   const duration = expiry(e);
-  const showsValues = source.includes(values) || source.replace(/\s/g, "") === values;
+  const showsValues = source.includes(values) || source.replace(/\s/g, "") === values.replace(/\s/g, "");
   return [source, note, !showsValues && values, !source.includes(duration) && duration].filter(Boolean).join(" · ");
 }
 

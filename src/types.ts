@@ -324,6 +324,8 @@ export interface ActiveEffect {
   saveMods?: number;
   /** 持有者对外提供战斗优势（奔跑）：被攻击时攻击方自动获得 +2 */
   grantCA?: boolean;
+  /** 固定速度加减值，独立于奔跑及其攻击减值。 */
+  speedMod?: number;
   /** 奔跑：持有者移动速度 +2（effectiveMoveLimit 读取） */
   runSpeed?: boolean;
   /** 回合结束标识：true=持续至下回合开始（轮到时清除） */

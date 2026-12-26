@@ -93,26 +93,31 @@ export function effectiveMoveLimit(c: Pick<Combatant, "conditions" | "speed" | "
   if (c.conditions.some((k) => k === "stunned" || k === "helpless" || k === "unconscious" || k === "petrified" || k === "dominated")) {
     return 0;
   }
-  let s = c.speed;
-  if (isRunning(c)) s += 2; // 奔跑（批 3-3b）：速度 +2
+  // 基础速度先叠加修正（同类加值取高、同源罚值取低，分组相加），再算奔跑 +2、迟缓上限和倒地减半。
+  let s = c.speed + effectModifier(c, "speed");
+  if (isRunning(c)) s += RUN_SPEED_BONUS;
+  if (s <= 0) return 0; // 罚值耗尽移动力时，倒地爬行不补回 1 格
   if (c.conditions.includes("slowed")) s = Math.min(s, 2); // 迟缓：速度变为 2（更低则不变）
   if (c.conditions.includes("prone")) s = Math.max(1, Math.floor(s / 2)); // 倒地：只能爬行，速度减半
   if (c.conditions.includes("grabbed") || c.conditions.includes("immobilized") || c.conditions.includes("restrained")) return 0; // 定身/束缚：无法移动
   return s;
 }
 
-/** 是否处于奔跑状态（批 3-3b）：速度 +2、全防御 -5、对敌提供战斗优势，至下回合开始 */
+export const RUN_SPEED_BONUS = 2;
+
+/** 是否处于奔跑状态：速度 +2、攻击骰 -5、对敌提供战斗优势，至下回合开始 */
 export function isRunning(c: Pick<Combatant, "effects">): boolean {
   return (c.effects ?? []).some((e) => e.runSpeed === true);
 }
 
 /** MOD-02～04。每项数值独立取高，同名无类型加值和罚值分开比较。旧档无来源的修正仍逐项相加。 */
-export function effectModifier(c: Pick<Combatant, "effects">, key: DefenseKey | "attack" | "damage"): number {
+export function effectModifier(c: Pick<Combatant, "effects">, key: DefenseKey | "attack" | "damage" | "speed"): number {
   if (!c.effects?.length) return 0;
   let total=0;
   const best = new Map<string, number>();
   for (const e of c.effects) {
-    const value = key==="attack" ? e.atkMods : key==="damage" ? e.dmgMods : e.defMods?.[key];
+    const value = key==="attack" ? e.atkMods : key==="damage" ? e.dmgMods :
+      key==="speed" ? e.speedMod : e.defMods?.[key];
     if (!value) continue;
     const type = e.bonusType;
     let group: string | undefined;
