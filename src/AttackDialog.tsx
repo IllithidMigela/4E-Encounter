@@ -17,9 +17,11 @@ import type { DamageType } from "./types";
 import type { AutoSettings } from "./uiPrefs";
 import { formatDiceParts, maxDamage, parseDiceExpr } from "./dice";
 import { RollHistory, describeRoll, type RollEvent, type Take } from "./rollHistory";
-import { fmtMod, parseRange, defModOf, computeDamage } from "./engine";
+import { fmtMod, parseRange, computeDamage } from "./engine";
 import type { CoverLevel } from "./engine";
-import { basicSituationalBonus, attackAdjustmentsOf, attackModOf, damageModOf } from "./battle/conditionRules";
+import { basicSituationalBonus, attackAdjustmentsOf } from "./battle/conditionRules";
+import { effectiveStatsOf } from "./battle/effectiveStats";
+import { StatValue } from "./battle/StatValue";
 
 export interface AttackResolution {
   adjustments?:{
@@ -199,7 +201,13 @@ export default function AttackDialog(props:Props) {
 const emptyMap={};
 function AttackPanel({ responses,review, segmentTargets, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption}) {
   const A = auto.attack;
-  const showDefense=(cid:string,n:number)=>targets.some(c=>c.cid===cid && c.rosterHidden)?"—":n;
+  const showDefense = (cid:string, label:string, value:number) => {
+    const target = targets.find(c=>c.cid===cid);
+    if (target?.rosterHidden) return "—";
+    const key = (["ac","fort","ref","will"] as const).find(k=>DEFENSE_LABEL[k]===label);
+    const stat = target && key && effectiveStatsOf(target)[key];
+    return stat?.effective === value ? <StatValue stat={stat}/> : value;
+  };
   // 任一关键环节关闭自动 → 本次默认进手动模式（结算条展开输入项）；「本次手动」按钮也可随时切入
   const [manual, setManual] = useState<boolean>(!A.roll || !A.hit || !A.damage || !A.mods);
   const [drawerOpen, setDrawerOpen] = useState<boolean>(manual);
@@ -333,8 +341,9 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
   }, []);
 
   // P0-8：已挂载效果的攻击骰/伤害骰修正与情境调整一并进入计算（可在抽屉看到来源）
-  const effectAtkMod = attackModOf(attacker);
-  const effectDmgMod = damageModOf(attacker);
+  const stats = effectiveStatsOf(attacker, bonus);
+  const effectAtkMod = stats.attack.delta;
+  const effectDmgMod = stats.damage.delta;
   /** 进入命中判定的调整值合计（情境 + 效果），同时写进 TargetResolution.modTotal 供日志追溯 */
   const totalMod = (byTarget[0]?.total??0) + effectAtkMod;
   // 自动调整来源说明（B4：所有自动修正都能在结算条看到来源）
@@ -347,6 +356,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
       .filter((c) => checked.has(c.cid))
       .map((c, ti) => {
         const totalMod=byTarget[ti].total+effectAtkMod;
+        const targetStats = effectiveStatsOf(c);
         // 多重攻击：逐段独立掷骰
         if (effHits > 1 && segPlan) {
           const indices = allocation === undefined ? segPlan.map((_,i)=>i) : allocation?.get(c.cid) ?? [];
@@ -359,7 +369,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
               const isCrit = A.critFail && (r ? r.isCrit : rollVal === 20);
               const isFumble = A.critFail && (r ? r.isFumble : rollVal === 1);
               const segTotal = rollVal + sp.attackBonus + totalMod;
-              const defVal = c[sp.defense] + defModOf(c, sp.defense);
+              const defVal = targetStats[sp.defense].effective;
               let hit = isCrit || (!isFumble && segTotal >= defVal);
               const ov = segHitOverride[c.cid]?.[gi];
               if (ov !== undefined) hit = ov;
@@ -404,7 +414,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
         const isCrit = A.critFail && (r ? r.isCrit : rollVal === 20);
         const isFumble = A.critFail && (r ? r.isFumble : rollVal === 1);
         const total = rollVal + bonus + totalMod;
-        const defVal = c[attack.defense] + defModOf(c, attack.defense);
+        const defVal = targetStats[attack.defense].effective;
         let hit = isCrit || (!isFumble && total >= defVal);
         if (hitOverride[c.cid] !== undefined) hit = hitOverride[c.cid];
         return {
@@ -669,7 +679,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
           modTotal: 0,
           total: 0,
           damageTotal: 0,
-          defense: c[attack.defense],
+          defense: effectiveStatsOf(c)[attack.defense].effective,
           defenseLabel: DEFENSE_LABEL[attack.defense],
         })),
         damageTotal: 0,
@@ -896,12 +906,12 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
                       <>
                         {!attacker.rosterHidden && <><span className="es-settle-row-dice">
                           <b>{t.roll}</b>
-                          <span className="es-settle-row-plus">{fmtMod(t.attackBonus)}</span>
-                          {t.modTotal !== 0 && <span className="es-settle-row-plus">{fmtMod(t.modTotal)}</span>}
+                          <span className="es-settle-row-plus"><StatValue stat={stats.attack} base={t.attackBonus} signed /></span>
+                          {t.modTotal !== effectAtkMod && <span className="es-settle-row-plus">{fmtMod(t.modTotal - effectAtkMod)}</span>}
                         </span>
                         <span className="es-settle-row-arrow">→</span>
                         <span className="es-settle-row-total">{t.total}</span></>}
-                        <span className="es-settle-row-vs">vs {t.defenseLabel} {showDefense(t.cid,t.defense)}</span>
+                        <span className="es-settle-row-vs">vs {t.defenseLabel} {showDefense(t.cid,t.defenseLabel,t.defense)}</span>
                         <span className={"es-settle-row-state " + (t.hit ? "hit" : "miss")}>
                           {t.crit ? "⚡重击" : t.fumble ? "✗失手" : t.hit ? "命中" : missLabel}
                         </span>
@@ -929,10 +939,10 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
                           <b>{sg.n}</b>
                           {sg.label && <em>{sg.label}</em>}
                           {!attacker.rosterHidden && <><i>d20 {sg.roll}</i>
-                          {sg.attackBonus !== 0 && <i>{fmtMod(sg.attackBonus)}</i>}
-                          {sg.modTotal !== 0 && <i>{fmtMod(sg.modTotal)}</i>}
+                          <i><StatValue stat={stats.attack} base={sg.attackBonus} signed /></i>
+                          {sg.modTotal !== effectAtkMod && <i>{fmtMod(sg.modTotal - effectAtkMod)}</i>}
                           <i>= {sg.total}</i></>}
-                          <i>vs {sg.defenseLabel} {showDefense(t.cid,sg.defense)}</i>
+                          <i>vs {sg.defenseLabel} {showDefense(t.cid,sg.defenseLabel,sg.defense)}</i>
                           <b className={"es-settle-seg-state " + (sg.hit ? "hit" : "miss")}>
                             {sg.crit ? "⚡重击" : sg.fumble ? "✗失手" : sg.hit ? "命中" : "未命中"}
                           </b>
@@ -1022,10 +1032,10 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
                             )}
                             <span className="es-settle-atk-formula" title="命中公式：d20 + 攻加值（±调整值）= 总值 vs 防御">
                               {!attacker.rosterHidden && <>d20 {t.roll}
-                              {t.attackBonus !== 0 && ` ${fmtMod(t.attackBonus)}`}
-                              {t.modTotal !== 0 && ` ${fmtMod(t.modTotal)}`}
+                              {" "}<StatValue stat={stats.attack} base={t.attackBonus} signed />
+                              {t.modTotal !== effectAtkMod && ` ${fmtMod(t.modTotal - effectAtkMod)}`}
                               <b>= {t.total}</b></>}
-                              <i>vs {t.defenseLabel} {showDefense(t.cid,t.defense)}</i>
+                              <i>vs {t.defenseLabel} {showDefense(t.cid,t.defenseLabel,t.defense)}</i>
                             </span>
                           </div>
                           <div className="es-settle-edit-blk es-settle-edit-dmg">
@@ -1144,6 +1154,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
                 {halfOnMiss && text && !autoDamage && <span>手填减半前的伤害值，失手时自动向下取半。</span>}
                 <div className="es-settle-drawer-dmg">
                   <input type={attacker.rosterHidden?"password":"text"} autoComplete="off" value={dmgText} onChange={(e) => setDmgText(e.target.value)} placeholder="如 2d6+4，留空则仅命中" />
+                  {!attacker.rosterHidden && text && !!effectDmgMod && <StatValue stat={stats.damage} signed/>}
                   {dmgInvalid && <span className="es-crit-hint">无法自动解析该表达式，请直接在下方为每个命中目标填写伤害</span>}
                   {anyCrit && dmgText.trim() && <span className="es-crit-hint">重击目标默认最大伤害</span>}
                   {autoDamage && activeDamageKeys().length > 0 && (
@@ -1244,7 +1255,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
                       <span className="es-area-t-name">{c.name}</span>
                       <span className="es-area-t-def">
                         {!isEffect && res
-                          ? `${DEFENSE_LABEL[attack.defense]} ${c[attack.defense]} · d20 ${res.roll} → ${res.total} · ${res.hit ? "命中" : "未命中"}`
+                          ? <>{res.defenseLabel} {showDefense(c.cid,res.defenseLabel,res.defense)} · d20 {res.roll} → {res.total} · {res.hit ? "命中" : "未命中"}</>
                           : `HP ${c.hp}/${c.maxHp}`}
                       </span>
                     </label>

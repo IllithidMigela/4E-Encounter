@@ -14,13 +14,20 @@ import type { GlanceData } from "./derive";
 import { GlanceCounter, GlanceZone } from "./ui";
 import { itemPowers } from "../../battle/pcPower";
 
+export interface BattleUsage {
+  counts: Record<string,number>;
+  hover?: (p:Entry|null)=>void;
+  values?: (p:Entry)=>React.ReactNode;
+  restore: (key:string)=>void;
+}
+
 interface Props {
   char: Character;
   setChar: Dispatch<SetStateAction<Character>>;
   d: GlanceData;
   /** 遭遇模拟器注入：可使用该威能发起攻击（非速览场景缺省）。接收威能词条。 */
   onUsePower?: (p: Entry) => void;
-  battleUsage?: {counts:Record<string,number>;hover?:(p:Entry|null)=>void;restore:(key:string)=>void};
+  battleUsage?: BattleUsage;
 }
 
 // 与人物页威能面板同序、同色；随意威能无需追踪消耗
@@ -131,6 +138,7 @@ export function GlancePowers({ char, setChar, d, onUsePower, battleUsage }: Prop
                     >
                       <span className="gl-chip-dot" style={{ background: g.color }} />
                       <span className="gl-chip-name">{name}</span>
+                      {p && battleUsage?.values?.({...p,id:slotId})}
                       {(p?.actionType || range) && (
                         <span className="gl-chip-sub">{[p?.actionType, range].filter(Boolean).join(" · ")}</span>
                       )}
@@ -284,7 +292,7 @@ export function GlanceItems({ char, setChar, d, onUsePower, battleUsage }: Props
                 {(actions.length===1 || choice===r.key) && actions.map(action=><button type="button" key={action.id} title={action.name+" "+action.actionType}
                   style={{flexShrink:0,border:"1px solid currentColor",background:"transparent",color:"inherit",borderRadius:6,padding:"3px 6px"}}
                   onMouseEnter={()=>battleUsage?.hover?.(action)} onMouseLeave={()=>{if(actions.length>1)battleUsage?.hover?.(null)}}
-                  onClick={e=>{e.stopPropagation();setChoice("");onUsePower?.(action)}}>{action.name.split(" · ").at(-1)}</button>)}
+                  onClick={e=>{e.stopPropagation();setChoice("");onUsePower?.(action)}}>{action.name.split(" · ").at(-1)} {battleUsage?.values?.(action)}</button>)}
                 <span className="gl-item-slot">{r.slot}</span>
                 <span className="gl-chip-name">{name}</span>
                 {r.enhance > 0 && <span className="gl-item-enh">增强 +{r.enhance}</span>}

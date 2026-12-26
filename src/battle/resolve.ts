@@ -89,7 +89,7 @@ export function canSpendAction(budget: ActionBudget | undefined, slot: ActionSlo
 /**
  * 把 EffectApplyTarget 应用到棋子副本：条件/持续伤害/再生/临时生命/治疗/挂载效果（批 4c-1：buff/grantCA/hidden）。
  * 返回新副本（不突变）。这是「流程结算」路径（攻击/灵气/zone 自动结算）。
- * 边界约定见 engine.addEffect 的注释：手动挂载走 addEffect（按 label 附加、不写 condUntil），二者对同 label 均「新值替换旧值」去重。
+ * 同一灵气按持有者和威能刷新，其余效果按标签与来源刷新。
  */
 export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget, damageOpts?: DamageOpts): Combatant {
   const next = { ...c, conditions:[...c.conditions] };
@@ -111,7 +111,9 @@ export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget, damag
   if (t.effects && t.effects.length > 0) {
     const list = [...(next.effects ?? [])];
     for (const e of t.effects) {
-      const i = list.findIndex((x) => x.label === e.label);
+      const i = list.findIndex(x => e.aura
+        ? x.aura?.ownerCid === e.aura.ownerCid && x.aura.powerKey === e.aura.powerKey
+        : !x.aura && x.label === e.label && x.source === e.source);
       if (i >= 0) list[i] = e;
       else list.push(e);
     }

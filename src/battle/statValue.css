@@ -1,0 +1,16 @@
+span.es-stat-up, span.es-stat-down {
+  display: inline-block;
+  white-space: nowrap;
+  font-size: inherit;
+  font-weight: 700;
+  border-radius: .22em;
+  padding-inline: .12em;
+}
+span.es-stat-up {
+  color: #104bb0 !important;
+  background: #dceeff;
+}
+span.es-stat-down {
+  color: #742298 !important;
+  background: #f5e4ff;
+}

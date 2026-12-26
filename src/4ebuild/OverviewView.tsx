@@ -5,7 +5,9 @@
 import { platform } from "@platform";
 import { useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { createPortal } from "react-dom";
-import { emptyGlance, type Character, type DefenseKey, type PowerSlots } from "./sheet/character";
+import { emptyGlance, type Character, type PowerSlots } from "./sheet/character";
+import type { EffectiveStats } from "../battle/effectiveStats";
+import { StatValue } from "../battle/StatValue";
 import type { Entry } from "./data/types";
 import { safeSetItem } from "./lib/storage";
 import { hybridPowerPoints, psionicPowerPoints } from "./sheet/powerpoints";
@@ -16,7 +18,7 @@ import GlanceVitals from "./overview/GlanceVitals";
 import GlanceNote from "./overview/GlanceNote";
 import { GlanceAbilities, GlanceAttacks, GlanceDefenses, type RollAct } from "./overview/GlanceCombat";
 import { rollExpr, fmtSigned, type RollResult } from "./overview/dice";
-import { GlanceFeats, GlanceItems, GlancePowers, featUsageTag } from "./overview/GlanceResources";
+import { GlanceFeats, GlanceItems, GlancePowers, featUsageTag, type BattleUsage } from "./overview/GlanceResources";
 import { GlanceCounter, GlanceToast, copyText, useToast } from "./overview/ui";
 
 interface Props {
@@ -25,14 +27,13 @@ interface Props {
   setChar: Dispatch<SetStateAction<Character>>;
   /** 遭遇模拟器注入：速览威能 chip 的 ⚔ 攻击入口；缺省（车卡器纯速览）不显示攻击按钮 */
   onUsePower?: (p: Entry) => void;
-  battleUsage?: { counts:Record<string,number>;hover?:(p:Entry|null)=>void;restore:(key:string)=>void };
-  /** 遭遇模拟器注入：战斗效果里的防御修正（只显示到「临时加值」，不写回角色卡） */
-  defTempOverride?: Partial<Record<DefenseKey, number>>;
+  battleUsage?: BattleUsage;
+  battleStats?: EffectiveStats;
 }
 
 const POWER_CATS: (keyof PowerSlots)[] = ["atWill", "encounter", "daily", "utility", "special"];
 
-export default function OverviewView({ layout, char, setChar, onUsePower, battleUsage, defTempOverride }: Props) {
+export default function OverviewView({ layout, char, setChar, onUsePower, battleUsage, battleStats }: Props) {
   const d = useGlance(char);
   const { toast, show } = useToast();
   const [rest, setRest] = useState<null | "short" | "long">(null);
@@ -182,7 +183,7 @@ export default function OverviewView({ layout, char, setChar, onUsePower, battle
               </span>
               <span className="gl-qs static" title="移动力（种族基础速度 + 各类加值 − 重甲减值）">
                 <span className="gl-qs-label">移动</span>
-                <span className="gl-qs-val">{d.speedText}</span>
+                <span className="gl-qs-val">{battleStats ? <StatValue stat={battleStats.speed}/> : d.speedText}</span>
               </span>
             </span>
           </div>
@@ -242,8 +243,8 @@ export default function OverviewView({ layout, char, setChar, onUsePower, battle
             </div>
           </div>
           <GlanceVitals char={char} setChar={setChar} d={d} />
-          <GlanceDefenses char={char} setChar={setChar} d={d} defTempOverride={defTempOverride} />
-          <GlanceAttacks char={char} setChar={setChar} d={d} act={act} />
+          <GlanceDefenses char={char} setChar={setChar} d={d} battleStats={battleStats} />
+          <GlanceAttacks char={char} setChar={setChar} d={d} act={act} battleStats={battleStats} />
           <GlanceAbilities d={d} act={act} />
 
           <div className="gl-sub">

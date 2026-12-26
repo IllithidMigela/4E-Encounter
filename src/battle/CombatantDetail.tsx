@@ -2,6 +2,8 @@
 // 由战斗数据栏（RosterPanel）左列「详情」按钮触发；原右栏「动态数据」表已并入此页（HP/临时/再生/持续伤害）。
 import { useEffect, useRef, useState } from "react";
 import type { ActiveEffect, Combatant, ConditionKey, DamageType } from "../types";
+import { effectiveStatsOf, effectText, isRangeEffect } from "./effectiveStats";
+import { StatValue } from "./StatValue";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "../types";
 import { StatusSource,timedBuff } from "./StatusSource";
 import { condUntilOf as condUntilOfShared, fmtMod } from "../engine";
@@ -100,6 +102,8 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
   const dead = c.hp <= 0;
   const bloodied = !dead && c.hp <= c.bloodied;
   const ongoing = c.ongoingDamage ?? [];
+  const stats = effectiveStatsOf(c);
+  const editableEffects = (c.effects ?? []).filter(e => !isRangeEffect(e));
   const budget = c.actionBudget;
   const quarter = Math.max(1, Math.floor(c.maxHp / 4));
   const budgetOk = (k: "standard" | "move" | "minor") => (budget ? budget[k] : true);
@@ -215,7 +219,7 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
     if (selEffs.length === 0) return;
     const dur = effDur.trim() || undefined;
     const tail: ActiveEffect[] = selEffs.map(label=>timedBuff(label,dur??"",c.cid,current));
-    onPatchCid(c.cid, { effects: [...(c.effects ?? []), ...tail] });
+    onPatchCid(c.cid, { effects: [...editableEffects, ...tail] });
     setSelEffs([]);
   };
 
@@ -224,13 +228,13 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
     if (!label) return;
     const dur = effDur.trim();
     const e: ActiveEffect = timedBuff(label,dur,c.cid,current);
-    onPatchCid(c.cid, { effects: [...(c.effects ?? []), e] });
+    onPatchCid(c.cid, { effects: [...editableEffects, e] });
     setEffText("");
     setEffDur("");
   };
 
   const removeEffect = (i: number) => {
-    onPatchCid(c.cid, { effects: (c.effects ?? []).filter((_, idx) => idx !== i) });
+    onPatchCid(c.cid, { effects: editableEffects.filter(e => e !== c.effects?.[i]) });
   };
 
   /** 提交改名：空值或未变化则还原；否则写回棋子数据（cid 不变，先攻/绑定等引用不受影响） */
@@ -314,12 +318,12 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
           <section className="es-detail-sec es-detail-sec-wide">
             <div className="es-detail-sec-title">属性</div>
             <div className="es-detail-grid">
-              <div className="es-detail-stat"><b>{c.ac}</b><span>AC</span></div>
-              <div className="es-detail-stat"><b>{c.fort}</b><span>强韧</span></div>
-              <div className="es-detail-stat"><b>{c.ref}</b><span>反射</span></div>
-              <div className="es-detail-stat"><b>{c.will}</b><span>意志</span></div>
+              <div className="es-detail-stat"><b><StatValue stat={stats.ac}/></b><span>AC</span></div>
+              <div className="es-detail-stat"><b><StatValue stat={stats.fort}/></b><span>强韧</span></div>
+              <div className="es-detail-stat"><b><StatValue stat={stats.ref}/></b><span>反射</span></div>
+              <div className="es-detail-stat"><b><StatValue stat={stats.will}/></b><span>意志</span></div>
               <div className="es-detail-stat"><b>{c.initResult ?? fmtMod(c.init)}</b><span>先攻</span></div>
-              <div className="es-detail-stat"><b>{c.speed}</b><span>速度</span></div>
+              <div className="es-detail-stat"><b><StatValue stat={stats.speed}/></b><span>速度</span></div>
             </div>
           </section>
 
@@ -466,14 +470,8 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
                 ) : (
                   c.effects!.map((e, i) => (
                     <div key={i} className="es-detail-chip">
-                      {e.label}
-                      {(() => {
-                        // 时长若已写进标签则不再重复追加；来源始终保留
-                        const dur = e.duration && !e.label.includes(e.duration) ? e.duration : null;
-                        const parts = [dur, e.source].filter(Boolean);
-                        return parts.length > 0 ? <em>{parts.join(" · ")}</em> : null;
-                      })()}
-                      <button className="es-detail-del" onClick={() => removeEffect(i)} title="移除该效果">×</button>
+                      {effectText(e)}
+                      {!isRangeEffect(e) && <button className="es-detail-del" onClick={() => removeEffect(i)} title="移除该效果">×</button>}
                     </div>
                   ))
                 )}

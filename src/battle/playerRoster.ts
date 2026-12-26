@@ -1,5 +1,6 @@
 import { CONDITION_LABEL, DAMAGE_TYPE_LABEL, type Combatant, type DamageType } from "../types";
-import { defModOf, isDead } from "../engine";
+import { effectiveStatsOf } from "./effectiveStats";
+import { isDead } from "../engine";
 import { tokenNumbers } from "./tokenNumbers";
 
 export const columns = {
@@ -50,7 +51,7 @@ function cell(c:Combatant, key:Column):string {
     }
     case "hp": return c.hp+"/"+c.maxHp;
     case "temp": return c.tempHp>0 ? "+"+c.tempHp : "—";
-    case "ac": case "fort": case "ref": case "will": return String(c[key]+defModOf(c,key));
+    case "ac": case "fort": case "ref": case "will": return String(effectiveStatsOf(c)[key].effective);
     case "surge": return String(c.surgeValue ?? "—");
     case "uses": return c.surges == null ? "—" : (c.surgesLeft ?? c.surges)+"/"+c.surges;
     case "status": return [

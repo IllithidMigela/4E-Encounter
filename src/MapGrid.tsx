@@ -18,6 +18,8 @@ import type { AttackOption, BattleActionKind, Combatant, ConditionKey, DamageTyp
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
 import { aimTargetSpec, segmentRule } from "./battle/segmentTargets";
 import { isDead, planCharge, buildPath, validatePath, parseRange, centerOf, burstCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
+import { effectiveStatsOf, effectText, isRangeEffect } from "./battle/effectiveStats";
+import { StatValue } from "./battle/StatValue";
 import { toCanvas } from "html-to-image"; // 地图复制为 PNG：捕获 es-map 网格 div（临时去除 transform 后按真实尺寸渲染）
 import { RuleTip } from "./rules"; // 批 4b-2：状态名 hover 联动万律
 import TokenArtImage, { TokenArtDialog } from "./battle/TokenArt";
@@ -2033,6 +2035,7 @@ function PortalMenu({
   const conds = c.conditions.filter((k) => k !== "bloodied");
   const ongoing = c.ongoingDamage ?? [];
   const effects = c.effects ?? [];
+  const stats = effectiveStatsOf(c);
   const doAction = (kind: BattleActionKind) => {
     onClose();
     onAction(kind);
@@ -2233,12 +2236,8 @@ function PortalMenu({
                   <div className="es-token-effgroup-label">挂载效果</div>
                   {effects.map((ef, i) => (
                     <div key={i} className="es-token-effrow" title={ef.raw ?? ""}>
-                      <span className="es-token-efflabel">
-                        {ef.label}
-                        {ef.duration && <em>{ef.duration}</em>}
-                        {ef.source && <i>{ef.source}</i>}
-                      </span>
-                      <button className="es-token-eff-del" title="移除该效果" onClick={() => onRemoveEffect(menu.cid, i)}>✕</button>
+                      <span className="es-token-efflabel">{effectText(ef)}</span>
+                      {!isRangeEffect(ef) && <button className="es-token-eff-del" title="移除该效果" onClick={() => onRemoveEffect(menu.cid, i)}>✕</button>}
                     </div>
                   ))}
                 </div>
@@ -2329,9 +2328,9 @@ function PortalMenu({
             </div>
             {c.rosterHidden ? <p>战斗数据已隐藏</p> : <div className="es-token-data">
               <div className="es-token-data-row"><span>先攻</span><b>{c.initResult ?? (c.init >= 0 ? `+${c.init}` : c.init)}</b></div>
-              <div className="es-token-data-row"><span>AC</span><b>{c.ac}</b><span>强韧</span><b>{c.fort}</b><span>反射</span><b>{c.ref}</b><span>意志</span><b>{c.will}</b></div>
+              <div className="es-token-data-row"><span>AC</span><b><StatValue stat={stats.ac}/></b><span>强韧</span><b><StatValue stat={stats.fort}/></b><span>反射</span><b><StatValue stat={stats.ref}/></b><span>意志</span><b><StatValue stat={stats.will}/></b></div>
               <div className="es-token-data-row"><span>HP</span><b>{c.hp}/{c.maxHp}</b><span>临时</span><b>{c.tempHp ?? 0}</b></div>
-              <div className="es-token-data-row"><span>速度</span><b>{c.speed}</b><span>占地</span><b>{c.size ?? 1}</b></div>
+              <div className="es-token-data-row"><span>速度</span><b><StatValue stat={stats.speed}/></b><span>占地</span><b>{c.size ?? 1}</b></div>
               <button
                 className="es-token-menu-item"
                 onClick={() => {

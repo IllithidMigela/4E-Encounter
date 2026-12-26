@@ -8,11 +8,12 @@ import SidePanel from "../SidePanel";
 import OverviewView from "../4ebuild/OverviewView";
 import { useGlance } from "../4ebuild/overview/derive";
 import type { Entry } from "../4ebuild/data/types";
-import { migrateCharacter, type Character, type DefenseKey } from "../4ebuild/sheet/character";
+import { migrateCharacter, type Character } from "../4ebuild/sheet/character";
 import "./augment.css";
 import { augmentChoices } from "./augment";
 import { abilityChoices, encounterPower, weaponChoices } from "./pcPower";
-import { defModOf } from "../engine";
+import { effectiveStatsOf } from "./effectiveStats";
+import { PowerValues } from "./StatValue";
 import ThemeScope from "../carbuild/ThemeScope";
 import "../4ebuild/sheet.css";
 import "../4ebuild/sheet-glance.css";
@@ -127,6 +128,7 @@ export default function TokenSidePanel({ combatants, round, c, sceneTool, onPatc
     return <div className="es-side-empty">{emptyText ?? "从桌面工具选择场景 / 怪物 / 角色，或点击地图上的棋子查看详情与操作"}</div>;
   }
 
+  const stats = effectiveStatsOf(c);
   const nameBar = (
     <div className="es-side-namebar">
       {renaming ? (
@@ -185,7 +187,7 @@ export default function TokenSidePanel({ combatants, round, c, sceneTool, onPatc
           </button>
           <div style={{display:"flex",gap:6,padding:"4px 8px",flexWrap:"wrap"}}>
             {c.attacks.filter(a=>a.key==="basic-melee" || a.key==="basic-offhand" || a.key==="basic-ranged").map(a=>
-              <button key={a.key} className="md-btn" title={a.effectText} onMouseEnter={()=>preview(a)} onMouseLeave={()=>preview(null)} onClick={()=>onSelectAttack(c.cid,a)}>{a.name} · {a.range} · {a.attack!==null && a.attack>=0?"+":""}{a.attack} / {a.damageExpr}</button>)}
+              <button key={a.key} className="md-btn" title={a.effectText} onMouseEnter={()=>preview(a)} onMouseLeave={()=>preview(null)} onClick={()=>onSelectAttack(c.cid,a)}>{a.name} · {a.range} · <PowerValues power={a} stats={stats}/></button>)}
           </div>
           <TokenGlance onPreview={preview} key={c.cid} c={c} onPatchCid={onPatchCid} onSelectAttack={onSelectAttack} />
         </>
@@ -324,16 +326,8 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
     onSelectRef.current(c.cid,convert(p));
   }, [glance,c.cid,c.attacks,c.char?.equipmentNames]);
 
-  // D-065：把战斗效果里的防御修正（effects[].defMods，如 AC-2）显示到速览的「临时加值」上。
-  // 只显示、不写回角色卡；只注入非零项，未受影响的防御仍用角色卡上的手动临时加值。
-  const defTempOverride = useMemo(() => {
-    const out: Partial<Record<DefenseKey, number>> = {};
-    for (const k of ["ac", "fort", "ref", "will"] as DefenseKey[]) {
-      const v = defModOf(c, k);
-      if (v !== 0) out[k] = v;
-    }
-    return Object.keys(out).length > 0 ? out : undefined;
-  }, [c.effects]);
+  const stats = effectiveStatsOf(c);
+  const optionOf = (p:Entry) => encounterPower(p,glance,c.attacks,c.char?.equipmentNames);
 
   return (
     <div className="es-4e es-token-glance">
@@ -348,12 +342,21 @@ export function TokenGlance({ c, onPatchCid, onSelectAttack, onPreview }: { onPr
               onSelectRef.current(c.cid,option);
             }}>
             <strong>{option.name.slice(choice.name.length+3)}</strong>
-            <span>{option.range} · {option.target}{choice.title==="选择强化档位" || option.attack==null ? "" :
-              " · 攻击 "+(option.attack>=0?"+":"")+option.attack+" · 伤害 "+option.damageExpr}</span>
+            <span>{option.range} · {option.target}{option.attack != null && <> · <PowerValues power={option} stats={stats}/></>}</span>
             <small>{option.effectText}</small>
           </button>)}
         </dialog>}
-        <OverviewView layout="single" char={char} setChar={setChar} onUsePower={usePower} battleUsage={{hover:p=>onPreview?.(p?encounterPower(p,glance,c.attacks,c.char?.equipmentNames):null),counts:c.powerUses??{},restore:key=>onPatchCid(c.cid,{powerUses:{...c.powerUses,[key]:0}})}} defTempOverride={defTempOverride} />
+        <OverviewView layout="single" char={char} setChar={setChar} onUsePower={usePower} battleStats={stats}
+          battleUsage={{
+            hover:p=>onPreview?.(p?optionOf(p):null),
+            values:p=>{
+              const option = optionOf(p);
+              return option.attack == null && !option.damageExpr ? null :
+                <span><PowerValues power={option} stats={stats}/></span>;
+            },
+            counts:c.powerUses??{},
+            restore:key=>onPatchCid(c.cid,{powerUses:{...c.powerUses,[key]:0}})
+          }} />
       </ThemeScope>
     </div>
   );

@@ -5,6 +5,8 @@ import type { Dispatch, SetStateAction } from "react";
 import { ABILITY_KEYS, ABILITY_LABELS, type Character, type DefenseKey } from "../sheet/character";
 import type { GlanceData } from "./derive";
 import { GlanceCounter, GlanceZone, fmtMod } from "./ui";
+import type { EffectiveStats } from "../../battle/effectiveStats";
+import { DamageExpr, StatValue } from "../../battle/StatValue";
 
 /** 点击数值时的动作：掷骰或复制指令，由顶部开关决定。 */
 export interface RollAct {
@@ -17,6 +19,7 @@ interface Props {
   setChar: Dispatch<SetStateAction<Character>>;
   d: GlanceData;
   act: RollAct;
+  battleStats?: EffectiveStats;
 }
 
 const actTitle = (act: RollAct, label: string, expr: string) =>
@@ -63,19 +66,14 @@ export function GlanceAbilities({ d, act }: { d: GlanceData; act: RollAct }) {
 }
 
 /** 防御：AC / 强韧 / 反射 / 意志，每项各自带一个临时加值（掩蔽只加 AC 与反射，回气才是全加）。
- *  战斗中由遭遇模拟器注入 defTempOverride（来自效果的防御修正）：该防御显示战斗值且只读，
- *  未注入的项仍使用角色卡上的手动临时加值。 */
+ *  遭遇中显示棋子实际防御，不把战斗修正写回车卡器。 */
 export function GlanceDefenses({
   char,
   setChar,
   d,
-  defTempOverride,
-}: Omit<Props, "act"> & { defTempOverride?: Partial<Record<DefenseKey, number>> }) {
-  // 只把非零的战斗修正视为「接管」该项，避免把角色卡上的手动临时加值一并抹掉
-  const battleVal = (key: DefenseKey): number | undefined => {
-    const v = defTempOverride?.[key];
-    return v !== undefined && v !== 0 ? v : undefined;
-  };
+  battleStats,
+}: Omit<Props, "act">) {
+  const battleVal = (key: DefenseKey) => battleStats?.[key].delta;
   const anyManual = d.defenses.some((def) => battleVal(def.key) === undefined && (char.glance.defTemp[def.key] ?? 0) !== 0);
   const bump = (key: DefenseKey, delta: number) =>
     setChar((p) => ({
@@ -116,7 +114,7 @@ export function GlanceDefenses({
               }
             >
               <span className="gl-def-name">{def.label}</span>
-              <span className="gl-def-val">{def.value + t}</span>
+              <span className="gl-def-val">{battleStats ? <StatValue stat={battleStats[def.key]}/> : def.value + t}</span>
               <span className="gl-def-temp">
                 <button type="button" className="gl-step" aria-label={def.label + " 临时加值 −1"} disabled={battle !== undefined} onClick={() => bump(def.key, -1)}>−</button>
                 <span className={"gl-def-temp-val" + (t !== 0 ? " on" : "")} title={battle !== undefined ? "战斗中由效果调整，不能手动修改" : undefined}>{fmtMod(t)}</span>
@@ -131,7 +129,7 @@ export function GlanceDefenses({
 }
 
 /** 攻击 / 伤害：按攻击面板的行一一对应，叠加临时加值后掷骰或复制指令。 */
-export function GlanceAttacks({ char, setChar, d, act }: Props) {
+export function GlanceAttacks({ char, setChar, d, act, battleStats }: Props) {
   const atkTemp = char.glance.atkTemp;
   const dmgTemp = char.glance.dmgTemp;
   const rowCount = Math.max(d.attacks.length, d.damages.length);
@@ -171,8 +169,8 @@ export function GlanceAttacks({ char, setChar, d, act }: Props) {
             const dm = d.damages[i];
             const atkTotal = a ? a.total + atkTemp : 0;
             const dmgTotal = dm ? dm.total + dmgTemp : 0;
-            const atkExpr = "d20" + fmtMod(atkTotal);
-            const dmgExpr = dm && dm.dice ? dm.dice + fmtMod(dmgTotal) : "";
+            const atkExpr = "d20" + fmtMod(atkTotal + (battleStats?.attack.delta ?? 0));
+            const dmgExpr = dm && dm.dice ? dm.dice + fmtMod(dmgTotal + (battleStats?.damage.delta ?? 0)) : "";
             // 这一对的名称（人物页可自定义），没填就退回序号
             const pairName = (a?.label || dm?.label || "").trim();
             const atkLabel = a ? (pairName ? pairName + " · 命中" : "命中 · " + ABILITY_LABELS[a.ability].zh) : "";
@@ -182,7 +180,7 @@ export function GlanceAttacks({ char, setChar, d, act }: Props) {
                 {a ? (
                   <button type="button" className="gl-atk-cell atk" title={actTitle(act, atkLabel, atkExpr)} onClick={() => act.run(atkLabel, atkExpr)}>
                     <span className="gl-cell-label">{atkLabel}{atkTemp !== 0 && <em className="gl-temp-tag">{fmtMod(atkTemp)}</em>}</span>
-                    <span className="gl-cell-val">{fmtMod(atkTotal)}</span>
+                    <span className="gl-cell-val">{battleStats ? <StatValue stat={battleStats.attack} base={atkTotal} signed /> : fmtMod(atkTotal)}</span>
                     <span className="gl-cell-cmd">{act.mode === "cmd" ? ".r " + atkExpr : atkExpr}</span>
                   </button>
                 ) : (
@@ -196,7 +194,7 @@ export function GlanceAttacks({ char, setChar, d, act }: Props) {
                     onClick={() => act.run(dmgLabel, dmgExpr)}
                   >
                     <span className="gl-cell-label">{dmgLabel}{dmgTemp !== 0 && <em className="gl-temp-tag">{fmtMod(dmgTemp)}</em>}</span>
-                    <span className="gl-cell-val">{dm.dice || "—"}{fmtMod(dmgTotal)}</span>
+                    <span className="gl-cell-val"><DamageExpr expr={(dm.dice || "—") + fmtMod(dmgTotal)} stats={dm.dice ? battleStats : undefined}/></span>
                     <span className="gl-cell-cmd">{dmgExpr ? (act.mode === "cmd" ? ".r " + dmgExpr : dmgExpr) : "未选基础武器"}</span>
                   </button>
                 ) : (

@@ -300,6 +300,8 @@ export interface PhaseTriggerHit {
 
 /** 已挂载到棋子上的效果（当前效果列表：数据栏/右栏/hover 卡集中显示） */
 export interface ActiveEffect {
+  /** 灵气归属。仅范围内生效的条目由当前占格投影生成，不写回棋子。 */
+  aura?: { ownerCid: string; powerKey: string };
   bonusType?: "power";
   manualTimer?: { source:string; owner:string; at:"start"|"end"|"keep"; skip:boolean };
   kind: "condition" | "ongoing" | "mark" | "tempHp" | "regeneration" | "buff" | "note" | "other";

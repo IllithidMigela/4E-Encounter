@@ -11,7 +11,6 @@ import {
   computeDamage,
   condUntilOf,
   dealDamageDetailed,
-  defModOf,
   fmtMod,
   isDead,
   losBlocked,
@@ -27,7 +26,7 @@ import {
 import { applyEffectToCombatant } from "./resolve";
 import { readAura, type AuraSpec } from "./auraSpec";
 import { DEFENSE_LABEL } from "../types";
-import { attackModOf } from "./conditionRules";
+import { effectiveStatsOf, isRangeEffect } from "./effectiveStats";
 import { maxDamage, parseDiceExpr } from "../dice";
 
 /** 触发检测上下文（不变数据；App 每次调用时从当前状态装配） */
@@ -226,9 +225,9 @@ export function settleOABatch(
     const markedPenalty =
       enemy.conditions.includes("marked") && markerName && target.cid !== markerName && (markerId || target.name !== markerName) ? 2 : 0;
     // P0-8：借机者自身的攻击骰修正（效果型 buff）一并计入
-    const attackBonus = (p.power.attack ?? 0) - markedPenalty + attackModOf(enemy);
+    const attackBonus = effectiveStatsOf(enemy, p.power.attack ?? 0).attack.effective - markedPenalty;
     const total = d20 + attackBonus;
-    const defense = target[p.power.defense]+defModOf(target,p.power.defense);
+    const defense = effectiveStatsOf(target)[p.power.defense].effective;
     const hit = crit || (!fumble && total >= defense);
     // 伤害：重击取最大；无伤害表达式 → 仍按注入点数（DM 手填）
     const expr = p.power.damageExpr.trim();
@@ -345,6 +344,7 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
           out.effects.push({
             kind: "buff",
             label: s.label ?? "属性修正",
+            ...(source ? {source} : {}),
             raw: s.raw,
             ...(s.defMods ? { defMods: s.defMods } : {}),
             ...(s.atkMods ? { atkMods: s.atkMods } : {}),
@@ -472,7 +472,8 @@ export function auraEffectTargets(holder: Combatant, power: AttackOption, target
   const inside = effect.duration === "inside";
   const duration = inside ? "灵气内" : effect.duration === "ownerEnd" ? "直到持有者回合结束" : "直到目标回合结束";
   return {...base, effects:[{
-    kind:"buff", label:label+"（"+duration+"）", source:power.name, raw:spec.raw, duration,
+    kind:"buff", label:label+"（"+duration+"）", source:holder.name+"【"+power.name+"】", raw:spec.raw, duration,
+    aura:{ownerCid:holder.cid, powerKey:power.key},
     ...(effect.power ? {bonusType:"power"} : {}),
     ...(effect.checks.includes("attack") ? {atkMods:effect.value}
       : {defMods:Object.fromEntries(effect.checks.map(k=>[k,effect.value]))}),
@@ -580,11 +581,28 @@ export function auraTurnStartTick(
   return hits;
 }
 
-/** 仅传给检定界面。由当前足迹重建，不写棋子、快照或撤回栈。 */
+/** 范围投影不落盘。定时灵气离开范围后继续计时，但来源死亡或移除时随本次写入清理。
+ * 没有归属的旧效果不参与清理。 */
+export function withoutExpiredAuras(combatants: Combatant[]) {
+  if (!combatants.some(c => c.effects?.some(e => e.aura))) return combatants;
+  const owners = new Set(combatants.filter(c => !isDead(c)).map(c => c.cid));
+  let changed = false;
+  const result = combatants.map(c => {
+    if (!c.effects?.some(e => e.aura)) return c;
+    const effects = c.effects.filter(e => !e.aura || (!isRangeEffect(e) && owners.has(e.aura.ownerCid)));
+    if (effects.length === c.effects.length) return c;
+    changed = true;
+    return {...c, effects};
+  });
+  return changed ? result : combatants;
+}
+
+/** 卡面与检定共享。范围修正随持有者和目标的可撤回位置、生命及墙体重建。 */
 export function auraCheckView(combatants: Combatant[], cols: number, rows: number, blocked: Set<string>) {
+  combatants = withoutExpiredAuras(combatants);
   const view = new Map<string,Combatant>();
   for (const owner of combatants) {
-    if (!owner.attacks.some(p=>p.kind === "aura")) continue;
+    if (!owner.attacks?.some(p=>p.kind === "aura")) continue;
     for (const hit of auraTurnStartTick(owner,combatants,cols,rows,blocked)) {
       if (!hit.passive || !hit.eff) continue;
       const target = view.get(hit.target.cid) ?? hit.target;

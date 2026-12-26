@@ -7,7 +7,9 @@ import { markerOf,responseOptions,type ResponsePick,type PowerBook } from "./man
 import { ALL_CONDITIONS, CONDITION_LABEL, KIND_LABEL, isObjectCid, type AttackOption, type ConditionKey, type Combatant } from "../types";
 import {DEFENSE_LABEL,type DefenseKey} from "../types";
 import {coverLines} from "./effectLine";
-import { heal,defModOf,interveningEnemies,tokenDistance,parseRange,dealDamage,mergeDeadline } from "../engine";
+import { effectiveStatsOf } from "./effectiveStats";
+import { StatValue, DamageExpr } from "./StatValue";
+import { heal,interveningEnemies,tokenDistance,parseRange,dealDamage,mergeDeadline } from "../engine";
 
 const durations = {
   sourceEnd:"攻击者下回合结束", targetEnd:"目标下回合结束",
@@ -89,7 +91,7 @@ export function describeManual(row:Entry) {
 export function judged(row:Entry,target:Combatant,key:DefenseKey):Entry{
   if(!row.total || row.result==="跳过")return row;
   // 重新比较当前防御。自动失手不沿用命中时登记的伤害及效果。
-  const defense=target[key]+defModOf(target,key);
+  const defense=effectiveStatsOf(target)[key].effective;
   const result=row.override?row.result:Number(row.total)>=defense?"命中":"未命中";
   return {...row,versus:DEFENSE_LABEL[key]+defense,result,
     ...(result==="未命中" && !row.override?{damage:"0",parts:undefined,note:undefined,mods:undefined,condition:"" as const,extra:undefined}:{})};
@@ -142,6 +144,7 @@ export default function ManualAttack({preview,attack,actor,targets,onClose,onApp
     return t?judged(r,t,attack.defense):r;
   });
   const active=rows.filter(row=>row.result!=="跳过");
+  const stats = effectiveStatsOf(source, attack.attack ?? 0);
   const names=[...new Set([...source.attacks.map(a=>a.name),...all.flatMap(c=>c.effects?.map(e=>e.label)??[]),...(source.char?.powerNames??[]).map(n=>n.split(" ")[0])])];
   const addSegment=(cid:string)=>{
     setRows(old=>[...old,{cid,result:preset===undefined?"":"仅效果",damage:preset??"",condition:"",duration:"sourceEnd",segment:"",followup:"原动作"}]);
@@ -197,7 +200,7 @@ export default function ManualAttack({preview,attack,actor,targets,onClose,onApp
     </header>
     <div className="ff-body">
     <section>
-    <div className="ff-meta">{KIND_LABEL[attack.kind]}　{attack.freq}　{attack.range}　{!source.rosterHidden && attack.attack!==null && <>攻击 {attack.attack>=0?"+":""}{attack.attack} vs. {DEFENSE_LABEL[attack.defense]}　{attack.damageExpr}</>}</div>
+    <div className="ff-meta">{KIND_LABEL[attack.kind]}　{attack.freq}　{attack.range}　{!source.rosterHidden && attack.attack!==null && <>攻击 <StatValue stat={stats.attack} signed /> vs. {DEFENSE_LABEL[attack.defense]}　<DamageExpr expr={attack.damageExpr} stats={stats} /></>}</div>
     <datalist id="manual-power-names">{names.map(n=><option key={n} value={n}/>)}</datalist>
     {source.conditions.includes("marked") && active.some(r=>r.segment===undefined && r.result!=="仅效果") && <div className="manual-mark">
       {marker?"标记者 "+tokenName(marker,all)+(marker.hp<=0 || marker.conditions.includes("unconscious")?" · 请核对标记是否已结束":active.some(t=>t.segment===undefined && t.cid===marker.cid)?" · 已包含在目标中":" · 未列为目标，请核对攻击骰 −2"):"被标记 · 请核对标记者"}
@@ -212,7 +215,7 @@ export default function ManualAttack({preview,attack,actor,targets,onClose,onApp
       const statuses=[row,...row.extra??[]];
       const target=targets.find(t=>t.cid===row.cid)??all.find(t=>t.cid===row.cid);
       if(!target)return null;
-      const defense=target[attack.defense]+defModOf(target,attack.defense);
+      const defense=effectiveStatsOf(target)[attack.defense];
       const distance=source.pos && target.pos?tokenDistance(source.pos,source.size,target.pos,target.size):null;
       const cover=source.pos && target.pos && parseRange(attack.range).type==="ranged"?
         coverLines(source.pos,source.size,target.pos,target.size,ctx.obstacles,interveningEnemies(source,target,all)).cover:null;
@@ -225,7 +228,7 @@ export default function ManualAttack({preview,attack,actor,targets,onClose,onApp
           onClick={()=>update({result:row.result==="跳过"?"":"跳过",override:false})}>
           {row.result==="跳过"?"重新纳入":"排除"}</button>}
         {row.result==="跳过" ? <small>本次不结算</small> : <>
-        {preset===undefined && <><label>{DEFENSE_LABEL[attack.defense]} {target.rosterHidden?"—":defense}　<input autoFocus={i===0} type="number" id={"attack-total-"+i} placeholder="攻击" aria-label="攻击总值"
+        {preset===undefined && <><label>{DEFENSE_LABEL[attack.defense]} {target.rosterHidden?"—":<StatValue stat={defense}/>}　<input autoFocus={i===0} type="number" id={"attack-total-"+i} placeholder="攻击" aria-label="攻击总值"
           value={row.total??""} onChange={e=>{
             const total=e.target.value;
             update({total,override:false,result:"",damage:row.result==="未命中"?"":row.damage});

@@ -10,6 +10,8 @@ import { useMemo, useState } from "react";
 import type { AttackOption, Combatant } from "./types";
 import { monsterBlocks, stripTags } from "./monsterParse";
 import { powerPayment } from "./battle/declaration";
+import { effectiveStatsOf } from "./battle/effectiveStats";
+import { PowerValues, StatValue } from "./battle/StatValue";
 import { freqKindOf, freqShortLabel } from "./engine";
 
 interface TitleBlock { type: "title"; cells: string[] }
@@ -123,6 +125,7 @@ interface Props {
 
 export default function WikiStatBlock({ c, round, onPatch, onPreview, onSelectAttack, onRemove, previewAttack, readOnly = false }: Props) {
   const blocks = useMemo(() => parseBlocks(c.rawText ?? "", c.attacks), [c.rawText,c.attacks]);
+  const stats = effectiveStatsOf(c);
   // 当前就地编辑的字段键（ac/fort/ref/will/speed/init），null=无
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -142,7 +145,7 @@ export default function WikiStatBlock({ c, round, onPatch, onPreview, onSelectAt
     readOnly ? (
       <span className="wst-fv" key={k}>
         <strong>{label}</strong>
-        <span className="wst-val" title={label}>{c[k]}</span>
+        <span className="wst-val" title={label}>{k === "init" ? c[k] : <StatValue stat={stats[k]}/>}</span>
       </span>
     ) : editing === k ? (
       <span className="wst-fv" key={k}>
@@ -162,7 +165,9 @@ export default function WikiStatBlock({ c, round, onPatch, onPreview, onSelectAt
     ) : (
       <span className="wst-fv" key={k}>
         <strong>{label}</strong>
-        <span className="wst-val" title={`点击编辑${label}`} onClick={() => startEdit(k, c[k])}>{c[k]}</span>
+        <span className="wst-val" title={`点击编辑${label}基础值`} onClick={() => startEdit(k, c[k])}>
+          {k === "init" ? c[k] : <StatValue stat={stats[k]}/>}
+        </span>
       </span>
     );
 
@@ -264,6 +269,8 @@ export default function WikiStatBlock({ c, round, onPatch, onPreview, onSelectAt
                 title={atk?.usageReview ?? (!readOnly && selectable ? (exhausted && payment.scope === "round" ? "本轮次数已用尽" : exhausted ? `已用尽（${flabel}威能）` : atk.kind === "aura" ? "查看灵气范围" : `使用：${atk.name}`) : undefined)}
               >
                 <span dangerouslySetInnerHTML={{ __html: b.html }} />
+                {atk && ((atk.attack != null && !!stats.attack.delta) || (atk.damageExpr && !!stats.damage.delta)) &&
+                  <span> · 当前 <PowerValues power={atk} stats={stats}/></span>}
                 {flabel && <span className={"wst-freq" + (fk === "encounter" ? " enc" : fk === "daily" ? " daily" : fk === "recharge" ? " recharge" : "")}>{exhausted ? `${flabel}·已用` : flabel}</span>}
                 {/* 批 3 收尾：解析质量徽标——partial=部分自动、manual=需裁决 */}
                 {atk?.coverage === "partial" && <span className="wst-pcov partial" title="该威能已解析主体，部分效果需 DM 手动裁决">部分自动</span>}

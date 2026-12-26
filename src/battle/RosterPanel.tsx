@@ -1,11 +1,12 @@
-import {defModOf} from "../engine";
+import { effectiveStatsOf, effectText } from "./effectiveStats";
+import { StatValue } from "./StatValue";
 // 底栏·全员数据：遭遇中所有参战者的速查表格（先攻/防御/生命/回复力/异常状态）
 // 底栏形态同屏最多显示约 5 行，超出可滚动；表头最右角格按钮可将表格展开填满中间内容栏（不覆盖左右栏）。
 // 掷过先攻后按先攻轮序展示；未掷则保持加入顺序。点击行可查看该棋子的详情。
 // 批 1-9 交互：HP 列点击浮层微调（伤害/治疗）；状态列点击浮层快捷切换状态；持续伤害列显示完整信息（类型+豁免终止）。
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { tokenNumbers } from "./tokenNumbers";
-import type { ActiveEffect, Combatant, ConditionKey, DamageType } from "../types";
+import type { Combatant, ConditionKey, DamageType } from "../types";
 import type { PlayerView } from "./playerRoster";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "../types";
 import { fmtMod } from "../engine";
@@ -92,29 +93,7 @@ function statusTitle(c: Combatant): string | undefined {
   return parts.length ? parts.join("；") : undefined;
 }
 
-/** 已挂载效果的一行文本：标签 · 时长（来源）（批 4b-4：当前效果列表集中展示用） */
-export function effectText(e: ActiveEffect): string {
-  // 备注是 DM 自由文本：原样展示，不追加时长/来源
-  if (e.kind === "note") return e.label;
-  const parts = [e.label];
-  // 时长若已写进标签（旧数据/别名），不再追加，避免两边重复
-  if (e.duration && !e.label.includes(e.duration)) parts.push(e.duration);
-  const base = parts.join(" · ");
-  return e.source ? `${base}（${e.source}）` : base;
-}
-
-/** 效果芯片的缩略版（数据栏空间有限）：不显示持续时长（时长只在详情页/悬浮提示），剥离旧式时长括号后缩略。 */
-export function effectBrief(e: ActiveEffect): string {
-  // 备注原样展示，不做缩写/时长剥离
-  if (e.kind === "note") return e.label;
-  const label = (e.label ?? "").replace(/\s*（[^（）]*?(?:回合|结束|豁免|遭遇)[^（）]*?）/g, "").trim();
-  const text = e.source ? `${label}（${e.source}）` : label;
-  return text
-    .replace(/全伤害抗力/g, "全抗力")
-    .replace(/攻击骰和伤害骰/g, "攻伤骰")
-    .replace(/伤害骰/g, "伤骰")
-    .replace(/攻击骰/g, "攻骰");
-}
+export { effectText, effectText as effectBrief } from "./effectiveStats";
 
 /** 浮层触发点（fixed 定位：记录触发格相对视口的坐标） */
 interface PopAnchor {
@@ -296,6 +275,7 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
           </thead>
           <tbody>
             {sorted.map((c) => {
+              const stats = effectiveStatsOf(c);
               const dead = c.hp <= 0;
               const bloodied = !dead && c.hp <= c.bloodied;
               const hidden = !!c.rosterHidden;
@@ -345,10 +325,10 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
                     {c.initResult != null ? c.initResult : fmtMod(c.init)}
                   </td>
                   <td hidden>{hidden ? "—" : c.level ?? "—"}</td>
-                  <td>{hidden ? "—" : c.ac+defModOf(c,"ac")}</td>
-                  <td>{hidden ? "—" : c.fort+defModOf(c,"fort")}</td>
-                  <td>{hidden ? "—" : c.ref+defModOf(c,"ref")}</td>
-                  <td>{hidden ? "—" : c.will+defModOf(c,"will")}</td>
+                  <td>{hidden ? "—" : <StatValue stat={stats.ac}/>}</td>
+                  <td>{hidden ? "—" : <StatValue stat={stats.fort}/>}</td>
+                  <td>{hidden ? "—" : <StatValue stat={stats.ref}/>}</td>
+                  <td>{hidden ? "—" : <StatValue stat={stats.will}/>}</td>
                   {/* HP 列：点击浮层微调（隐藏详情时不可点，避免露出数值） */}
                   <td
                     className={"c-hp" + (hidden ? "" : " es-roster-interact" + (dead ? " hp-dead" : bloodied ? " hp-low" : ""))}
@@ -377,7 +357,7 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
                       {hidden ? "—" : c.effects && c.effects.length > 0 ? (
                         c.effects.map((e, i) => (
                           <span key={i} className="es-eff" title={effectText(e)}>
-                            {effectBrief(e)}
+                            {effectText(e)}
                           </span>
                         ))
                       ) : (

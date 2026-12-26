@@ -4,6 +4,8 @@ import { planReactions, settleReactions } from "./reactionOrder";
 import type { Combatant } from "../types";
 import type { OAProvoker, OAResult, TriggerCtx } from "./triggers";
 import { fmtMod } from "../engine";
+import { effectiveStatsOf } from "./effectiveStats";
+import { StatValue } from "./StatValue";
 import { parseDiceExpr } from "../dice";
 
 import type {ProtectionChoice} from "./protection";
@@ -154,7 +156,9 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
             const res = autoResults?.find(r => r.provoker === p);
             const d20 = res ? res.d20 : manualD20[index] ?? "";
             const dmg = res ? res.damage : 0;
-            const total = res ? res.total : d20 !== "" ? (typeof d20 === "number" ? d20 : parseInt(String(d20), 10) || 0) + (p.power.attack ?? 0) : NaN;
+            const enemy = byId.get(p.enemyCid);
+            const attack = enemy && effectiveStatsOf(enemy, p.power.attack ?? 0).attack;
+            const defense = effectiveStatsOf(mover)[p.power.defense];
             const hit = res ? res.hit : false;
             return (
               <div key={index} className={"es-settle-row" + (res ? (hit ? " hit" : " miss") : "")}>
@@ -174,12 +178,12 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
                   <span className="es-settle-row-name">{provokerName(p, ctx)} · {p.power.name}</span>
                   <span className="es-settle-row-dice">
                     <b>{res ? d20 : "?"}</b>
-                    <span className="es-settle-row-plus">{fmtMod(p.power.attack ?? 0)}</span>
+                    <span className="es-settle-row-plus">{attack && <StatValue stat={attack} signed/>}</span>
                     {res && (res.markedPenalty ?? 0) > 0 && <span className="es-settle-row-plus">{fmtMod(-(res.markedPenalty ?? 0))}</span>}
                   </span>
                   <span className="es-settle-row-arrow">→</span>
-                  <span className="es-settle-row-total">{res ? total : "…"}</span>
-                  <span className="es-settle-row-vs">vs {p.power.defense.toUpperCase()} {targetDefense(p, mover)}</span>
+                  <span className="es-settle-row-total">{res ? res.total : "…"}</span>
+                  <span className="es-settle-row-vs">vs {p.power.defense.toUpperCase()} <StatValue stat={defense}/></span>
                   <span className={"es-settle-row-state " + (res ? (hit ? "hit" : "miss") : "")}>
                     {res ? (res.crit ? "⚡重击" : res.fumble ? "✗失手" : hit ? "命中" : "未命中") : skipped ? "放弃" : autoResolve ? "待掷" : "待填"}
                   </span>
@@ -244,8 +248,4 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
 
 function provokerName(p: OAProvoker, ctx: TriggerCtx): string {
   return ctx.combatants.find((c) => c.cid === p.enemyCid)?.name ?? p.enemyCid;
-}
-
-function targetDefense(p: OAProvoker, mover: Combatant): number {
-  return mover[p.power.defense];
 }

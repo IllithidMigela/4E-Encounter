@@ -109,7 +109,8 @@ import { parseDebugCommand, debugHelpText } from "./battle/debugCommands";
 import { battleBus } from "./battle/events";
 import { undoKey } from "./battle/undoKey";
 import { diagnosticSnapshot, restoreDiagnostics, logEvt, resetDiagLog } from "./diagLog";
-import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, ownerTriggerCheck, hitReactionDetect, auraCheckView, auraCellsOf, applyOaDamage } from "./battle/triggers";
+import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, ownerTriggerCheck, hitReactionDetect, auraCheckView, auraCellsOf, applyOaDamage, withoutExpiredAuras } from "./battle/triggers";
+import { effectText } from "./battle/effectiveStats";
 import SurpriseDialog from "./battle/SurpriseDialog";
 import ManualInitiativeDialog from "./battle/ManualInitiativeDialog";
 import type { ManualInitValue } from "./battle/ManualInitiativeDialog";
@@ -563,6 +564,8 @@ export default function App() {
   const liveMoment=useRef<Moment|null>(null);
   const revision=useRef(0);
   const undoRef = useRef<UndoUnit | null>(null);
+  // 仅为本次撤回记住离场灵气持有者原来的位置，不扩展存档或回合字段。
+  const removedAuraOwners = useRef(new WeakMap<UndoUnit, Map<string, {row:number; order:number}>>());
   /** 当前场景绘制手势是否真的改动了图层（D-059：无改动的空手势不产生撤回单元） */
   const sceneDirtyRef = useRef(false);
   /** 区域效果放置中（批 2-2b）：zone=点中心格落地；wall=连续点选塑形格；null=无放置 */
@@ -682,7 +685,7 @@ export default function App() {
   const setCombatants = useCallback(
     (next: Combatant[] | ((prev: Combatant[]) => Combatant[])) => {
       updateWorld((w) => {
-        const resolved = resolveCombatants(next, w.combatants);
+        const resolved = withoutExpiredAuras(resolveCombatants(next, w.combatants));
         if (resolved === w.combatants) return w;
         // 清掉重复账本字段（只对真正带字段的棋子新建对象，未变化的保持原引用）。
         let dirty = false;
@@ -823,9 +826,12 @@ export default function App() {
     trigger:{aura:false,oppDetect:false,oppResolve:false,provoke:false,zone:false},
     resource:{actionPoint:false}
   }} : preferences,[preferences,manual]);
-  const checkCombatants = useMemo(() => settings.auto.trigger.aura && (pendingAttack || pendingOA)
+  const checkCombatants = useMemo(() => settings.auto.trigger.aura
     ? auraCheckView(combatants,mapCols,mapRows,obstacles) : combatants,
-    [settings.auto.trigger.aura,pendingAttack,pendingOA,combatants,mapCols,mapRows,obstacles]);
+    [settings.auto.trigger.aura,combatants,mapCols,mapRows,obstacles]);
+  const cardCombatants = useMemo(() => mapCombatants === combatants ? checkCombatants :
+    settings.auto.trigger.aura ? auraCheckView(mapCombatants,mapCols,mapRows,obstacles) : mapCombatants,
+    [mapCombatants,combatants,checkCombatants,settings.auto.trigger.aura,mapCols,mapRows,obstacles]);
   const [teams, setTeams] = useState<MonsterTeam[]>(loadTeams);
   // 怪物编队配色变化时同步地图棋子：带 `mt:${teamId}` 标记的棋子按「成员色 > 队伍色」更新描边与投影颜色
   useEffect(() => {
@@ -1294,9 +1300,15 @@ export default function App() {
   );
   const snapBefore = useCallback((cid: string) => {
     const u = undoRef.current;
-    if (!u || u.before[cid]) return;
+    if (!u) return;
     const c = combatants.find((x) => x.cid === cid);
-    if (c) u.before[cid] = { ...c, conditions:[...c.conditions] };
+    if (c && !u.before[cid]) u.before[cid] = { ...c, conditions:[...c.conditions] };
+    // 同一操作若使来源死亡或离场，其定时灵气也须由同一个撤回单元恢复。
+    for (const target of combatants) {
+      if (!u.before[target.cid] && target.effects?.some(e => e.aura?.ownerCid === cid)) {
+        u.before[target.cid] = {...target, conditions:[...target.conditions]};
+      }
+    }
   }, [combatants]);
   const commitUndo = useCallback(
     (label?: string, zonesNow?: Zone[], obstaclesNow?: Set<string>) => {
@@ -1348,11 +1360,27 @@ export default function App() {
       logEvt("op", `用户执行【撤回】，回滚到 "${dropped[0].label}" 操作之前（撤掉了 ${dropped.length} 个单元）`);
       // 反序还原受影响棋子的「操作前」快照（最后应用最先的快照=回到目标单元前）
       const restore = new Map<string, Combatant>();
+      const returning = new Map<string, {row:number; order:number}>();
+      const restoredOrder = [...turnOrder];
       for (let i = dropped.length - 1; i >= 0; i--) {
         for (const [cid, snap] of Object.entries(dropped[i].before)) restore.set(cid, snap);
+        const removed = removedAuraOwners.current.get(dropped[i]);
+        if (!removed) continue;
+        for (const [id, slot] of [...removed].sort((a,b)=>a[1].order-b[1].order)) {
+          returning.set(id,slot);
+          if (slot.order >= 0 && !restoredOrder.includes(id)) restoredOrder.splice(slot.order,0,id);
+        }
       }
       if (restore.size > 0) {
-        setCombatants((prev) => prev.map((c) => restore.get(c.cid) ?? c));
+        setCombatants(prev => {
+          const next = prev.map(c => restore.get(c.cid) ?? c);
+          for (const [id,slot] of [...returning].sort((a,b)=>a[1].row-b[1].row)) {
+            const owner = restore.get(id);
+            if (owner && !next.some(c=>c.cid===id)) next.splice(slot.row,0,owner);
+          }
+          return next;
+        });
+        if (returning.size) setTurnOrder(restoredOrder);
         // 位置与行动经济以世界为账本：撤回时把快照里的坐标/预算一起写回世界。
         updateWorld((w) => {
           let next = w;
@@ -1390,7 +1418,7 @@ export default function App() {
         return cut<0?prev:prev.slice(0,cut);
       });
       const first=dropped[0];
-      const index=first.activeCid?turnOrder.indexOf(first.activeCid):-1;
+      const index=first.activeCid?restoredOrder.indexOf(first.activeCid):-1;
       if(index>=0 && first.phase){
         settledStartRef.current.clear();
         setStartOrderPrompt(null);
@@ -1408,7 +1436,7 @@ export default function App() {
       });
       setUndoStack((prev) => prev.filter((u) => !ids.has(u.id)));
     },
-    [undoStack, updateWorld, flowNodes,turnOrder,setTurnIndex,setRound,setPhase],
+    [undoStack, updateWorld, flowNodes,turnOrder,setTurnOrder,setTurnIndex,setRound,setPhase],
   );
 
   /** 回合开始结算唯一性守卫（与回合开始 effect 共用） */
@@ -1548,6 +1576,20 @@ export default function App() {
     // 使 nextTurn/runTurnStart 读取到 undefined 或错误棋子，造成「回合结算未执行」。
     // 这里在校正后把指针夹在合法区间，并对「指针之前被移除」回退一位，守住对齐。
     const removed = turnOrder.indexOf(cid);
+    const row = combatants.findIndex(c=>c.cid===cid);
+    const owner = combatants[row];
+    const hasAura = owner && (owner.attacks?.some(p=>p.kind==="aura") ||
+      combatants.some(c=>c.effects?.some(e=>e.aura?.ownerCid===cid)));
+    const ownUndo = hasAura && !undoRef.current;
+    if (ownUndo) beginUndo(round,turnOrder[turnIndex],owner.name+" 灵气持有者离场");
+    if (hasAura && undoRef.current) {
+      snapBefore(cid);
+      const unit = undoRef.current;
+      const slots = removedAuraOwners.current.get(unit) ?? new Map();
+      slots.set(cid,{row,order:removed});
+      removedAuraOwners.current.set(unit,slots);
+      pushTurnLog(owner.name+" 离场，移除其灵气修正。","normal","action");
+    }
     setCombatants((prev) => prev.filter((x) => x.cid !== cid));
     removeCombatantPos(cid);
     updateWorld((w) => setEconomy(w, cid, null));
@@ -1560,7 +1602,8 @@ export default function App() {
         return Math.max(0, base);
       });
     }
-  }, [turnIndex, turnOrder, removeCombatantPos, updateWorld]);
+    if (ownUndo) commitUndo();
+  }, [turnIndex, turnOrder, removeCombatantPos, updateWorld,combatants,round,beginUndo,snapBefore,pushTurnLog,commitUndo]);
 
   /** 棋子死亡联动（批 4-4a-2）：死者是召出者 → 级联移除其召唤兽；死者自身是召唤兽 → 保留死亡棋子（仅解除召唤才离场）。由各伤害路径在 isDead 后调用。 */
   const onCombatantDied = useCallback(
@@ -3579,7 +3622,9 @@ export default function App() {
     setPhase("start");
     const c = combatants.find((x) => x.cid === cid);
     if (c) {
-      const entry = makeLog(`→ 轮到 ${c.name} 行动`, "normal", { round: newRound, turnCid: cid, turnName: tokenName(c,combatants), phase: "system", hp: `${c.hp}/${c.maxHp}` });
+      const ended = c.effects?.filter(e=>e.untilNextTurn).map(effectText);
+      const expiry = ended?.length ? " · 到期移除 " + ended.join("、") : "";
+      const entry = makeLog(`→ 轮到 ${c.name} 行动` + expiry, "normal", { round: newRound, turnCid: cid, turnName: tokenName(c,combatants), phase: "system", hp: `${c.hp}/${c.maxHp}` });
       setLog((prev) => [...prev, entry]);
       recordFlowNode(entry);
     }
@@ -3828,7 +3873,7 @@ export default function App() {
     for(const target of combatants){
       const due=target.effects?.filter(e=>e.manualTimer?.owner===cur && e.manualTimer.at===at);
       if(!due?.length) continue;
-      const labels=due.filter(e=>!e.manualTimer?.skip).map(e=>e.label);
+      const labels=due.filter(e=>!e.manualTimer?.skip).map(effectText);
       add(labels.length?"到期移除 · "+labels.join("、"):"更新效果时限",target.name,()=>{
         change(target.cid,c=>tickNotes(c,cur,at));
         log(target.name+" · "+node.label,"normal",target.cid);
@@ -5121,12 +5166,23 @@ export default function App() {
         commitUndo();
         return;
       }
+      const actor = combatants.find(c=>c.cid===cid);
+      const auraChange = actor && patch.hp !== undefined && actor.attacks?.some(p=>p.kind==="aura") &&
+        (actor.hp > 0) !== (patch.hp > 0);
+      const tracksEffects = !!patch.effects || auraChange;
+      const ownUndo = tracksEffects && !undoRef.current;
+      if (ownUndo) beginUndo(round,turnOrder[turnIndex],"调整当前效果");
+      if (tracksEffects) snapBefore(cid);
       patchCombatant(cid, (c) => {
         const next = { ...c, ...patch };
         if ("rosterHidden" in patch && Object.keys(patch).length === 1) return next;
         syncBloodied(next);
         return next;
       });
+      if (ownUndo) {
+        pushTurnLog(actor?.name+" · 调整当前效果","normal","action",turnOrder[turnIndex],{actorId:cid});
+        commitUndo();
+      }
     },
     [patchCombatant,combatants,beginUndo,round,turnOrder,turnIndex,snapBefore,pushTurnLog,pushLog,commitUndo],
   );
@@ -5223,7 +5279,7 @@ export default function App() {
       const cid = cidArg ?? selectedId;
       if (!cid) return;
       const c = combatants.find((x) => x.cid === cid);
-      if (c) pushLog(`${c.name} 被移出遭遇`, "warn");
+      if (c && !c.attacks?.some(p=>p.kind==="aura")) pushLog(`${c.name} 被移出遭遇`, "warn");
       removeCombatantNow(cid);
       if (cid === selectedId) setMovePreview(null);
     },
@@ -5264,7 +5320,7 @@ export default function App() {
     (cid: string) => {
       const c = combatants.find((x) => x.cid === cid);
       if (!c) return;
-      pushLog(`${c.name} 被解除召唤，离开战场。`, "warn");
+      if (!c.attacks?.some(p=>p.kind==="aura")) pushLog(`${c.name} 被解除召唤，离开战场。`, "warn");
       removeCombatantNow(cid);
     },
     [combatants, pushLog, removeCombatantNow],
@@ -6985,7 +7041,7 @@ export default function App() {
           <div style={{ display: view === "battle" ? "contents" : "none" }}>
             {ready ? (
               <BattleView manualMode={manual}
-                combatants={mapCombatants}
+                combatants={cardCombatants}
                 selectedId={selectedId}
                 movePreview={movePreview}
                 pendingPlaceName={pendingPlaceName}
@@ -7367,12 +7423,12 @@ export default function App() {
             setAimSel([]);setAimOrigin(null);setAimArea(null);setMovePreview(null);setSceneToolState(null);
           }}
           preset={pendingAttack.manualDamage}
-          current={turnOrder[turnIndex]} source={combatants.find(c=>c.cid===pendingAttack.attackerId)!}
-          ctx={{combatants,cols:mapCols,rows:mapRows,obstacles}}
-          all={combatants} actor={tokenName(combatants.find(c=>c.cid===pendingAttack.attackerId)!,combatants)}
+          current={turnOrder[turnIndex]} source={checkCombatants.find(c=>c.cid===pendingAttack.attackerId)!}
+          ctx={{combatants:checkCombatants,cols:mapCols,rows:mapRows,obstacles}}
+          all={checkCombatants} actor={tokenName(checkCombatants.find(c=>c.cid===pendingAttack.attackerId)!,checkCombatants)}
           attack={pendingAttack.attack}
           targets={pendingAttack.targetIds.flatMap(cid=>{
-            const c=combatants.find(x=>x.cid===cid);
+            const c=checkCombatants.find(x=>x.cid===cid);
             return c?[c]:objects[cid]?[objectAsTarget(objects[cid])]:[];
           })}
           onClose={()=>setPendingAttack(null)} onApply={recordManual}/> :

@@ -6,6 +6,8 @@ import { DEFENSE_LABEL, KIND_LABEL } from "./types";
 import type { AttackKind, AttackOption, Combatant } from "./types";
 import { fmtMod, freqShortLabel, freqKindOf, freqLimitOf } from "./engine";
 import WikiStatBlock from "./WikiStatBlock";
+import { effectiveStatsOf } from "./battle/effectiveStats";
+import { StatValue, DamageExpr } from "./battle/StatValue";
 
 interface Props {
   round?: number;
@@ -44,6 +46,7 @@ export default function SidePanel({ c, round, onPatch, onApplyDamage, onApplyHea
   const [editAttack, setEditAttack] = useState<string | null>(null);
 
   const quarter = Math.max(1, Math.floor(c.maxHp / 4));
+  const stats = effectiveStatsOf(c);
   const powerGroups = useMemo(() => groupPowers(c.attacks), [c.attacks]);
 
   // 怪物且带 wiki 源码 → 原样渲染数据块；其余（角色/无源码怪物）沿用 estk 整页
@@ -76,13 +79,13 @@ export default function SidePanel({ c, round, onPatch, onApplyDamage, onApplyHea
         <span className="estk-bloodied">重伤线 {c.bloodied}</span>
       </div>
       <div className="estk-vline">
-        <span className="estk-lbl">AC</span> <b>{c.ac}</b>
-        <span className="estk-lbl">强韧</span> <b>{c.fort}</b>
-        <span className="estk-lbl">反射</span> <b>{c.ref}</b>
-        <span className="estk-lbl">意志</span> <b>{c.will}</b>
+        <span className="estk-lbl">AC</span> <b><StatValue stat={stats.ac}/></b>
+        <span className="estk-lbl">强韧</span> <b><StatValue stat={stats.fort}/></b>
+        <span className="estk-lbl">反射</span> <b><StatValue stat={stats.ref}/></b>
+        <span className="estk-lbl">意志</span> <b><StatValue stat={stats.will}/></b>
       </div>
       <div className="estk-vline">
-        <span className="estk-lbl">速度</span> <b>{c.speed}</b>
+        <span className="estk-lbl">速度</span> <b><StatValue stat={stats.speed}/></b>
         <span className="estk-lbl">先攻</span> <b>{fmtMod(c.init)}</b>
         {c.surges !== undefined && (
           <span className="estk-surge">回复力 {c.surgesLeft}/{c.surges}（{c.surgeValue}）</span>
@@ -136,9 +139,9 @@ export default function SidePanel({ c, round, onPatch, onApplyDamage, onApplyHea
                 <span className="estk-prange">{a.range}</span>
                 {a.target && <span className="estk-ptarget">{a.target}</span>}
                 {a.attack !== null && (
-                  <span className="estk-pmeta">+{a.attack} vs {DEFENSE_LABEL[a.defense]}</span>
+                  <span className="estk-pmeta"><StatValue stat={stats.attack} base={a.attack} signed /> vs {DEFENSE_LABEL[a.defense]}</span>
                 )}
-                {a.damageExpr && <span className="estk-pdmg">{a.damageExpr}</span>}
+                {a.damageExpr && <span className="estk-pdmg"><DamageExpr expr={a.damageExpr} stats={stats}/></span>}
                 <span className="estk-pops">
                   {!readOnly && (
                     <button
