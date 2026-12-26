@@ -3,7 +3,7 @@
 // 验证：能转换为本工程 wiki 属性块并被 parseCreature 解析；书目/身份字段正确；分段/攻击/频率/灵气可识别。
 import { describe, expect, it } from "vitest";
 import { convertMonster, splitBooks, classifyMeta, parsePowerBody, normMonsterName, stripTrailingParen, sameCr } from "../scripts/import-ddi.mjs";
-import { parseCreature, parseMonsterLibrary } from "./monsterParse";
+import { parseCreature, parseMonsterLibrary, matchEffectSentence } from "./monsterParse";
 
 // ---------- F 格式（新式：属性区为 p.flavor，能力头为 flavor alt） ----------
 const F_HTML = `<h1 class=monster>Test Fey Warrior<br><span class=type>Medium fey humanoid , 精灵</span><br><span class=level>Level 1 精英 蛮战<span class=xp> XP 200</span></span> </h1> <p class=flavor><b>先攻</b> +2 <b>Senses</b> 侦查 +3; 昏暗视觉<br><b>HP</b> 30; <b>重伤</b> 15<br><b>AC</b> 15; <b>强韧</b> 13, <b>反射</b> 15, <b>意志</b> 13<br><b>抗力</b> 5 火焰<br><b>豁免检定</b> +2<br><b>速度</b> 6, fly 6</p><p class='flavor alt'>(⚔) <b>长剑</b> (标准, 随意) ✦ <b>武器</b></p><p class=flavorIndent>近战 1 (一个生物); +7 vs. AC; 1d8 + 4 伤害. Miss: 一半 伤害. </p><p class='flavor alt'>ᗕ <b>狂怒冲击</b> (标准, 充能 ⚄⚅) ✦ <b>武器</b></p><p class=flavorIndent>近程 冲击 3; +7 vs. 反射; 2d6 + 3 伤害, 和 the 目标 is knocked 倒地. </p><p class='flavor alt'> <b>Fey Step</b> (移动; 遭遇)</p><p class=flavorIndent>The warrior teleports 5 格.</p><p class='flavor alt'><b>阵营</b> Evil <b> 语言</b> Common, Elven</p><p class=flavor><b>力量</b> 14 (+2) <b>敏捷</b> 18 (+4)</p>`;
@@ -198,5 +198,24 @@ describe("DDI 导入判重：英文名归一化与括号版本", () => {
     const other: any = { level: "25", xp: "14000" };
     expect(sameCr(same, base)).toBe(true);
     expect(sameCr(other, base)).toBe(false);
+  });
+});
+
+// ---------- 豁免终止措辞：按英文 save ends / both / all 保留语义 ----------
+describe("豁免终止措辞（save ends / both / all）", () => {
+  it("（豁免终止两者）仍识别为持续伤害的豁免终止，note 区分两者", () => {
+    const specs = matchEffectSentence("目标受到5点持续伤害（豁免终止两者）");
+    expect(specs[0].kind).toBe("ongoing");
+    expect(specs[0].saveOn).toBe("end");
+    expect(specs[0].note).toBe("豁免终止两者");
+  });
+  it("（豁免终止所有）note 保持原样", () => {
+    const specs = matchEffectSentence("目标受到5点持续伤害（豁免终止所有）");
+    expect(specs[0].note).toBe("豁免终止所有");
+  });
+  it("灵气回合触发持续伤害同样接受两者", () => {
+    const specs = matchEffectSentence("任何在该灵气内开始回合的敌人受到5点持续伤害（豁免终止两者）");
+    expect(specs[0].kind).toBe("auraOngoing");
+    expect(specs[0].saveOn).toBe("end");
   });
 });

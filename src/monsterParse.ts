@@ -157,7 +157,7 @@ function fmtSign(v: number): string {
  * 效果语义化：把一段威能正文（命中/效果/未命中等）按句拆解，逐句匹配可执行效果短语模式。
  * 规则：
  * - 每个词都要知道怎么在模拟器里结算；匹配不出任何模式 → 标 manual（DM 裁决），绝不静默丢失。
- * - 豁免终止识别：（豁免终止）/（豁免终止所有）→ saveOn "end"。
+ * - 豁免终止识别：（豁免终止）/（豁免终止所有）/（豁免终止两者）→ saveOn "end"。
  * 返回 EffectSpec 列表 + 是否全部解析。
  */
 export function parsePowerEffects(text: string): { specs: EffectSpec[]; allParsed: boolean } {
@@ -224,7 +224,7 @@ export function matchEffectSentence(sentence: string): EffectSpec[] {
   // 1) 持续伤害：N点持续[类型]伤害（豁免终止）
   // 批 6c：排除灵气回合触发型（「任何在该灵气内…回合的敌人受到 N点持续伤害（豁免终止）」由 17b-3 auraOngoing 承接，避免错时点挂载）
   if (!AURA_TURN_PREFIX.test(s)) {
-    m = s.match(/(\d+)\s*点?\s*持续\s*([^（，。；]*?)伤害\s*（豁免终止(?:所有)?）/);
+    m = s.match(/(\d+)\s*点?\s*持续\s*([^（，。；]*?)伤害\s*（豁免终止(?:所有|两者)?）/);
     if (m) {
       const typeText = m[2].replace(/^(?:目标(?:获得)?|受到)?/, "").trim();
       const type = typeText ? DAMAGE_TYPE_ZH[typeText] ?? typeText : undefined;
@@ -234,7 +234,7 @@ export function matchEffectSentence(sentence: string): EffectSpec[] {
         value: parseInt(m[1], 10),
         ...(type ? { type } : {}),
         saveOn,
-        ...(/豁免终止所有/.test(s) ? { note: "豁免终止所有" } : {}),
+        ...(/豁免终止所有/.test(s) ? { note: "豁免终止所有" } : /豁免终止两者/.test(s) ? { note: "豁免终止两者" } : {}),
       });
     } else {
       // 持续伤害（无豁免终止但带伤害词）
@@ -574,7 +574,7 @@ export function matchEffectSentence(sentence: string): EffectSpec[] {
   // 17b-3) 灵气回合触发持续伤害（kind=auraOngoing）：「任何在该灵气内开始回合的敌人受到 5 点持续伤害（豁免终止）」
   // 由 1) 的 AURA_TURN_PREFIX 排除与 17b 的 (?![点\s]*持续) 排除承接，避免错时点/错挂载。
   m = s.match(
-    /^(?:(?:此外|另外)[，,]?\s*)?(?:在该[^，。；]{0,12}?(?:处于)?重伤(?:期间|时)[,，]?\s*)?任何(?:进入(?:或(?:在)?(?:该|此)灵气内|该灵气或在其内)?|(?:在该灵气内|在此灵气内))(?:开始和结束回合|开始回合|结束其回合|结束回合)(?:且[^，。；]{1,16}?)?的(?:[^，。；]{0,6}?)(敌人|生物)(?:受到|将受到)\s*(\d+)\s*点?\s*持续\s*([^，。；0-9]{0,8})伤害（豁免终止(?:所有)?）/,
+    /^(?:(?:此外|另外)[，,]?\s*)?(?:在该[^，。；]{0,12}?(?:处于)?重伤(?:期间|时)[,，]?\s*)?任何(?:进入(?:或(?:在)?(?:该|此)灵气内|该灵气或在其内)?|(?:在该灵气内|在此灵气内))(?:开始和结束回合|开始回合|结束其回合|结束回合)(?:且[^，。；]{1,16}?)?的(?:[^，。；]{0,6}?)(敌人|生物)(?:受到|将受到)\s*(\d+)\s*点?\s*持续\s*([^，。；0-9]{0,8})伤害（豁免终止(?:所有|两者)?）/,
   );
   if (m) {
     const typeText = (m[3] ?? "").trim();
