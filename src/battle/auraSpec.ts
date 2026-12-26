@@ -106,7 +106,7 @@ const livingSpecies = new Set([
   "地精","兽人","豺狼人","蜥蜴人","战蜥人","蛇人","牛头人","巨人","龙","蜘蛛","鳞爪类",
 ]);
 
-/** undefined 表示目标资料不足，交给 DM。界域或类人生物等大类不能单独证明活体。 */
+/** undefined 表示目标资料不足，交给 DM。界域或类别不能单独证明活体。 */
 export function matchesAuraCondition(rule: AuraRule, target: Combatant): boolean | undefined {
   const {without, creature, minLevel, maxLevel} = rule.condition;
   if (without && target.conditions.includes(without)) return false;
@@ -122,8 +122,10 @@ export function matchesAuraCondition(rule: AuraRule, target: Combatant): boolean
     const construct = tags.some(t=>/^构[装造](?:生物|体)?$/.test(t));
     const plant = tags.some(t=>/^植物(?:生物)?$/.test(t));
     if (creature === "活体" && (undead || construct)) return false;
+    // 自定义棋子可直接把“类人生物”填作种群。仅有同名 category 时仍可能缺失不死等关键词。
+    const living = species?.trim() === "类人生物" || tags.some(t=>livingSpecies.has(t));
     if (!undead && !construct && !plant &&
-        (category === "活化生物" || !tags.some(t=>livingSpecies.has(t)))) return;
+        (category === "活化生物" || !living)) return;
     // “植物，不死生物”导入后也可能只剩“不死生物”。
     if (creature === "植物" && !plant && undead) return;
     if ((creature === "不死" && !undead) || (creature === "构装" && !construct) ||
