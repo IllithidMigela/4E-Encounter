@@ -1,5 +1,5 @@
 import { planAttack } from "../attackPlan";
-import { parseRange, parseTargetSpec } from "../engine";
+import { parseRange } from "../engine";
 import type { AttackOption, Combatant } from "../types";
 import { maxActionsPerTurn } from "./conditionRules";
 import type { PowerDeclarations } from "./declaration";
@@ -18,16 +18,6 @@ export function powerEntry(attack: AttackOption, attacks: AttackOption[]) {
   if (attack.effectSpecs?.some(s => s.kind === "push" || s.kind === "pull" || s.kind === "slide"))
     return {kind:"move"} as const;
   return {kind:"review", reason:"此效果需要手动处理。"} as const;
-}
-
-/** 未标明分配方式时，DM 可按原文选择集中攻击或每段各选一个目标。 */
-export function aimTargetSpec(attack: AttackOption) {
-  const spec = parseTargetSpec(attack.target);
-  const n = attack.multiHits ?? 1;
-  if (!attack.multiRefs?.length || n < 2 || spec.forced) return spec;
-  const type = parseRange(attack.range).type;
-  if (type !== "melee" && type !== "ranged") return spec;
-  return {...spec, min:attack.multiSplit ? n : spec.min, max:n};
 }
 
 export function triggeredCost({triggerAction,kind}: AttackOption) {

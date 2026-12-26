@@ -16,7 +16,7 @@ import { mapBadges,mapLinks } from "./battle/mapStatus";
 import {areaCells} from "./battle/manualAreas";
 import type { AttackOption, BattleActionKind, Combatant, ConditionKey, DamageType, FogLevel, MovePreview, ObjectTarget, OngoingDamage, TerrainTool, Zone, ZoneBuild } from "./types";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
-import { aimTargetSpec } from "./battle/powerEntry";
+import { aimTargetSpec, segmentRule } from "./battle/segmentTargets";
 import { isDead, planCharge, buildPath, validatePath, parseRange, centerOf, burstCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
 import { toCanvas } from "html-to-image"; // 地图复制为 PNG：捕获 es-map 网格 div（临时去除 transform 后按真实尺寸渲染）
 import { RuleTip } from "./rules"; // 批 4b-2：状态名 hover 联动万律
@@ -135,7 +135,7 @@ interface Props {
   onCancelMove: () => void;
   onCancelAim: () => void;
   /** 目标清单条：移除一个已选目标 */
-  onRemoveAimSel: (cid: string) => void;
+  onRemoveAimSel: (cid: string, fromSegment?:number) => void;
   /** 强制移动方向模式：沿 (dx,dy) 方向移动 1 格（App 侧再校验并落子） */
   onForcedMoveDir: (cid: string, dx: number, dy: number) => void;
   onMoveTokenTo: (cid: string, end: Point, path?: Point[], shift?: boolean) => void;
@@ -483,6 +483,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
 
   // 目标词条解析：瞄准条显示「已选 / 最多目标数」
   const aimSpec = useMemo(() => (aim ? aimTargetSpec(aim.attack) : null), [aim]);
+  const rule = aim && aimSpec?.perSegment ? segmentRule(aim.attack) : undefined;
 
   /** 目标棋子是否占用 cells 中的任一格（整个占地判定） */
   const cellsOverlap = useCallback(
@@ -1770,8 +1771,8 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
             <option value="charge">近战基本攻击</option><option value="chargeRush">冲撞</option>
           </select>}
           <span className="es-aim-label">{aimView?.label ?? "…"}</span>
-          {aim.attack.multiRefs?.length && aimSpec && aimSpec.max > 1 ?
-            <span>按原文分配目标{!aim.attack.multiSplit && aimSel.length === 1 && " · 集中攻击请点确认"}</span> : null}
+          {rule && <span>第 {aimSel.length+1}/{aimSpec?.max} 段 · {rule.distinct ? "须选不同目标" : "可重复选择"}
+            {rule.maxDistance !== undefined && " · 目标相距不超过 "+rule.maxDistance+" 格"}</span>}
           {aimArea?.candidates && <><span>范围复核 · 已选 {aimSel.length}/{aimArea.candidates.length}</span>
             <div className="es-aim-strip">{aimArea.candidates.map(id=>{
               const c=combatants.find(t=>t.cid===id), selected=aimSel.includes(id);
@@ -1781,7 +1782,11 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
             })}</div></>}
           {!aimArea?.candidates && aimSel.length > 0 && (
             <div className="es-aim-strip">
-              {aimSel.map((cid) => {
+              {aimSel.map((cid,index) => {
+                if (rule) return <button type="button" className="es-aim-chip" key={index}
+                  title="从此段开始重新选择" onClick={e=>{e.stopPropagation();onRemoveAimSel(cid,index)}}>
+                  {index+1} · {combatants.find(c=>c.cid===cid)?.name ?? objects[cid]?.name} ✕
+                </button>;
                 const c = combatants.find((x) => x.cid === cid);
                 if (!c) {
                   // 批 4-4a-3：物体目标（墙/陷阱）同样显示为可移除的已选芯片
@@ -1817,12 +1822,12 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
               })}
             </div>
           )}
-          {!aimArea?.candidates && aimSel.length > 0 && aimSpec && (
+          {!rule && !aimArea?.candidates && aimSel.length > 0 && aimSpec && (
             <span className="es-aim-selected">
               已选：{aimSel.length}/{aimSpec.max}
             </span>
           )}
-          {aimSpec && aimSel.length >= aimSpec.min && (aimArea?.candidates || aimSel.length < aimSpec.max) && (
+          {aimSpec && (!rule || aimSel.length===1) && aimSel.length >= aimSpec.min && (aimArea?.candidates || aimSel.length < aimSpec.max) && (
             <button
               className="es-aim-confirm"
               onClick={(e) => {
@@ -1830,7 +1835,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
                 onConfirmAim();
               }}
             >
-              确认
+              {rule ? "全部集中" : "确认"}
             </button>
           )}
           <button

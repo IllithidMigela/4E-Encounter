@@ -128,7 +128,7 @@ export interface BattleViewProps {
   onConfirmAim: () => void;
   onCancelAim: () => void;
   /** 从目标清单条移除一个已选目标（toggle 的快捷入口） */
-  onRemoveAimSel: (cid: string) => void;
+  onRemoveAimSel: (cid: string, fromSegment?:number) => void;
   /** 强制移动方向模式：沿 (dx,dy) 方向移动 1 格 */
   onForcedMoveDir: (cid: string, dx: number, dy: number) => void;
   onSelectCombatant: (cid: string) => void;

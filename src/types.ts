@@ -397,6 +397,8 @@ export interface AttackOption {
   /** 分目标多重攻击（批 5）：「对一个目标做一次X攻击，且对另一个目标做一次Y攻击」。
    * 结算时每个引用段分配给不同目标（第 i 段打第 i 个目标），而非对同一目标连掷。 */
   multiSplit?: boolean;
+  /** 逐段选目标的关系限制。缺省允许重复，不限制目标间距。 */
+  segmentRule?: { distinct?: boolean; maxDistance?: number };
   /** 失手：一半伤害（未命中仍造成一半伤害；伤害掷骰后取半） */
   halfDamageOnMiss?: boolean;
 }

@@ -9,7 +9,8 @@ import {inspectDestination,retainedOpportunities,planProtection,type ProtectionC
 import {BranchHistory} from "./battle/BranchHistory";
 import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
 import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
-import { aimTargetSpec, beginPowerUse, powerAction, powerEntry, triggeredCost } from "./battle/powerEntry";
+import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
+import { beginPowerUse, powerAction, powerEntry, triggeredCost } from "./battle/powerEntry";
 import {forkTimeline,readBranches,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
 // 战斗引擎与交互保留；界面框架改为 六视图(遭遇/怪物/角色卡/万律/设置/导出) + 顶部操作栏 + 左导航。
@@ -499,6 +500,8 @@ export default function App() {
     attackerId: string;
     attack: AttackOption;
     targetIds: string[];
+    /** 临时瞄准顺序，每段一个目标。结算结果沿用各目标的 segments。 */
+    segmentTargets?: string[];
     rangeText: string;
     /** 目标词条是否强制包含全部（弹窗中不可取消勾选） */
     forced: boolean;
@@ -1943,14 +1946,21 @@ export default function App() {
     },
     [settings.auto.turn.actionBudget],
   );
+  const checkSegments = useCallback((attack: AttackOption, ids:string[], fresh?:ObjectTarget) =>
+    segmentViolation(segmentRule(attack),ids,id=>{
+      const obj = fresh?.id === id ? fresh : objects[id];
+      return obj ? {pos:{x:obj.x,y:obj.y},size:1} : combatants.find(c=>c.cid===id);
+    }),[combatants,objects]);
   const settleAttack = useCallback(
     (attacker: Combatant, attack: AttackOption, targetIds: string[], rangeText: string, anchorOverride?: Point, footprint?:Set<string>) => {
-      if (attack.multiRefs?.length && aimTargetSpec(attack).max > 1 && targetIds.length > 1) {
-        if (targetIds.length !== attack.multiHits) {
-          pushLog("请按原文选择同一目标，或为每段各选一个目标。","warn");
+      const segmentTargets = aimTargetSpec(attack).perSegment ? targetIds : undefined;
+      if (segmentTargets) {
+        if (segmentTargets.length !== attack.multiHits) {
+          pushLog("请为每一段指定目标。","warn");
           return;
         }
-        attack = {...attack, multiSplit:true};
+        targetIds = [...new Set(segmentTargets)];
+        rangeText = "已分配 "+segmentTargets.length+" 段攻击，共 "+targetIds.length+" 个目标。";
       }
       const forced = parseTargetSpec(attack.target).forced;
       // 批 2-4：掩护自动计算（近战/远程用攻击者中心；近程用起始格；区域用区域中心）
@@ -1958,7 +1968,7 @@ export default function App() {
       // P0-9：夹击 + 隐蔽（迷雾/隐形）
       const flankByTarget = flankForTargets(attacker, targetIds);
       const concealByTarget = concealForTargets(attacker,targetIds);
-      setPendingAttack({ manualDamage:attack.key.startsWith("pcp-") && attack.attack===null && !attack.attackVar?"0":undefined, footprint, anchor:anchorOverride, attackerId: attacker.cid, attack, targetIds, rangeText, forced, coverByTarget, flankByTarget, concealByTarget });
+      setPendingAttack({ segmentTargets, manualDamage:attack.key.startsWith("pcp-") && attack.attack===null && !attack.attackVar?"0":undefined, footprint, anchor:anchorOverride, attackerId: attacker.cid, attack, targetIds, rangeText, forced, coverByTarget, flankByTarget, concealByTarget });
       setAim(null);
       setAimSel([]);
       setAimArea(null);
@@ -1972,6 +1982,13 @@ export default function App() {
     const attacker = combatants.find((c) => c.cid === aim.attackerId);
     if (!attacker || !attacker.pos) return;
     const spec = aimTargetSpec(aim.attack);
+    if (spec.perSegment && spec.min === 1 && aimSel.length === 1) {
+      const ids = Array<string>(spec.max).fill(aimSel[0]);
+      const reason = checkSegments(aim.attack,ids);
+      if (reason) return window.alert(reason);
+      settleAttack(attacker,aim.attack,ids,"");
+      return;
+    }
     if (aimSel.length < spec.min) {
       pushLog(`【${aim.attack.name}】至少需要 ${spec.min} 个目标，继续点击。`, "warn");
       return;
@@ -1980,11 +1997,15 @@ export default function App() {
     const sharedDmg = pr.type === "close" || pr.type === "area";
     const rangeText = `已选 ${aimSel.length} 个目标（各目标独立掷攻击骰${sharedDmg ? "，共享伤害骰" : "与伤害骰"}）`;
     settleAttack(attacker, aim.attack, aimSel, rangeText, aimArea?.anchor, aimArea?.cells);
-  }, [aim, aimSel, aimArea, combatants, pushLog, settleAttack]);
+  }, [aim, aimSel, aimArea, combatants, pushLog, settleAttack, checkSegments]);
 
   // 目标清单条：移除一个已选目标（点已选目标=取消选中的快捷入口）
   const onRemoveAimSel = useCallback(
-    (cid: string) => {
+    (cid: string, fromSegment?:number) => {
+      if (fromSegment !== undefined) {
+        setAimSel(prev=>prev.slice(0,fromSegment));
+        return;
+      }
       if(aimArea?.candidates?.includes(cid)){
         setAimSel(prev=>prev.includes(cid)?prev.filter(id=>id!==cid):[...prev,cid]);
         return;
@@ -2015,6 +2036,14 @@ export default function App() {
       const pr = parseRange(aim.attack.range);
       const blocked = new Set(obstacles);
       const spec = aimTargetSpec(aim.attack);
+      const pickSegment = (id:string, obj?:ObjectTarget) => {
+        const ids = [...aimSel,id];
+        const reason = checkSegments(aim.attack,ids,obj);
+        if (reason) return window.alert(reason);
+        if (obj && !objects[id]) setObjects(prev=>({...prev,[id]:obj}));
+        if (ids.length === spec.max) settleAttack(attacker,aim.attack,ids,"");
+        else setAimSel(ids);
+      };
 
       if (pr.type === "none") {
         pushLog(`无法解析射程【${aim.attack.range}】，请检查威能射程描述。`, "warn");
@@ -2060,7 +2089,7 @@ export default function App() {
             const reason=recheckAttack(aim.attack.range,attacker,{pos:{x,y},size:1},line);
             if(reason){pushLog("物体不可攻击："+reason,"warn");return;}
             const oid = objectIdOf(kind, x, y);
-            if (!objects[oid]) {
+            if (!spec.perSegment && !objects[oid]) {
               // 首次点选：按物体属性表定值创建（DM 可后续在数据栏调整）
               const d = OBJECT_DEFAULTS[kind];
               setObjects((prev) => ({
@@ -2073,6 +2102,7 @@ export default function App() {
               pushLog(`${obj.name} (${x + 1},${y + 1}) 已被破坏。`, "warn");
               return;
             }
+            if (spec.perSegment) return pickSegment(oid,obj);
             if (aimSel.includes(oid)) {
               setAimSel((prev) => prev.filter((id) => id !== oid));
               pushLog(`${obj.name} (${x + 1},${y + 1}) 已从目标列表移除。`, "normal");
@@ -2139,6 +2169,7 @@ export default function App() {
           pushLog(specHint, "warn");
           return;
         }
+        if (spec.perSegment) return pickSegment(target.cid);
         if (spec.max >= 2) {
           if (aimSel.includes(target.cid)) {
             // 点击已选目标 = 取消选中（toggle，误点可直接恢复）
@@ -2291,7 +2322,7 @@ export default function App() {
       setAimArea({ anchor:center, cells: acells, label: `区域爆发 ${pr.areaSize ?? pr.dist}` });
       pushLog(`已确定区域，点击区域内的目标生物（目标词条：${aim.attack.target}）。`, "normal");
     },
-    [manual, onRemoveAimSel, turnOrder, turnIndex, aim, aimOrigin, aimArea, aimSel, combatants, obstacles, chasm, water, mapCols, mapRows, occupantAt, pushLog, settleAttack, difficult, paySlot, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, round, objects, writeEconomy],
+    [manual, checkSegments, onRemoveAimSel, turnOrder, turnIndex, aim, aimOrigin, aimArea, aimSel, combatants, obstacles, chasm, water, mapCols, mapRows, occupantAt, pushLog, settleAttack, difficult, paySlot, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, round, objects, writeEconomy],
   );
 
   const paintTerrain = useCallback(
@@ -4666,6 +4697,14 @@ export default function App() {
     }
     if (targets.length !== job.attack.targets.length) pushLog("借机后已排除失效目标，保留其余目标的原骰值。","warn");
     const ids=targets.map(t=>t.cid);
+    if (pendingAttack.segmentTargets) {
+      const reason = checkSegments(job.attack.attack,ids);
+      if (reason) {
+        pushTurnLog("借机后复核 · "+reason,"warn","interrupt",actor.cid);
+        resolveAttackBody(job.attack,true);
+        return;
+      }
+    }
     const coverByTarget=coverForTargets(actor,job.attack.attack,ids,pendingAttack.anchor);
     const flankByTarget=flankForTargets(actor,ids);
     const concealByTarget=concealForTargets(actor,ids);
@@ -4682,7 +4721,7 @@ export default function App() {
     }
     resolveAttackBody({...job.attack, targets});
 
-  }, [pendingOA, pendingAttack, combatants, objects, obstacles, coverForTargets,flankForTargets,concealForTargets,resolveAttackBody, pushLog, pushTurnLog, commitUndo]);
+  }, [pendingOA, pendingAttack, checkSegments, combatants, objects, obstacles, coverForTargets,flankForTargets,concealForTargets,resolveAttackBody, pushLog, pushTurnLog, commitUndo]);
 
   const reviewed=useRef(new WeakSet<object>());
   function manualPlan(row:ManualEntry,id:string){
@@ -4781,6 +4820,14 @@ export default function App() {
         setPendingAttack(null);
         return;
       }
+      if (pendingAttack.segmentTargets && !pendingAttack.review) {
+        const reason = checkSegments(pendingAttack.attack,pendingAttack.segmentTargets);
+        if (reason) {
+          window.alert(reason);
+          setPendingAttack(null);
+          return;
+        }
+      }
       if(pendingAttack.review){
         if(reviewed.current.has(pendingAttack))return;
         reviewed.current.add(pendingAttack);
@@ -4836,7 +4883,7 @@ export default function App() {
       }
       resolveAttackBody(r);
     },
-    [armPower,pendingAttack, combatants, settings, mapCols, mapRows, obstacles, applyOaTo, resolveAttackBody, filterTriggersByEconomy, pushLog, beginUndo, snapBefore, patchCombatant, round, pushTurnLog],
+    [armPower,checkSegments,pendingAttack, combatants, settings, mapCols, mapRows, obstacles, applyOaTo, resolveAttackBody, filterTriggersByEconomy, pushLog, beginUndo, snapBefore, patchCombatant, round, pushTurnLog],
   );
 
   /** 批 2-3：借机结算条回调——应用（结算伤害 + 继续原动作）/ 跳过（DM 裁决，继续原动作）/ 取消（放弃原动作） */
@@ -5454,8 +5501,8 @@ export default function App() {
       setMovePreview(null);
       setPendingPlace(null);
       setSceneToolState(null);
-      if (entry.kind === "reference" && aimTargetSpec(attack).max > 1) {
-        pushLog(`【${attack.name}】${attacker.rosterHidden ? "" : attack.effectText} 请 DM 核对目标及距离限制，每段各选一个目标${attack.multiSplit ? "。" : "，允许集中时选一个后点确认。"}`, "normal");
+      if (aimTargetSpec(attack).perSegment) {
+        pushLog(`【${attack.name}】${attacker.rosterHidden ? "" : attack.effectText} 请按攻击段序点击目标。`, "normal");
       } else {
         pushLog(`选中威能【${attack.name}】：在地图上点击目标（点击攻击者自身可取消瞄准）。`, "normal");
       }
@@ -7319,6 +7366,7 @@ export default function App() {
             }
           }}
           review={pendingAttack.review}
+          segmentTargets={pendingAttack.segmentTargets}
           attacker={combatants.find((c) => c.cid === pendingAttack.attackerId)!}
           attack={pendingAttack.attack}
           targets={pendingAttack.targetIds

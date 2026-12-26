@@ -13,7 +13,7 @@ export type PlannedAttack = AttackOption & { segRefs?: SegStats[] };
 // UI implementation limits, independent of combat rules. Never truncate a power.
 const maxSegments = 1000;
 const maxChecks = 10000;
-function validCount(n:number) {
+export function validCount(n:number) {
   return Number.isSafeInteger(n) && n >= 1 && n <= maxSegments;
 }
 export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:number):PlannedAttack | string {
@@ -62,6 +62,35 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
   if (!first) return "引用攻击为空。";
   return {...attack, range:attack.range || (sameRange ? first.range : ""), attack:first.attack, defense:first.defense, damageExpr:first.damageExpr,
     critExpr:first.critExpr, damageType:first.damageType, multiCond:false, multiHits:count, segRefs};
+}
+
+/** 给每个目标分配原始段下标。复核只删失效目标，不把空出的段转给他人。 */
+export function assignedSlots(ids: readonly string[], count:number, order:readonly string[],
+  previous?: readonly {cid:string; segments?:readonly {n:number}[]}[]) {
+  if (order.length !== count || !validCount(count)) return null;
+  const slots = new Map(ids.map(cid=>[cid,[] as number[]]));
+  if (slots.size !== ids.length || !ids.length) return null;
+  for (const [index,cid] of order.entries()) {
+    const row = slots.get(cid);
+    if (!row && !previous) return null;
+    row?.push(index);
+  }
+  for (const row of slots.values()) if (!row.length) return null;
+  if (previous) {
+    if (previous.length !== ids.length || new Set(previous.map(t=>t.cid)).size !== ids.length) return null;
+    for (const t of previous) {
+      const row = slots.get(t.cid);
+      if (!row || !t.segments || row.length !== t.segments.length ||
+        t.segments.some((s,i)=>s.n !== row[i]+1)) return null;
+    }
+  }
+  return slots;
+}
+
+/** 每个已分配段只生成一个预掷位置，按原始段序读取，跳过已失效的段。 */
+export function segmentDice(slots: ReadonlyMap<string,readonly number[]>) {
+  return Array.from(slots).flatMap(([cid,indices])=>indices.map(index=>({cid,index})))
+    .sort((a,b)=>a.index-b.index);
 }
 
 /** 借机后只剔除目标，不将空出的攻击段转给其他人。 */

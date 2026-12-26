@@ -7,8 +7,10 @@ import assert from 'node:assert/strict'
 const {chromium}=createRequire(import.meta.url)('../.workbuddy/tools/ui-test/node_modules/playwright-core')
 const classes=JSON.parse(readFileSync('public/data/creature-class.json','utf8'))
 const cases=[
-  ['MM2','战弩手',0,0,['双重射击',10,true]], ['MM1','大地泰坦',0,0,['双重攻击',32,false]],
-  ['MM3','火巨人炎舞者',0,0,['双重攻击',18,true]], ['MM3','暗影弩手'], ['MM1','巴布魔'], ['MM3','铁石石像鬼'],
+  ['MM2','战弩手',0,0,{title:'双重射击',damage:10,split:true,distinct:true,distance:5,recharge:true}],
+  ['MM1','大地泰坦',0,0,{title:'双重攻击',damage:32,split:false}],
+  ['MM1','大地泰坦',0,0,{title:'双重攻击',damage:32,split:true}],
+  ['MM3','火巨人炎舞者',0,0,{title:'双重攻击',damage:18,split:true,distinct:true}], ['MM3','暗影弩手'], ['MM1','巴布魔'], ['MM3','铁石石像鬼'],
   ['MM2','星羽蛇',7,5], ['MM2','食魔者',4,2], ['MM2','战弩手',4,3], ['MM2','神佣兵刽子手',4,4],
   ['MM1','变形怪潜伏者'], ['MM2','霸天使'], ['MM1','地精兽骑兵'], ['MM1','深狱炼魔'], ['MM1','深渊剔骨魔'],
 ]
@@ -62,9 +64,12 @@ async function verify(monster,count,actions,reference){
     ac:16,ref:20,fort:20,will:20,init:-20,initResult:null,speed:6,conditions:[],pos:{x:name==='深狱炼魔'?10:4,y:3},attacks:[]}
   if(name==='巴布魔')target.pos.x=10
   const targets=[target]
-  if(reference?.[2]){
-    if(name==='战弩手')target.pos.x=7
-    targets.push({...target,cid:'test2',name:'副靶',pos:{x:target.pos.x,y:4}})
+  // 泰坦的木靶每包抗力 3，只有逐段扣减才会累计减免 6 点。
+  if(reference && !reference.split)target.resistances={all:3}
+  if(reference?.split){
+    if(reference.distance)target.pos.x=6
+    targets.push({...target,cid:'test2',name:'副靶',pos:{x:target.pos.x,y:target.pos.y+(reference.distance??1)}})
+    if(reference.distance)targets.push({...target,cid:'test3',name:'远靶',pos:{x:6,y:9}})
   }
   const data={version:1,combatants:targets,map:{cols:12,rows:10},turnOrder:[],round:1,turnIndex:0,phase:'setup'}
   await page.locator('input[accept=".json,application/json"]').first().setInputFiles({name:'木靶.enc.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})
@@ -135,7 +140,7 @@ async function verify(monster,count,actions,reference){
     assert.deepEqual(await state(),before)
   }
   if(reference){
-    const [title,damage,split]=reference
+    const {title,damage,split,distinct,distance,recharge}=reference
     const p=ability(title)
     assert.equal(p.attack,null)
     assert.equal(p.multiRefs.reduce((n,r)=>n+r.count,0),2)
@@ -144,12 +149,30 @@ async function verify(monster,count,actions,reference){
       await page.locator('.es-aim-bar').waitFor()
       await page.evaluate(()=>{window.rng=Math.random; Math.random=()=>.55})
       await token(target.name).click()
-      if(split)await token('副靶').click()
-      else await page.locator('.es-aim-confirm').click()
+      const bar=page.locator('.es-aim-bar')
+      assert.match(await bar.innerText(),/第 2\/2 段/)
+      if(split){
+        const reject=async(label,reason)=>{
+          await token(label).click()
+          assert.match(dialogs.shift(),reason)
+          assert.equal(await page.locator('.es-settle-apply').count(),0)
+          assert.equal(await bar.locator('.es-aim-confirm').count(),0)
+          assert.equal(await bar.locator('.es-aim-chip').count(),1)
+          assert.match(await bar.locator('.es-aim-chip').innerText(),/木靶/)
+        }
+        if(distinct)await reject(target.name,/原文要求不同目标/)
+        if(distance)await reject('远靶',/相距 6 格，超过 5 格/)
+        await token('副靶').click()
+      }else await token(target.name).click()
       await page.locator('.es-settle-apply').waitFor()
       await page.evaluate(()=>{Math.random=window.rng;delete window.rng})
       const seg=page.locator('.es-settle-seg')
       assert.equal(await seg.count(),2)
+      assert.deepEqual(await seg.locator('b:first-child').allTextContents(),['1','2'])
+      await page.locator('.es-settle-drawer-btn').click()
+      const audit=page.locator('.es-settle-drawer details').filter({has:page.getByText('骰值记录',{exact:true})})
+      assert.equal(await audit.locator('div').filter({hasText:/攻击 ·/}).count(),2)
+      await page.locator('.es-settle-drawer-btn').click()
       assert.deepEqual(await seg.locator('i:first-of-type').allTextContents(),['d20 12','d20 12'])
     }
     await aim()
@@ -161,13 +184,18 @@ async function verify(monster,count,actions,reference){
     const after=await state()
     assert.equal(after.depth,before.depth+1)
     assert.deepEqual(after.budget,{...before.budget,standard:false})
-    assert.deepEqual(after.uses,name==='战弩手'?{[p.key]:1}:{})
+    assert.deepEqual(after.uses,recharge?{[p.key]:1}:{})
     assert.equal(after.record.key,p.key)
     assert.equal(after.record.outcome,'resolved')
-    assert.deepEqual(after.record.targets,targets.map(t=>t.cid))
-    for(const t of targets)assert.equal(after.combatants.find(c=>c.cid===t.cid).hp,t.hp-damage*(split?1:2))
+    const order=split?['test1','test2']:['test1','test1']
+    assert.deepEqual(after.record.targets,[...new Set(order)])
+    for(const t of targets){
+      const hits=order.filter(cid=>cid===t.cid).length
+      assert.equal(after.combatants.find(c=>c.cid===t.cid).hp,t.hp-(damage-(t.resistances?.all??0))*hits)
+    }
     const dice=after.dice.filter(([kind])=>kind==='攻击')
-    for(const n of [1,2])assert.ok(dice.some(([,cid,i])=>cid===targets[split?n-1:0].cid && i===n))
+    assert.deepEqual(dice,order.map((cid,i)=>['攻击',cid,i+1]))
+    assert.deepEqual(after.dice.filter(([kind])=>kind==='伤害'),order.map((cid,i)=>['伤害',cid,i+1]))
     console.log(name,title,'结算两段，攻击骰履历',dice)
     await reload(after)
     await page.keyboard.press('Control+z')

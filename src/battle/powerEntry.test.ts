@@ -2,7 +2,8 @@ import {expect, it, vi} from "vitest";
 import {planAttack} from "../attackPlan";
 import type {AttackOption} from "../types";
 import {paidUses, PowerDeclarations} from "./declaration";
-import {aimTargetSpec, beginPowerUse, powerAction, powerEntry} from "./powerEntry";
+import {aimTargetSpec} from "./segmentTargets";
+import {beginPowerUse, powerAction, powerEntry} from "./powerEntry";
 import {freshActionBudget} from "./resolve";
 
 const base = {key:"base", name:"刺击", attack:0, defense:"ac", damageExpr:"1d6",

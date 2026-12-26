@@ -2,7 +2,7 @@ import ManualAttack,{ResponseList,tokenName} from "./battle/ManualAttack";
 import {loadPowers,responseOptions,responseUnavailable,type PowerBook,type ResponsePick} from "./battle/manualResponses";
 import {damagePackets,sumDamage} from "./battle/damagePackets";
 import { referencedPlan, withSegmentDamage, submittedParts } from "./attackDamagePreview";
-import {splitSlots, planAttack, type PlannedAttack, type SegStats} from "./attackPlan";
+import {assignedSlots, segmentDice, splitSlots, planAttack, type PlannedAttack, type SegStats} from "./attackPlan";
 import { recoverAttack } from "./rollBranches";
 // 攻击结算条（底部固定、非模态，替代弹窗）——批1 核心 UI：
 // 默认态只显示「目标 | d20+攻加+调整 → 总计 vs 防御 | 命中/未命中/重击/失手 | 伤害」+ 一个「应用」按钮；
@@ -143,6 +143,7 @@ type ResponseContext=Pick<import("react").ComponentProps<typeof ManualAttack>,"c
 interface Props {
   responses?:ResponseContext;
   review?:AttackResolution;
+  segmentTargets?: readonly string[];
   attacker: Combatant;
   attack: AttackOption;
   /** 瞄准点选计算出的受影响目标（近战/远程为单目标） */
@@ -196,7 +197,7 @@ export default function AttackDialog(props:Props) {
 }
 
 const emptyMap={};
-function AttackPanel({ responses,review, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption}) {
+function AttackPanel({ responses,review, segmentTargets, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption}) {
   const A = auto.attack;
   const showDefense=(cid:string,n:number)=>targets.some(c=>c.cid===cid && c.rosterHidden)?"—":n;
   // 任一关键环节关闭自动 → 本次默认进手动模式（结算条展开输入项）；「本次手动」按钮也可随时切入
@@ -269,7 +270,19 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
     if (workingAttack.multiCond && (review ? !review.targets.some(t=>t.segments?.length) : checked.size !== 1)) return 1;
     return mh;
   }, [isEffect, workingAttack, checked, review]);
-  const slot = useMemo(()=>splitSlots(review?.targets,effHits),[review,effHits]);
+  const allocation = useMemo(()=>{
+    if (segmentTargets) return assignedSlots(targets.map(t=>t.cid),effHits,segmentTargets,review?.targets);
+    if (effHits <= 1 || !attack.multiSplit) return undefined;
+    const slot = splitSlots(review?.targets,effHits);
+    if (!slot) return null;
+    const rows = new Map<string,number[]>();
+    for (const [i,target] of targets.entries()) {
+      const index = slot(target.cid,i);
+      if (index >= effHits) return null;
+      rows.set(target.cid,[index]);
+    }
+    return rows;
+  },[segmentTargets,targets,effHits,review,attack.multiSplit]);
 
   /** 每段统计（effHits>1 时生效）：引用多重取各段引用数据；同威能多次各段同统计 */
   const segPlan = useMemo<SegStats[] | null>(() => {
@@ -302,19 +315,17 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
     const r: Record<string, TargetRoll> = {};
     const maxHits = workingAttack.multiHits ?? 1;
     const seg: Record<string, TargetRoll[]> = {};
-    for (const c of targets) {
-      const d = initialFace(attackKey(c.cid));
-      if(d!==undefined)
-      r[c.cid] = { roll:d, isCrit:d===20, isFumble:d===1 };
-      if (maxHits > 1) {
-        const arr: TargetRoll[] = [];
-        for (let i = 0; i < maxHits; i++) {
-          const sd = initialFace(attackKey(c.cid,i+1));
-          if(sd===undefined)continue;
-          arr[i]={roll:sd,isCrit:sd===20,isFumble:sd===1};
-        }
-        seg[c.cid] = arr;
-      }
+    const roll = (cid:string,i:number) => {
+      const d = initialFace(attackKey(cid,i+1));
+      if (d === undefined) return;
+      const face = {roll:d,isCrit:d===20,isFumble:d===1};
+      if (i===0) r[cid]=face;
+      if (maxHits>1) (seg[cid] ??= [])[i]=face;
+    };
+    if (allocation) {
+      for (const {cid,index} of segmentDice(allocation)) roll(cid,index);
+    } else if (allocation !== null) {
+      for (const c of targets) for (let i=0; i<maxHits; i++) roll(c.cid,i);
     }
     setRolls(r);
     if (maxHits > 1) setSegRolls(seg);
@@ -338,14 +349,10 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
         const totalMod=byTarget[ti].total+effectAtkMod;
         // 多重攻击：逐段独立掷骰
         if (effHits > 1 && segPlan) {
-          // 批 5：分目标多重攻击（multiSplit）：「对一个目标做一次X攻击，且对另一个目标做一次Y攻击」
-          // 第 i 个被选中的目标只结算第 i 段（第 i 段打第 i 个目标）；目标数超过段数的多余目标不参与段结算。
-          const split = workingAttack.multiSplit === true;
-          const splitOffset = split ? (slot?.(c.cid,ti) ?? effHits) : 0;
-          const splitPlan = split ? segPlan.slice(splitOffset, splitOffset + 1) : segPlan;
-          const segments: AttackSegment[] = splitPlan
-            .map((sp, si): AttackSegment | null => {
-              const gi = si + splitOffset;
+          const indices = allocation === undefined ? segPlan.map((_,i)=>i) : allocation?.get(c.cid) ?? [];
+          const segments: AttackSegment[] = indices
+            .map((gi): AttackSegment | null => {
+              const sp = segPlan[gi];
               const r = segRolls[c.cid]?.[gi];
               const rollVal = r?.roll;
               if (rollVal === undefined) return null; // 手动模式尚未填 d20
@@ -416,7 +423,7 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
         };
       })
       .filter((t): t is TargetResolution => t !== null);
-  }, [isEffect, targets, checked, rolls, bonus, byTarget, effectAtkMod, attack.defense, hitOverride, effHits, segPlan, slot, segRolls, segHitOverride, workingAttack, A.critFail, attacker, rangeType]);
+  }, [isEffect, targets, checked, rolls, bonus, byTarget, effectAtkMod, attack.defense, hitOverride, effHits, segPlan, allocation, segRolls, segHitOverride, workingAttack, A.critFail, attacker, rangeType]);
 
   const hitTargets = useMemo(() => targetResults.filter((t) => t.hit), [targetResults]);
   // 命中键（含多段逐段命中状态）：作为自动伤害骰的触发依赖
@@ -635,14 +642,10 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
     }
   }
   const missingAmount=[...amounts.values()].some(v=>!/^[0-9]+$/.test(v.trim()) || !Number.isSafeInteger(Number(v)));
-  const invalidSlots = !!review && effHits > 1 && workingAttack.multiSplit === true &&
-    (!slot || targets.some(c=>checked.has(c.cid) && slot(c.cid,0)>=effHits));
-  const incomplete = invalidSlots || missingAmount || !isEffect && targets.filter(c=>checked.has(c.cid)).some((c,i)=>{
+  const invalidSlots = allocation === null;
+  const incomplete = invalidSlots || missingAmount || !isEffect && targets.filter(c=>checked.has(c.cid)).some(c=>{
     if(effHits===1)return !rolls[c.cid];
-    if(workingAttack.multiSplit){
-        const index=slot?.(c.cid,i);
-        return index===undefined || (index<effHits && !segRolls[c.cid]?.[index]);
-      }
+    if(allocation) return allocation.get(c.cid)!.some(index=>!segRolls[c.cid]?.[index]);
     return segPlan?.some((_,j)=>!segRolls[c.cid]?.[j]);
   });
   const apply = () => {
@@ -1180,12 +1183,10 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
             <select aria-label="重掷采用规则" value={take} onChange={e=>setTake(e.target.value as Take)}>
               <option value="new">使用新骰</option><option value="higher">取高</option><option value="lower">取低</option>
             </select>
-            {targets.filter(c=>checked.has(c.cid)).map((c,i)=>{
-              const split=effHits>1 && workingAttack.multiSplit;
-              const index=slot?.(c.cid,i) ?? effHits;
-              if(split && index>=effHits)return null;
-              return Array.from({length:split?1:effHits},(_,j)=>{
-                const n=split?index+1:j+1;
+            {targets.filter(c=>checked.has(c.cid)).map(c=>{
+              const indices = allocation === undefined ? Array.from({length:effHits},(_,i)=>i) : allocation?.get(c.cid) ?? [];
+              return indices.map(index=>{
+                const n=index+1;
                 const k=attackKey(c.cid,n);
                 const v=book.current(k)?.total;
                 const options=audit.filter(e=>e.key===k);
@@ -1231,7 +1232,7 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
           {targets.length > 1 && (
             <div className="es-settle-drawer-col">
               <div className="es-settle-drawer-title">
-                {locked ? "影响目标（强制词条已自动全勾，可排除个别）" : "影响目标（可取消勾选排除）"}
+                {allocation ? "已分配各段目标，取消后可重新选择" : locked ? "影响目标（强制词条已自动全勾，可排除个别）" : "影响目标（可取消勾选排除）"}
               </div>
               <div className="es-settle-targets">
                 {targets.map((c) => {
@@ -1239,7 +1240,7 @@ function AttackPanel({ responses,review, attacker, originalAttack, attack, targe
                   const res = targetResults.find((t) => t.cid === c.cid);
                   return (
                     <label key={c.cid} className={"es-area-target" + (on ? " on" : "")}>
-                      <input type="checkbox" checked={on} onChange={() => toggleTarget(c.cid)} />
+                      <input type="checkbox" checked={on} disabled={!!allocation} onChange={() => toggleTarget(c.cid)} />
                       <span className="es-area-t-name">{c.name}</span>
                       <span className="es-area-t-def">
                         {!isEffect && res
