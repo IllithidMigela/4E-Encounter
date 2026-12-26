@@ -58,7 +58,7 @@ export default function PanelWindow({ kind }: Props) {
 
   /** 详情面板（怪物 / 角色）：所有动作都发 cid，主窗口按 cid 落在同一只棋子上 */
   const detailPane = (c: Combatant | null, emptyText: string) => (
-    <TokenSidePanel combatants={snap.combatants}
+    <TokenSidePanel round={snap.round} combatants={snap.combatants}
       c={c}
       sceneTool={c ? null : snap.sceneTool}
       emptyText={emptyText}

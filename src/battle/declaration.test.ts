@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { paymentIntact, type PowerRecord, PowerDeclarations, powerPayment, planTriggeredUses } from "./declaration";
+import { paidUses, paymentIntact, type PowerRecord, PowerDeclarations, powerPayment, planTriggeredUses } from "./declaration";
 
 it.each(["每日","遭遇","充能 5–6"])("%s 宣告时扣次，中断无需等待伤害结算",freq=>{
   const ledger=new PowerDeclarations(), power={key:"a",freq}, intent={};
@@ -67,4 +67,18 @@ it.each(["opportunity","immediate"] as const)("提交时再次核对 %s，不扣
   expect(plan.charges.map(c=>c.cid)).toEqual(["b"]);
   expect(planTriggeredUses(items,actors,false,slot).charges).toHaveLength(2);
   expect(planTriggeredUses(items,actors,true,slot==="immediate"?"opportunity":"immediate").charges).toHaveLength(2);
+});
+
+it("轮限与充能同时检查，孤立重置任一项不能重复发动",()=>{
+  const power={key:"p",freq:"充能 5,6",roundLimit:1};
+  const ledger=new PowerDeclarations();
+  const payment=ledger.declare({},power,{},2);
+  if(payment.status!=="accepted")throw Error(payment.status);
+  const used=paidUses({},payment);
+  expect(used.p).toBe(1);
+  expect(powerPayment(power,used,3)).toMatchObject({status:"exhausted",scope:"frequency"});
+  expect(powerPayment(power,{...used,p:0},2)).toMatchObject({status:"exhausted",scope:"round"});
+  expect(powerPayment(power,{...used,p:0},3).status).toBe("accepted");
+  expect(powerPayment(power,{},2).status).toBe("accepted");
+  expect(powerPayment(power).status).toBe("exhausted");
 });

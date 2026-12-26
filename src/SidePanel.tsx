@@ -8,6 +8,7 @@ import { fmtMod, freqShortLabel, freqKindOf, freqLimitOf } from "./engine";
 import WikiStatBlock from "./WikiStatBlock";
 
 interface Props {
+  round?: number;
   c: Combatant;
   onPatch: (patch: Partial<Combatant>) => void;
   onApplyDamage: (n: number) => void;
@@ -37,7 +38,7 @@ function groupPowers(attacks: AttackOption[]): { kind: AttackKind; items: Attack
   return KIND_ORDER.filter((k) => g.has(k)).map((k) => ({ kind: k, items: g.get(k)! }));
 }
 
-export default function SidePanel({ c, onPatch, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onPreview, onSelectAttack, readOnly = false }: Props) {
+export default function SidePanel({ c, round, onPatch, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onPreview, onSelectAttack, readOnly = false }: Props) {
   const [dmg, setDmg] = useState("");
   const [showRaw, setShowRaw] = useState(false);
   const [editAttack, setEditAttack] = useState<string | null>(null);
@@ -192,7 +193,7 @@ export default function SidePanel({ c, onPatch, onApplyDamage, onApplyHeal, onUs
     <div className="estk">
       {isWiki ? (
         // ===== wiki 属性块：实时数据 + 可操作（数值编辑 / 威能瞄准 / 移除）=====
-        <WikiStatBlock onPreview={onPreview}
+        <WikiStatBlock round={round} onPreview={onPreview}
           c={c}
           onPatch={onPatch}
           onSelectAttack={onSelectAttack}

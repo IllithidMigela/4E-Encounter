@@ -15,7 +15,7 @@ export function previewPower(units:Combatant[],actor:Combatant,attack:AttackOpti
     row.note || row.bonus || !["命中","未命中","重击"].includes(row.result))return
   const target=units.find(c=>c.cid===row.cid)
   if(!target || target.rosterHidden)return
-  const payment=powerPayment(attack,actor.powerUses)
+  const payment=powerPayment(attack,actor.powerUses,moment.round)
   if(payment.status!=="accepted" || payment.count===undefined)return
   const binding=actor.attacks.filter(a=>a.key===attack.key)
   if(binding.length!==1 || JSON.stringify(binding[0])!==JSON.stringify(attack))return

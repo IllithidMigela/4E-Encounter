@@ -203,27 +203,6 @@ export function timedEffects(text: string, when?: "hit" | "miss", sourceName?: s
 /** 灵气回合触发句的句首前缀（用于排除通用治疗/持续伤害/标记等模式，由 17b 系灵气时点模式承接）。 */
 const AURA_TURN_PREFIX = /^(?:(?:此外|另外)[，,]?\s*)?(?:在该[^，。；]{0,12}?(?:处于)?重伤(?:期间|时)[,，]?\s*)?任何(?:进入(?:或(?:在)?(?:该|此)灵气内|该灵气或在其内)?|(?:在该灵气内|在此灵气内|在灵气内))(?:开始和结束回合|开始回合|开始其回合|结束其回合|结束回合)/;
 
-/** 为灵气 attack 应用效果语义化（领先块合并后重算 effectSpecs/coverage/unparsed）。 */
-function setAuraSpecs(opt: AttackOption, text: string): void {
-  opt.effectText = text;
-  const r = parsePowerEffects(text);
-  opt.effectSpecs = r.specs;
-  const manuals = r.specs.filter((s) => s.kind === "manual");
-  if (r.specs.length === 0) {
-    opt.coverage = "fully";
-    opt.unparsed = undefined;
-  } else if (manuals.length === 0) {
-    opt.coverage = "fully";
-    opt.unparsed = undefined;
-  } else if (manuals.length === r.specs.length) {
-    opt.coverage = "manual";
-    opt.unparsed = manuals.map((s) => s.raw);
-  } else {
-    opt.coverage = "partial";
-    opt.unparsed = manuals.map((s) => s.raw);
-  }
-}
-
 /** 单句 → EffectSpec 列表（一句可含多效果：推离并倒地 / 推离且晕眩等）；
  * 未匹配任何模式 → [manual]（DM 裁决）；纯伤害描述句 → []（伤害已由 damageExpr 结算） */
 export function matchEffectSentence(sentence: string): EffectSpec[] {
@@ -1101,8 +1080,8 @@ const KIND_ALIAS: Record<string, AttackKind> = {
   移动动作: "move",
   次要: "minor",
   次要动作: "minor",
-  借机: "immediate",
-  借机动作: "immediate",
+  借机: "opportunity",
+  借机动作: "opportunity",
   触发: "immediate",
   触发动作: "immediate",
   自由: "free",
@@ -1116,15 +1095,129 @@ const KIND_ALIAS: Record<string, AttackKind> = {
 /** 伤害表达式：NdM+偏 / NdM / N点伤害（批 4-4a-2：攻击线与紧凑格式共用） */
 const DAMAGE_EXPR_RE = /(\d+d\d+\s*[+-]\s*\d+|\d+d\d+|\d+\s*点伤害)/;
 
-/** 部分特性的正文首行被标成第二个标题。只接回紧邻空标题、以本卡为主语的未完句。 */
-function joinTraitLines(section: string, name: string): string {
-  return section.replace(
-    /(<div class="bold bg-power">[^<✦{}]+<\/div>\s*)<div class="bold bg-power">([^<✦{}。！？]+)<\/div>\s*(<div class="?description"?>)([^<。！？]+。<\/div>)/g,
-    (original, title, prefix, body, tail) => {
-      if (!name || !prefix.startsWith("该" + name) || !/[，；]/.test(prefix)) return original;
-      return title + body + prefix + tail;
-    },
-  );
+type MonsterAbility = {
+  source: NonNullable<AttackOption["monsterSource"]>;
+  headerHtml: string;
+  name: string;
+  desc: string;
+  kind: AttackKind;
+  freq: string;
+  roundLimit?: number;
+  trigger?: string;
+  usageReview?: string;
+};
+type MonsterBlock = { cls: string; inner: string; ability?: MonsterAbility; bodyOf?: MonsterAbility };
+
+function abilityHeader(headerHtml: string, section: string, ordinal: number, start: number, end: number): MonsterAbility {
+  const title = stripTags(headerHtml).replace(/^(?:\{\{[^}]*\}\}\s*)+/, "");
+  const parts = title.split("✦");
+  let name = parts[0].trim();
+  let freq = parts.slice(1).join("✦").trim();
+  let kind = KIND_BY_CATEGORY[section] ?? KIND_ALIAS[name] ?? "trait";
+  let trigger: string | undefined, roundLimit: number | undefined, usageReview: string | undefined;
+  const review = () => { usageReview = "请 DM 核对动作和使用限制：" + title; };
+  function limit(text: string) {
+    const m = /^(?:每|一|1)轮(?:限|最多)?([一二两三四五六七八九十\d]+)次$/.exec(text.replace(/\s/g, ""));
+    if (!m) return false;
+    const n = zhNum(m[1]) ?? Number(m[1]);
+    if (!Number.isSafeInteger(n) || n < 1 || (roundLimit && roundLimit !== n)) review();
+    else roundLimit = n;
+    return true;
+  }
+  // 同一括号中可混用逗号、分号。条件里的逗号不能拆成另一项动作。
+  const inline = /^(.+?)[（(]([^（）()]+)[）)](?:\s*[·•].*)?$/.exec(name);
+  if (inline) {
+    const fields = inline[2].split(/\s*[；;]\s*/);
+    const [action, ...constraints] = fields[0].trim().split(/\s*[，,]\s*/);
+    if (KIND_ALIAS[action]) {
+      name = inline[1].trim();
+      kind = KIND_ALIAS[action];
+      for (const field of constraints) if (!limit(field)) review();
+    } else if (/^(?:当|每当|若|在)/.test(fields[0]) || fields.length > 1 || /动作/.test(action)) {
+      name = inline[1].trim();
+      trigger = fields[0].trim();
+      kind = "trait";
+      review();
+    }
+    if (name === inline[1].trim()) {
+      for (const field of fields.slice(1)) {
+        if (limit(field)) continue;
+        if (freq || !field) review();
+        else freq = field;
+      }
+    }
+  }
+  const suffix = name.match(/[·•]\s*(每遭遇[一二两三四五六七八九十\d]+次)$/);
+  if (suffix && !freq) {
+    freq = suffix[1];
+    name = name.slice(0, suffix.index).trim();
+  }
+  // 分类式“随意（一轮一次）”与紧凑式“次要动作，一轮一次；随意”使用同一上限。
+  freq = freq.replace(/[（(]([^（）()]+)[）)]$/u, (raw, text) => limit(text) ? "" : raw).trim();
+  freq = freq.replace(/^每遭遇([一二两三四五六七八九十]+)次$/, (_, n) => "每遭遇" + zhNum(n) + "次");
+  if (/^灵气/.test(freq)) kind = "aura";
+  else if (freq && !/^(?:随意|遭遇|每日|每遭遇\d+次)$/.test(freq)) {
+    // 充能的具体条件仍由 DM 手动重置，不能把条件式轮限误作简单的一轮一次。
+    if (!/充能/.test(freq) || /(?:每|一|1)轮|每回合/.test(freq)) review();
+  }
+  if (kind === "trait" && !KIND_BY_CATEGORY[section] && (freq || roundLimit)) review();
+  return { headerHtml, name, freq, kind, trigger, roundLimit, usageReview, desc: "",
+    source: { ordinal, start, end, section } };
+}
+
+/** 解析器、编辑后的原文和侧栏使用同一组块。正文误用标题样式时先拼全句，再解析效果。 */
+export function monsterBlocks(raw: string): MonsterBlock[] {
+  const blocks: MonsterBlock[] = [];
+  // 有些原文的分类标签被另一分类拆开。识别行首残留的分类，不改写原文偏移。
+  const re = /(?:<div\b([^<>]*)>|^bg-category">)([\s\S]*?)<\/div>/gim;
+  re.lastIndex = raw.match(/^\s*<div[^>]*class\s*=\s*"?creature"?[^>]*>/i)?.[0].length ?? 0;
+  let m: RegExpExecArray | null, section = "", ordinal = 0;
+  let current: MonsterAbility | undefined;
+  let pending = "";
+  while ((m = re.exec(raw))) {
+    const cm = (m[1] ?? 'class="bg-category"').match(/class\s*=\s*(?:"([^"]*)"|([^\s>]+))/);
+    const cls = (cm?.[1] ?? cm?.[2] ?? "").trim();
+    const inner = m[2];
+    if (!cls && !inner.trim()) continue;
+    // 正文样式中的独立频率标题缺少可靠的动作分区。保留原文供裁决，不能并入前一招。
+    if (cls === "description" && /^[^。；：:<>]{1,32}·(?:随意|遭遇|充能)/.test(stripTags(inner))) {
+      current = undefined;
+    }
+    const block: MonsterBlock = { cls, inner };
+    if (cls.includes("bg-category")) section = stripTags(inner);
+    if (cls.includes("bg-power") && cls.includes("bold")) {
+      const a = abilityHeader(inner, section, ++ordinal, m.index, re.lastIndex);
+      const prefix = inner.replace(/^\s*(?:\{\{[^}]*\}\}\s*)+/, "");
+      const text = stripTags(prefix);
+      const prose = !inner.includes("✦") && !/[（(]/.test(text)
+        && (/[。！？]/.test(text) || (text.length > 10 && /[，；]|^(?:任何|在该|该|当|如果|若|所有)/.test(text)));
+      if (current && !current.desc && prose) {
+        (current.source.continuations ??= []).push(m.index);
+        current.source.end = re.lastIndex;
+        pending += prefix;
+        current.desc = stripTags(pending);
+        blocks.push({ cls: "description", inner: pending, bodyOf: current });
+        continue;
+      }
+      current = undefined;
+      // 技能等资料也可能套用粗体标题，保留在卡上。
+      if (a.name && !/^(?:(?:技能|阵营|语言|装备|附录)[：:]|触发(?:效果)?$|标准动作、|[^（]*，且.*）$)/.test(text) && !prose) {
+        current = block.ability = a;
+      }
+    } else if (cls === "description" && current) {
+      if (pending) {
+        blocks.pop();
+        block.inner = pending + inner;
+        current.desc = "";
+      }
+      block.bodyOf = current;
+      current.source.end = re.lastIndex;
+      current.desc = [current.desc, stripTags(block.inner)].filter(Boolean).join(" ");
+    } else current = undefined;
+    pending = "";
+    blocks.push(block);
+  }
+  return blocks;
 }
 
 /** 从单条怪物正文解析出 CombatantStats；返回 null 表示非属性块怪物（召唤生物/模板） */
@@ -1308,77 +1401,13 @@ export function parseCreature(entry: Entry): CombatantStats | null {
 
   if (stats.maxHp <= 0) return null;
 
-  // 4) 分区解析动作/特性
-  const sections = html.split(/<div class="bold font-size-h4 bg-category">/);
-  // 无 bg-category 的怪物（召唤兽/召唤型兵种等，批 4-4a-2）：整个 html 作为一个 section，块头自带动作类型标记
-  // 有些分册先列带动作标记的能力，最后才出现“边栏”。保留首段并跳过没有能力块的资料头。
-  const iterSections = sections.filter(section => section.includes('<div class="bold bg-power">'));
+  // 4) 与原文侧栏共用标题、正文边界。key 保留历史计次格式，来源序号独立于名称。
   const usedKeys = new Set<string>();
-  for (const section of iterSections) {
-    const catMatch = section.match(/^([^<]*?)<\/div>/);
-    const cat = catMatch ? stripTags(catMatch[1]) : "";
-    const kind = KIND_BY_CATEGORY[cat] ?? "standard";
-
-    const blockRe = /<div class="bold bg-power">([\s\S]*?)<\/div>([\s\S]*?)(?=<div class="bold bg-power">|$)/g;
-    let bm: RegExpExecArray | null;
-    // 批 6e：最近一次推送的灵气 attack（供续行块把拆分的效果句合并回去重算语义化）
-    let lastAura: AttackOption | null = null;
-    const blocks = kind === "trait" ? joinTraitLines(section, entry.name) : section;
-    while ((bm = blockRe.exec(blocks)) !== null) {
-      const headerHtml = bm[1];
-      const bodyHtml = bm[2];
-      const header = stripTags(headerHtml).replace(/^\s*\{\{[^}]*\}\}\s*/, "").trim();
-      if (!header) continue;
-
-      // 批 6e：灵气效果续行块（源数据把灵气效果句拆成「图标块句首 + description 句尾」两块，如
-      // 「<div class=bg-power>{{$:/dnd/images/aura}}任何在该灵气内…标记直到该X下回</div><div class=description>合结束。</div>」）
-      // 续行块 icon 可能是 aura 或 meleebasic 等（复用图标）；判定依据：含 wiki 图标模板、无✦频率、内容非动作名（长度>6）。
-      // 该块无✦频率（判定为续行）且不是独立攻击：把「句首(header) + 句尾(description)」合并回上一灵气块并重算语义化，否则跳过。
-      const inlineAction = /（(?:标准|次要|移动|触发|借机|自由|免费)(?:动作)?[；;）]/.test(header);
-      if (/\{\{\$:\/dnd\/images\/[a-z]+\}\}/.test(headerHtml) && !header.includes("✦") && header.length > 6 && !inlineAction && (lastAura || cat)) {
-        if (lastAura) {
-          const tailM = bodyHtml.match(/<div class="?description"?>([\s\S]*?)<\/div>/);
-          const tail = tailM ? stripTags(tailM[1]).trim() : "";
-          setAuraSpecs(lastAura, header + tail);
-        }
-        continue;
-      }
-
-      // 名称/类型 ✦ 频率；无 bg-category 的块头可能是「名称（标准；随意）」或「标准动作✦随意」
-      const parts = header.split("✦");
-      let name = parts[0].trim();
-      let freq = (parts[1] ?? "").trim();
-
-      // 威能描述块：兼容新旧两种属性写法（旧库 `class=description`，新库 `class="description"`）
-      const descMatch = bodyHtml.match(/<div class="?description"?>([\s\S]*?)<\/div>/);
-      let desc = descMatch ? stripTags(descMatch[1]) : "";
-      // 批 6e：把同块内紧随的灵气图标续行句首拼到 desc 之前（句首 + 句尾 = 完整效果句）
-      const auraContM = bodyHtml.match(/<div class="bold bg-power">\{\{\$:\/dnd\/images\/aura\}\}([\s\S]*?)<\/div>/);
-      if (auraContM) desc = stripTags(auraContM[1]).trim() + desc;
-
-      // 灵气
-      let attackKind: AttackKind = kind;
-      let rangeStr = "";
-      if (/^灵气/.test(freq)) {
-        attackKind = "aura";
-        rangeStr = freq;
-      }
-      // 无 bg-category 怪物块头补充：名称（类型；频率）→ 拆出动作类型；纯类型名块（标准动作✦随意）→ 类型即名称
-      const parenM = name.match(/^(.+?)（([^）]+)）(?:[·•].*)?$/);
-      if (parenM) {
-        const inner = parenM[2].split(/[；;]/).map((s) => s.trim());
-        if (inner[0] && KIND_ALIAS[inner[0]]) {
-          name = parenM[1].trim();
-          attackKind = KIND_ALIAS[inner[0]];
-          if (inner[1]) freq = inner[1];
-          if (/^灵气/.test(freq)) {
-            attackKind = "aura";
-            rangeStr = freq;
-          }
-        }
-      } else if (KIND_ALIAS[name]) {
-        attackKind = KIND_ALIAS[name];
-      }
+  for (const { ability } of monsterBlocks(html)) {
+      if (!ability) continue;
+      const { headerHtml, name, freq, desc, source, roundLimit } = ability;
+      let { kind: attackKind, usageReview } = ability;
+      let rangeStr = attackKind === "aura" ? freq : "";
 
       // 解析攻击行。攻加值可能是固定数字（近战1；+8 vs. AC），
       // 也可能是召唤兽依赖等级（近战1；你的等级 + 5 vs. AC）——后者无固定加值，标记 attackVar 让结算时手填。
@@ -1396,12 +1425,18 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         const timing = triggerAction.replace(/\s/g, "");
         if (/^(?:直觉|即时)(?:打断|中断|反应)$/.test(timing)) attackKind = "immediate";
         else if (timing === "无动作") attackKind = "none";
-        else attackKind = KIND_BY_CATEGORY[timing] ?? "immediate";
+        else if (KIND_BY_CATEGORY[timing]) attackKind = KIND_BY_CATEGORY[timing];
+        else usageReview = "触发动作时点待核对：" + triggerAction;
       }
       const attackText = action ? desc.slice(action.index! + action[0].length) : undefined;
-      const atkMatch = attackText === undefined
+      let atkMatch = attackText === undefined
         ? desc.match(/攻击：(.*?)\s*(你的等级\s*[+-]\s*\d+|[+-]\s*\d+)\s*vs\.?\s*(AC|强韧|反射|意志)/)
         : attackText.match(/^([^：:]*?)\s*(你的等级\s*[+-]\s*\d+|[+-]\s*\d+)\s*vs\.?\s*(AC|强韧|反射|意志)/);
+      // 紧凑主攻之后的失手等段落也可能含“攻击：”。保留先出现的主检定。
+      if (!action && atkMatch && /vs\.?\s*(AC|强韧|反射|意志)/.test(desc.slice(0,atkMatch.index))) {
+        atkMatch = null;
+        usageReview = "正文中有多个检定，请 DM 核对触发和使用条件";
+      }
       if (atkMatch) {
         const rangeTarget = atkMatch[1].trim();
         const rm = rangeTarget.match(/^([^\（(]+)/);
@@ -1420,9 +1455,11 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         const cRe = desc.match(/^([^，。]*?)?(?:；|;)?\s*([+-]\s*\d+)\s*vs\.?\s*(AC|强韧|反射|意志)/);
         if (cRe) {
           const prefix = (cRe[1] ?? "").trim();
-          const rm = prefix.match(/(触及|近程爆发|近程冲击|近程|远程|区域|近战)\s*\d+/);
-          if (rm) rangeStr = rm[0].replace(/\s+/g, "");
-          if (!rangeStr && prefix && /目标|生物|敌人/.test(prefix)) target = prefix;
+          const rm = prefix.match(/(触及|近程爆发|近程冲击|近程|远程|射程|区域|近战)\s*\d+/);
+          if (rm) rangeStr = rm[0].replace(/\s+/g, "").replace(/^触及/, "近战");
+          const specified = prefix.match(/以([^；;]+)为目标/);
+          if (specified) target = specified[1];
+          else if (!rangeStr && prefix && /目标|生物|敌人/.test(prefix)) target = prefix;
           attack = parseInt(cRe[2].replace(/\s+/g, ""), 10);
           defense = DEFENSE_MAP[cRe[3]] ?? "ac";
           const dm = desc.match(DAMAGE_EXPR_RE);
@@ -1463,7 +1500,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       const seg = parseSegments(desc);
 
       // 触发条件（「触发：」段，到「攻击：/效果：」前为止；借机/即时反应/中断威能）
-      let trigger: string | undefined;
+      let trigger = ability.trigger;
       const tm = action
         ? desc.match(/触发[：:]([\s\S]*?)(?=(?:攻击|效果|要求|需求)\s*(?:[（(][^）)]*[）)])?\s*[：:]|$)/)
         : desc.match(/触发：([\s\S]*?)(?=(?:攻击(?:（[^）]*）)?：|效果(?:（[^）]*）)?：|$))/);
@@ -1623,9 +1660,16 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         attackKind = "standard";
       }
 
+      if (attackKind === "trait" && attack !== null)
+        usageReview ??= "特性中有检定，发动条件和动作请 DM 裁决";
+      if (!freq && !triggerAction && attackKind !== "trait" && attackKind !== "aura")
+        usageReview ??= "未标明独立使用频率，请 DM 核对";
       const opt: AttackOption = {
         key,
         name,
+        monsterSource: source,
+        roundLimit,
+        usageReview,
         kind: attackKind,
         triggerAction,
         range: rangeStr || (attack !== null ? "近战1" : ""),
@@ -1646,7 +1690,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         damageType,
         forcedDist,
         effectSpecs,
-        coverage: triggerAction && coverage === "fully" ? "partial" : coverage,
+        coverage: usageReview ? "manual" : triggerAction && coverage === "fully" ? "partial" : coverage,
         unparsed,
         multiHits,
         multiCond: multiCond || undefined,
@@ -1656,8 +1700,6 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         critExpr: critExpr || undefined,
       };
       stats.attacks.push(opt);
-      if (attackKind === "aura") lastAura = opt;
-    }
   }
 
   fixCreatureXP(stats);

@@ -18,6 +18,7 @@ import "../4ebuild/sheet.css";
 import "../4ebuild/sheet-glance.css";
 
 interface Props {
+  round?: number;
   combatants: Combatant[];
   c: Combatant | null;
   sceneTool: TerrainTool;
@@ -50,7 +51,7 @@ const SCENE_RULE_KW: Record<string, string> = {
   dark: "黑暗",
 };
 
-export default function TokenSidePanel({ combatants, c, sceneTool, onPatch, onPatchCid, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onHoverAttack, onSelectAttack, onOpenCharacter, onOpenRules, emptyText }: Props) {
+export default function TokenSidePanel({ combatants, round, c, sceneTool, onPatch, onPatchCid, onApplyDamage, onApplyHeal, onUseSurge, onRemove, onSetAttacks, onHoverAttack, onSelectAttack, onOpenCharacter, onOpenRules, emptyText }: Props) {
   /** 棋子栏顶部改名：内联编辑当前棋子名字（PC 同时同步速览角色名） */
   const [editCid,setEditCid] = useState<string>();
   const hoverRef=useRef(onHoverAttack);
@@ -196,7 +197,7 @@ export default function TokenSidePanel({ combatants, c, sceneTool, onPatch, onPa
             </button>
           )}
           {/* 操作/编辑已并入全屏详情页（战斗数据栏「详情」按钮），不再单列动态数据表 */}
-          <SidePanel onPreview={preview}
+          <SidePanel round={round} onPreview={preview}
             c={c}
             onPatch={onPatch}
             onApplyDamage={onApplyDamage}

@@ -8,14 +8,16 @@
 //  - 标题行右侧提供移除参战者按钮
 import { useMemo, useState } from "react";
 import type { AttackOption, Combatant } from "./types";
-import { freqKindOf, freqLimitOf, freqShortLabel } from "./engine";
+import { monsterBlocks, stripTags } from "./monsterParse";
+import { powerPayment } from "./battle/declaration";
+import { freqKindOf, freqShortLabel } from "./engine";
 
 interface TitleBlock { type: "title"; cells: string[] }
 interface SubtitleBlock { type: "subtitle"; cells: string[] }
 interface StatBlock { type: "stat"; cells: string[] }
 interface CatBlock { type: "category"; text: string }
-interface PowerBlock { type: "power"; html: string; canAttack: boolean }
-interface DescBlock { type: "desc"; html: string }
+interface PowerBlock { type: "power"; html: string; attack?: AttackOption }
+interface DescBlock { type: "desc"; html: string; attack?: AttackOption }
 type Block = TitleBlock | SubtitleBlock | StatBlock | CatBlock | PowerBlock | DescBlock;
 
 /** {{$:/dnd/images/xxx}} 图标 → Material 图标 */
@@ -68,51 +70,39 @@ function stripText(html: string): string {
   return s.trim();
 }
 
-/** 把 wiki 怪物属性块源码拆成顶层 div 序列 */
-function parseBlocks(raw: string): Block[] {
+/** 新卡按原文序号绑定。旧存档仅按完全一致的标题和出现次序回接，保留旧计次键。 */
+function parseBlocks(raw: string, attacks: AttackOption[]): Block[] {
   const out: Block[] = [];
-  // 剥掉外层 <div class=creature> 容器，避免其被非贪婪匹配吞掉内部标题块
-  let s = raw.trim();
-  s = s.replace(/^<div[^>]*class\s*=\s*"?creature"?[^>]*>/i, "").replace(/<\/div>\s*$/i, "");
-  const re = /<div\b([^>]*)>([\s\S]*?)<\/div>/g;
-  let m: RegExpExecArray | null;
-  /** 批 6e 展示修复：源数据把跨 description 的效果句拆成「尾随标题块句首 + 句尾块」两块，
-   * （如恐怖守护者「不死之盾\{{meleebasic}}在该…只受到一半</div><div class=description>伤害。」），
-   * 若把句首单独当 power 块渲染会显示成标题；暂存等下一 description 合并为整句。 */
-  let pendingCont: string | null = null;
-  while ((m = re.exec(s)) !== null) {
-    const attrs = m[1] ?? "";
-    const inner = m[2] ?? "";
-    const cm = attrs.match(/class\s*=\s*(?:"([^"]*)"|([^\s>]+))/);
-    const cls = (cm?.[1] ?? cm?.[2] ?? "").trim();
-    if (!cls && inner.trim() === "") continue;
-
+  const byOrdinal = new Map(attacks.filter(a=>a.monsterSource).map(a=>[a.monsterSource!.ordinal,a]));
+  const legacy = attacks.filter(a=>!a.monsterSource);
+  const bound = new Map<number, AttackOption>();
+  for (const { cls, inner, ability, bodyOf } of monsterBlocks(raw)) {
     const spans = [...inner.matchAll(/<span>([\s\S]*?)<\/span>/g)].map((x) => x[1]);
     if (cls.includes("bg-category")) {
       out.push({ type: "category", text: stripText(inner) });
     } else if (cls.includes("bg-power")) {
-      // 续行句首块：含 wiki 图标、无✦频率、文本是未完从句（长度>12 且含从句标点/时词）
-      const textOnly = stripText(inner);
-      const isCont = /\{\{\$:\/dnd\/images\//.test(inner) && !inner.includes("✦") && /[，．。"“]|时$/.test(textOnly) && textOnly.length > 12;
-      if (isCont) {
-        pendingCont = textOnly;
-        continue;
+      let attack: AttackOption | undefined;
+      if (ability) {
+        const { source, name, kind, roundLimit, freq, usageReview } = ability;
+        attack = byOrdinal.get(source.ordinal);
+        if (!attack && legacy.length) {
+          const oldTitle = stripTags(inner).replace(/^\{\{[^}]*\}\}\s*/, "").split("✦")[0].trim();
+          const index = legacy.findIndex(a=>a.name===name || a.name===oldTitle);
+          if (index >= 0) {
+            const [old] = legacy.splice(index,1);
+            attack = { ...old, name, roundLimit, usageReview, freq: freq || old.freq,
+              kind: old.triggerAction ? old.kind : kind };
+          }
+        }
+        if (attack) bound.set(source.ordinal, attack);
       }
-      // 仅带 bold 的威能行可对应攻击；其余（技能/属性/装备等 ability 行）保持只读
-      out.push({ type: "power", html: convertInline(inner), canAttack: cls.includes("bold") });
+      out.push({ type: "power", html: convertInline(inner), attack });
     } else if (cls.includes("bg-title")) {
       const cells = spans.length ? spans.map(convertInline) : [convertInline(inner)];
       out.push({ type: cls.includes("font-size-h4") ? "title" : "subtitle", cells });
     } else if (cls === "description") {
-      const tail = convertInline(inner);
-      if (pendingCont) {
-        out.push({ type: "desc", html: pendingCont + tail });
-        pendingCont = null;
-      } else {
-        out.push({ type: "desc", html: tail });
-      }
+      out.push({ type: "desc", html: convertInline(inner), attack: bodyOf && bound.get(bodyOf.source.ordinal) });
     } else if (spans.length) {
-      // stat 行：保留原始 wiki 文本，渲染时再绑定实时字段
       out.push({ type: "stat", cells: spans });
     }
   }
@@ -120,6 +110,7 @@ function parseBlocks(raw: string): Block[] {
 }
 
 interface Props {
+  round?: number;
   c: Combatant;
   onPatch: (patch: Partial<Combatant>) => void;
   onPreview?: (attack:AttackOption|null)=>void;
@@ -130,26 +121,11 @@ interface Props {
   previewAttack?: (a: AttackOption) => void;
 }
 
-export default function WikiStatBlock({ c, onPatch, onPreview, onSelectAttack, onRemove, previewAttack, readOnly = false }: Props) {
-  const blocks = useMemo(() => parseBlocks(c.rawText ?? ""), [c.rawText]);
+export default function WikiStatBlock({ c, round, onPatch, onPreview, onSelectAttack, onRemove, previewAttack, readOnly = false }: Props) {
+  const blocks = useMemo(() => parseBlocks(c.rawText ?? "", c.attacks), [c.rawText,c.attacks]);
   // 当前就地编辑的字段键（ac/fort/ref/will/speed/init），null=无
   const [editing, setEditing] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
-
-  // 威能块（bold bg-power）→ 匹配解析出的攻击（按名称前缀匹配，避免同名/顺序错位）
-  const attackFor = useMemo(() => {
-    const map = new Map<number, AttackOption>();
-    blocks.forEach((b, i) => {
-      if (b.type === "power" && b.canAttack) {
-        const text = stripText(b.html.replace(/<span class="material-symbols-outlined wst-ico">[^<]*<\/span>/g, "")).split("✦")[0].trim();
-        const available = c.attacks.filter(a => ![...map.values()].includes(a));
-        const hit = available.find(a => text === a.name) ??
-          available.filter(a => text.includes(a.name)).sort((a,b) => b.name.length-a.name.length)[0];
-        if (hit) map.set(i, hit);
-      }
-    });
-    return map;
-  }, [blocks, c.attacks]);
 
   const startEdit = (k: string, v: number) => {
     setEditing(k);
@@ -271,26 +247,28 @@ export default function WikiStatBlock({ c, onPatch, onPreview, onSelectAttack, o
           case "category":
             return <div className="wst-cat" key={i}>{b.text}</div>;
           case "power": {
-            const atk = attackFor.get(i);
+            const atk = b.attack;
+            const selectable = atk && atk.kind !== "trait";
             // 批 3-3c：威能频率计数——遭遇/每日/充能已用尽则禁用瞄准 + 充能手动重置按钮
             const fk = atk ? freqKindOf(atk.freq) : "atwill";
-            const usedN = atk ? c.powerUses?.[atk.key] ?? 0 : 0;
-            const exhausted = atk && (fk === "encounter" || fk === "daily" || fk === "recharge") && usedN >= (fk === "encounter" ? freqLimitOf(atk.freq) : 1);
-            const flabel = atk ? freqShortLabel(atk.freq) : null;
+            const payment = atk && powerPayment(atk,c.powerUses,round ?? 1);
+            const exhausted = payment?.status === "exhausted";
+            const flabel = atk && [freqShortLabel(atk.freq), atk.roundLimit && ("每轮" + atk.roundLimit + "次")].filter(Boolean).join(" · ");
             return (
               <div
                 key={i}
-                className={"wst-power" + (atk && (!readOnly || previewAttack) ? " wst-power--live" : "") + (exhausted ? " wst-power--used" : "")}
+                className={"wst-power" + (((selectable && !readOnly) || (atk && previewAttack)) ? " wst-power--live" : "") + (exhausted ? " wst-power--used" : "")}
                 onMouseEnter={()=>onPreview?.(atk??null)} onMouseLeave={()=>onPreview?.(null)}
-                onClick={previewAttack && atk ? () => previewAttack(atk) : !readOnly && atk && !exhausted ? () => onSelectAttack(c.cid, atk) : undefined}
-                title={!readOnly && atk ? (exhausted ? `已用尽（${flabel}威能）` : `瞄准：${atk.name}`) : undefined}
+                onClick={previewAttack && atk ? () => previewAttack(atk) : !readOnly && selectable && !exhausted ? () => onSelectAttack(c.cid, atk) : undefined}
+                data-ability={atk?.monsterSource?.ordinal}
+                title={atk?.usageReview ?? (!readOnly && selectable ? (exhausted && payment.scope === "round" ? "本轮次数已用尽" : exhausted ? `已用尽（${flabel}威能）` : atk.kind === "aura" ? "查看灵气范围" : `使用：${atk.name}`) : undefined)}
               >
                 <span dangerouslySetInnerHTML={{ __html: b.html }} />
                 {flabel && <span className={"wst-freq" + (fk === "encounter" ? " enc" : fk === "daily" ? " daily" : fk === "recharge" ? " recharge" : "")}>{exhausted ? `${flabel}·已用` : flabel}</span>}
                 {/* 批 3 收尾：解析质量徽标——partial=部分自动、manual=需裁决 */}
                 {atk?.coverage === "partial" && <span className="wst-pcov partial" title="该威能已解析主体，部分效果需 DM 手动裁决">部分自动</span>}
-                {atk?.coverage === "manual" && <span className="wst-pcov manual" title="该威能解析不出可执行效果，由 DM 裁决">需裁决</span>}
-                {!readOnly && exhausted && fk === "recharge" && (
+                {atk?.usageReview ? <span className="wst-pcov manual" title={atk.usageReview}>DM 核对限制</span> : atk?.coverage === "manual" && <span className="wst-pcov manual" title="该威能解析不出可执行效果，由 DM 裁决">需裁决</span>}
+                {!readOnly && exhausted && payment.scope === "frequency" && fk === "recharge" && (
                   <button
                     className="wst-recharge"
                     title="充能重掷（DM 判定条件已满足时手动重置该威能）"
@@ -302,12 +280,12 @@ export default function WikiStatBlock({ c, onPatch, onPreview, onSelectAttack, o
                     充能
                   </button>
                 )}
-                {!readOnly && atk && !exhausted && <span className="wst-attack" title="用此威能在地图上点选目标">⚔</span>}
+                {!readOnly && selectable && atk.kind !== "aura" && !exhausted && <span className="wst-attack" title="用此威能在地图上点选目标">⚔</span>}
               </div>
             );
           }
           case "desc":
-            return <div className="wst-desc" key={i} onMouseEnter={()=>onPreview?.(attackFor.get(i-1)??null)}
+            return <div className="wst-desc" key={i} onMouseEnter={()=>onPreview?.(b.attack??null)}
               onMouseLeave={()=>onPreview?.(null)} dangerouslySetInnerHTML={{ __html: b.html }} />;
         }
       })}

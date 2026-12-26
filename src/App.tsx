@@ -8,7 +8,7 @@ import { reachableCells } from "./battle/effectLine";
 import {inspectDestination,retainedOpportunities,planProtection,type ProtectionChoice} from "./battle/protection";
 import {BranchHistory} from "./battle/BranchHistory";
 import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
-import { paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
+import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
 import {forkTimeline,readBranches,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
 // 战斗引擎与交互保留；界面框架改为 六视图(遭遇/怪物/角色卡/万律/设置/导出) + 顶部操作栏 + 左导航。
@@ -42,7 +42,7 @@ import type {
   Zone,
   ZoneBuild,
 } from "./types";
-import { removeSavedCondition, buildPath, dealDamage, heal, makeLog, nextCid, syncBloodied, toggleCondition, useSurge, remainingSurgesForStats, addEffect, clearTurnStartEffects, basicAttackOf, chargeAttackOf, rushAttackOf, rushShift, planCharge, isDead, freqKindOf, freqLimitOf, isSummoned, addOngoingDamage, applyAuraCondition } from "./engine";
+import { removeSavedCondition, buildPath, dealDamage, heal, makeLog, nextCid, syncBloodied, toggleCondition, useSurge, remainingSurgesForStats, addEffect, clearTurnStartEffects, basicAttackOf, chargeAttackOf, rushAttackOf, rushShift, planCharge, isDead, isSummoned, addOngoingDamage, applyAuraCondition } from "./engine";
 import { CONDITION_LABEL, isObjectCid, objectIdOf, OBJECT_DEFAULTS, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
 import type { DamageType } from "./types";
 import {
@@ -1492,8 +1492,8 @@ export default function App() {
         if (p.enemyCid === turnOrder[turnIndex]) return false;
         const u = combatants.find((c) => c.cid === p.enemyCid);
         if (!u || isDead(u)) return false;
-        if(powerPayment(p.power,u.powerUses).status==="exhausted"){
-          pushLog(u.name+" 的【"+p.power.name+"】已用尽或次数无效，跳过触发。","warn");
+        if(p.power.usageReview || powerPayment(p.power,u.powerUses,round).status==="exhausted"){
+          pushLog(u.name+" 的【"+p.power.name+"】次数不足或限制需 DM 核对，跳过自动触发。","warn");
           return false;
         }
         if (!settings.auto.turn.actionBudget) return true;
@@ -1503,7 +1503,7 @@ export default function App() {
         return ok;
       });
     },
-    [combatants, settings.auto.turn.actionBudget, pushLog, turnOrder, turnIndex],
+    [combatants, settings.auto.turn.actionBudget, pushLog, turnOrder, turnIndex, round],
   );
 
   const selected = combatants.find((c) => c.cid === selectedId) ?? null;
@@ -2445,7 +2445,7 @@ export default function App() {
         duration: "untilOwnerTurnEnd",
       };
       const owner=combatants.find(c=>c.cid===zb.attackerId);
-      const usage=zb.alreadyDeclared?undefined:powerPayment(zb.attack,owner?.powerUses);
+      const usage=zb.alreadyDeclared?undefined:powerPayment(zb.attack,owner?.powerUses,round);
       if(!owner || usage?.status==="exhausted"){
         pushTurnLog("区域未放置，施放者已离场或次数不足。","warn","action",zb.attackerId);
         setZoneBuild(null);
@@ -2470,7 +2470,7 @@ export default function App() {
       if(usage?.count!==undefined){
         const count=usage.count;
         snapBefore(zb.attackerId);
-        patchCombatant(zb.attackerId,x=>({...x,powerUses:{...x.powerUses,[zb.attack.key]:count}}));
+        patchCombatant(zb.attackerId,x=>({...x,powerUses:paidUses(x.powerUses,usage)}));
         pushTurnLog(owner.name+" 宣告【"+zb.attack.name+"】，已用 "+count+"/"+usage.limit+" 次。","normal","action",owner.cid);
       }
       if(zb.manualArea){
@@ -2820,7 +2820,7 @@ export default function App() {
     if(!spent && settings.auto.turn.actionBudget){
       pushLog("当前动作额度不足，请重新选择。","warn");return false;
     }
-    const payment=declarations.current.declare(intent,attack,actor.powerUses);
+    const payment=declarations.current.declare(intent,attack,actor.powerUses,round);
     if(payment.status!=="accepted"){
       if(payment.status==="exhausted")pushLog("威能次数已耗尽。","warn");
       return false;
@@ -2831,7 +2831,7 @@ export default function App() {
     if(target.cid!==actor.cid)snapBefore(target.cid);
     patchCombatant(target.cid,()=>plan.next);
     const count=payment.count;
-    if(count!==undefined)patchCombatant(actor.cid,c=>({...c,powerUses:{...c.powerUses,[attack.key]:count}}));
+    if(count!==undefined)patchCombatant(actor.cid,c=>({...c,powerUses:paidUses(c.powerUses,payment)}));
     if(spent)writeEconomy(actor.cid,{actionBudget:maxActionsPerTurn(actor)<=1?
       {...spent,standard:false,move:false,minor:false}:spent});
     if(dest){
@@ -4117,9 +4117,18 @@ export default function App() {
   // 效果型威能移动完成后：存在可挂载效果（非仅推拉滑/纯伤害）→ 一律弹精简确认窗
   const finishEffectMove = useCallback(() => {
     if (!effectMove) return;
-    // 批 3-3a：效果型威能（强制移动+效果）结算时消耗动作槽（仅当前行动者）
+    // 命中后的推拉滑已在攻击宣告时支付。仅独立发起的效果动作需要在确认时记次。
     const attacker = combatants.find((c) => c.cid === effectMove.attackerId);
-    if (attacker && effectMove.attack.key!=="es-act-charge" && attacker.cid === turnOrder[turnIndex]) {
+    const limited = effectMove.hitOnly === undefined && effectMove.attack.roundLimit !== undefined;
+    if (limited) {
+      if (!attacker) return;
+      const payment = declarations.current.declare(effectMove,effectMove.attack,attacker.powerUses,round);
+      if (payment.status !== "accepted") return;
+      beginUndo(round,attacker.cid,attacker.name+" 使用【"+effectMove.attack.name+"】");
+      snapBefore(attacker.cid);
+      patchCombatant(attacker.cid,c=>({...c,powerUses:paidUses(c.powerUses,payment)}));
+    }
+    if (attacker && effectMove.hitOnly === undefined && effectMove.attack.key!=="es-act-charge" && attacker.cid === turnOrder[turnIndex]) {
       const s = actionSlotOf(effectMove.attack.kind);
       if (s) {
         const spent = spendAction(attacker.actionBudget ?? freshActionBudget(), s);
@@ -4133,6 +4142,7 @@ export default function App() {
         }
       }
     }
+    if (limited) commitUndo();
     const specs = effectMove.attack.effectSpecs ?? [];
     const movedTargets = effectMove.moved
       .map((cid) => combatants.find((c) => c.cid === cid))
@@ -4142,7 +4152,7 @@ export default function App() {
     const mountable = movedTargets.length > 0 && specs.length > 0 && movedTargets.some((c) => specsToApplyTarget(c, specs) !== null);
     if (mountable) setPendingEffect(pe);
     setEffectMove(null);
-  }, [effectMove, combatants, turnOrder, turnIndex, snapBefore, patchCombatant, writeEconomy]);
+  }, [effectMove, combatants, turnOrder, turnIndex, snapBefore, patchCombatant, writeEconomy, round, beginUndo, commitUndo]);
 
   // 攻击结算提交后的效果应用：无推拉滑（或移动已完成）时语义化效果统一走精简确认窗
   const afterResolveApplyEffects = useCallback(
@@ -4678,7 +4688,7 @@ export default function App() {
       if(liveMoment.current)pushLog("战场或威能已变化，请重新核对。","warn");
       return;
     }
-    const payment=declarations.current.declare(response??pendingAttack,attack,actor.powerUses);
+    const payment=declarations.current.declare(response??pendingAttack,attack,actor.powerUses,round);
     if (payment.status==="duplicate") return;
     if (payment.status==="exhausted") {
       pushLog("威能次数已耗尽。","warn");
@@ -4712,8 +4722,7 @@ export default function App() {
     }
     if (payment.count!==undefined) {
       snapBefore(attackerId);
-      const count=payment.count;
-      patchCombatant(attackerId,c=>({...c,powerUses:{...c.powerUses,[attack.key]:count}}));
+      patchCombatant(attackerId,c=>({...c,powerUses:paidUses(c.powerUses,payment)}));
     }
     let segment=0;
     for (const row of rows) {
@@ -4761,7 +4770,7 @@ export default function App() {
       }
       const at=liveMoment.current;
       if(!at || liveOA.current || resumePower.current || r.attack.key!==pendingAttack.attack.key)return;
-      const payment = declarations.current.declare(pendingAttack, r.attack, attacker.powerUses);
+      const payment = declarations.current.declare(pendingAttack, r.attack, attacker.powerUses, round);
       if (payment.status === "duplicate") return;
       if (payment.status === "exhausted") {
         pushLog("威能次数已耗尽，未宣告。","warn");
@@ -4773,13 +4782,13 @@ export default function App() {
       const id=crypto.randomUUID();
       if(undoRef.current)undoRef.current.powerRecord={
         id,moment:at,actor:attacker.cid,key:r.attack.key,targets:r.targets.map(t=>t.cid),
-        charges:count===undefined?[]:[{role:"original",actor:attacker.cid,key:r.attack.key,
-          before:count-1,after:count,limit:payment.limit}],
+        charges:payment.charges.map(({key,count,limit})=>({role:"original",actor:attacker.cid,key,
+          before:count-1,after:count,limit})),
         outcome:"declared"
       };
       if (count !== undefined) {
         snapBefore(attacker.cid);
-        patchCombatant(attacker.cid, c=>({...c,powerUses:{...c.powerUses,[r.attack.key]:count}}));
+        patchCombatant(attacker.cid, c=>({...c,powerUses:paidUses(c.powerUses,payment)}));
         pushTurnLog(attacker.name+" 宣告【"+r.attack.name+"】，已用 "+count+"/"+payment.limit+" 次，中断不返还。","normal","action",attacker.cid);
       }
       if(pendingAttack.responses?.length && (attacker.hp<=0 || !canAct(attacker).ok)){
@@ -4884,7 +4893,7 @@ export default function App() {
     oaDeferredRef.current = null;
     const attempted = new Set(results.map(r=>r.provoker));
     const payment=planTriggeredUses(results,combatants.filter(c=>!isDead(c)),settings.auto.turn.actionBudget,
-      pendingOA.kind==="reaction" ? "immediate" : "opportunity");
+      pendingOA.kind==="reaction" ? "immediate" : "opportunity",round);
     results=payment.accepted;
     for(const {result,reason} of payment.rejected)
       pushTurnLog(result.enemyName+"【"+result.provoker.power.name+"】未发动："+reason,"warn","interrupt",pendingOA.mover.cid);
@@ -5212,9 +5221,9 @@ export default function App() {
       free.sort((a, b) => gridDistance(guard.pos!, a) - gridDistance(guard.pos!, b));
       const dest = free[0];
       const from = guard.pos;
-      const usage=powerPayment(attack,guard.powerUses);
+      const usage=powerPayment(attack,guard.powerUses,round);
       if(usage.status==="exhausted")return false;
-      const powerUses=usage.count===undefined?guard.powerUses:{...guard.powerUses,[attack.key]:usage.count};
+      const powerUses=usage.count===undefined?guard.powerUses:paidUses(guard.powerUses,usage);
       beginUndo(round, guard.cid, `${guard.name} 使用【${attack.name}】`);
       snapBefore(guard.cid);
       const pay = paySlot(guard, "move");
@@ -5259,14 +5268,20 @@ export default function App() {
           pushLog(`${attacker.name} 处于晕眩：本回合只能做一个动作（动作预算已关闭，请 DM 手动限制）。`, "warn");
         }
       }
-      // 批 3-3c：威能频率计数——遭遇/每日/充能威能已用尽则禁止再次使用（随意/灵气不限）
-      const fk = freqKindOf(attack.freq);
-      const usedN = attacker.powerUses?.[attack.key] ?? 0;
-      const limit = fk === "encounter" ? freqLimitOf(attack.freq) : 1;
-      if ((fk === "encounter" || fk === "daily" || fk === "recharge") && usedN >= limit) {
-        pushLog(`【${attack.name}】已用尽（${fk === "encounter" ? "遭遇" : fk === "daily" ? "每日" : "充能"}威能，本回合已用 ${usedN}/${limit} 次）。短休/长休或充能后恢复。`, "warn");
+      if (attacker.kind === "monster" && attack.kind === "trait") return;
+      const payment = powerPayment(attack,attacker.powerUses,round);
+      if (payment.status === "exhausted") {
+        pushLog("【"+attack.name+"】"+(payment.scope==="round"?"本轮次数已用尽。":"威能次数已用尽或无效。"),"warn");
         return;
       }
+      if (attack.usageReview && !settings.manualMode) {
+        window.alert(attacker.rosterHidden ? "请 DM 核对隐藏卡片的使用限制，改用手动模式裁决。"
+          : attack.usageReview+"\n请改用手动模式裁决，尚未消耗动作或次数。");
+        return;
+      }
+      if (attack.monsterSource && /被.+擒抱/.test(attack.target) && !settings.manualMode &&
+          !window.confirm((attacker.rosterHidden ? "请核对隐藏卡片的目标条件" : "目标须为"+attack.target)
+            +"。请 DM 确认擒抱关系，确认后瞄准。")) return;
       // 批 3-3a：动作预算预检——动作型威能（标准/移动/次要）在当前行动者且开关开启时校验；灵气高亮是查看不消耗
       if (
         slot &&
@@ -5399,7 +5414,7 @@ export default function App() {
       setSceneToolState(null);
       pushLog(`选中威能【${attack.name}】：在地图上点击目标（点击攻击者自身可取消瞄准）。`, "normal");
     },
-    [pendingAttack, combatants, pushLog, turnOrder, turnIndex, settings, autoMasterTeleport, startTeleport,teleportMode],
+    [pendingAttack, combatants, pushLog, turnOrder, turnIndex, round, settings, autoMasterTeleport, startTeleport,teleportMode],
   );
 
   // ---------- 批 3-3b：基础动作（移动动作/标准动作快捷入口，顶栏动作槽旁按钮组触发） ----------

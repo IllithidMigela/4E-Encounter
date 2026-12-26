@@ -450,7 +450,7 @@ export default function BattleView(props: BattleViewProps) {
     onOpenRules,
   };
   const monsterDetailPane = (
-    <TokenSidePanel
+    <TokenSidePanel round={round}
       c={monsterToken}
       sceneTool={monsterToken ? null : sceneTool}
       emptyText="点击地图上的怪物查看详情与操作"
@@ -459,7 +459,7 @@ export default function BattleView(props: BattleViewProps) {
     />
   );
   const characterDetailPane = (
-    <TokenSidePanel
+    <TokenSidePanel round={round}
       c={characterToken}
       sceneTool={characterToken ? null : sceneTool}
       emptyText="点击地图上的角色查看详情与操作"

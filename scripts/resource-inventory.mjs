@@ -8,34 +8,13 @@ import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { buildSync } from 'esbuild'
-import { mm1Source } from './mm1-source.mjs'
+import { books, excluded } from './mm-source.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 const data = file => JSON.parse(readFileSync(root + 'public/data/' + file + '.json', 'utf8'))
 const hash = obj => createHash('sha256').update(JSON.stringify(obj)).digest('hex')
 const sort = (a,b) => a < b ? -1 : a > b ? 1 : 0
 const clean = text => (text ?? '').replace(/<[^>]*>|&nbsp;|&#160;|\s/g, '').normalize('NFKC')
-const raw = data('creature')
-const books = { MM1: mm1Source(raw, data('monsters')).cards }
-const excluded = []
-// source 与本地分册标题、展开后的正文三者均须相符。旧库重名和未匹配项不进入解析器。
-for (const book of ['MM2','MM3']) {
-  const folder = root + '../怪物数据/mm1~3怪物/' + book + '/'
-  const originals = new Map()
-  for (const file of readdirSync(folder).filter(x => x.endsWith('.json'))) {
-    for (const t of JSON.parse(readFileSync(folder + file, 'utf8'))) {
-      assert.equal(t.source, book)
-      const body = t.text.replace(/\{\{!!([^}]+)\}\}/g, (_,k) => t[k] ?? '').replace(/''HP''/g,"''生命值''")
-      assert.ok(!originals.has(t.title), '分册重名待核实 ' + t.title)
-      originals.set(t.title, body)
-    }
-  }
-  const selected = raw.filter(x => x.source === book)
-  books[book] = selected.filter(x => originals.has(x.id) && originals.get(x.id) === x.sourceText)
-  for (const x of selected) if (!books[book].includes(x)) excluded.push([book,x.id])
-  assert.ok(books[book].length && new Set(books[book].map(x => x.id)).size === originals.size, book + ' 分册有卡未对齐')
-}
-console.log('核源通过', Object.entries(books).map(([b,a]) => [b,a.length]), '分册外另列', excluded.length)
 
 const {outputFiles} = buildSync({ stdin: { resolveDir: root, contents: [
   'export {parseMonsterLibrary} from "./src/monsterParse.ts"',
@@ -83,10 +62,14 @@ for (const [book, source] of Object.entries(books)) {
       const desc = clean(body.match(/<div\b[^>]*\bdescription\b[^>]*>([\s\S]*?)<\/div>/i)?.[1])
       const kind = section === '特性' || title.includes('灵气') ? '怪物特性及灵气' : '怪物动作'
       const row = add(kind,book,c.id,++parts,[section,h[2],body],{title,section,offset:h.index})
-      // 紧凑格式会将括号内动作、频率和后置关键词拆出名称。仅允许同张卡内一对一匹配。
-      const base = name.replace(/\((?:标准|次要|移动|触发|借机|自由|免费)(?:动作)?(?:;[^)]*)?\)(?:[·•].*)?$/,'')
-      let index = options.findIndex(a => clean(a.name) === name)
-      if(index<0 && base!==name) index=options.findIndex(a=>clean(a.name)===base)
+      // 保留原清单分母和指纹。续行单列，不把它算作又一项独立能力。
+      const parent = card?.attacks.find(a => a.monsterSource?.continuations?.includes(h.index))
+      if (parent) {
+        row.continuationOf = parent.key
+        row.status = '正文续行'
+        continue
+      }
+      const index = options.findIndex(a=>a.monsterSource?.start===h.index)
       if (index < 0) {
         row.status = '待对齐'
         gap(row,!card ? '怪物整卡未读入' : !desc || !name || /[。；，]/.test(name) ? '怪物疑似残行或合并' : '怪物标题未对齐')
@@ -94,11 +77,13 @@ for (const [book, source] of Object.entries(books)) {
       }
       const [a] = options.splice(index,1)
       row.mapped = a.key
-      if(base!==name) row.compact={name:a.name,kind:a.kind,attack:a.attack,freq:a.freq,expr:a.damageExpr}
-      if (!desc) gap(row,'怪物空正文待查续行')
+      row.ability = {name:a.name,kind:a.kind,attack:a.attack,freq:a.freq,expr:a.damageExpr,
+        range:a.range,roundLimit:a.roundLimit,body:hash(a.effectText),source:a.monsterSource}
+      if (a.usageReview) gap(row,'怪物动作或使用限制交 DM')
+      if (!a.effectText) gap(row,'怪物空正文待查续行')
       if (/攻击[:(]/.test(desc) && /[+＋]\d+vs\.?(AC|意志|反射|强韧)/i.test(desc) && a.attack == null && !a.attackVar)
         gap(row,'怪物含固定检定未见攻值')
-      if (desc && a.attack == null && !a.attackVar && !a.effectSpecs?.some(s => s.kind !== 'manual'))
+      if (a.effectText && a.attack == null && !a.attackVar && !a.effectSpecs?.some(s => s.kind !== 'manual'))
         gap(row,'怪物无攻值且未见结构化附效')
     }
     cards.push({book,id:c.id, fingerprint:hash(c.sourceText), parts, mapped:card?.attacks.length ?? null})
@@ -269,6 +254,14 @@ if (option('against')) {
         (r.execution!=='未核' && was.execution!=='未核' && r.execution!==was.execution))
       changes.push([r.id,was.status,was.gaps,was.execution,r.status,r.gaps,r.execution])
   }
+  const abilities = rows.filter(r=>r.ability)
+  console.log('分册对照（字段变化不代表整项理解）', {
+    原记录:old.cards.reduce((n,c)=>n+c.mapped,0), 现记录:cards.reduce((n,c)=>n+c.mapped,0),
+    对齐:abilities.length, 正文续行:rows.filter(r=>r.continuationOf).length,
+    每轮限制:abilities.filter(r=>r.ability.roundLimit).length,
+    动作或限制待核:abilities.filter(r=>r.gaps.includes('怪物动作或使用限制交 DM')).length,
+    旧整项已核本次变动:changes.filter(([id,status])=>id.startsWith('["怪物')&&status==='主条款核对通过').length
+  })
   console.log('待复核变化',changes.length,changes.slice(0,6))
 }
 if (option('snapshot')) writeFileSync(option('snapshot'),JSON.stringify(snapshot)+'\n',{flag:'wx'})

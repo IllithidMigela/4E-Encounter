@@ -84,12 +84,12 @@ export interface OAResult {
 
 /** 借机威能选择：优先 kind=immediate 且 trigger 含「借机」条目；回退近战基本攻击；无 → null（DM 裁决）。 */
 export function oaPowerOf(c: Pick<Combatant, "attacks">): AttackOption | null {
-  const attacks = (c.attacks ?? []).filter(a=>!a.triggerAction);
+  const attacks = (c.attacks ?? []).filter(a=>!a.triggerAction && !a.usageReview);
   const imm = attacks.find((a) => a.kind === "immediate" && (a.trigger ?? "").includes("借机") && a.attack !== null);
   if (imm) return imm;
   // 回退：射程最近战、有攻加的威能（视作基本攻击）；射程大的优先
   const melee = attacks
-    .filter((a) => a.attack !== null && /^近战\d+/.test(a.range ?? ""))
+    .filter((a) => (!a.monsterSource || a.kind === "standard") && a.attack !== null && /^近战\d+/.test(a.range ?? ""))
     .sort((a, b) => (reachOf(a) - reachOf(b)));
   return melee[0] ?? null;
 }

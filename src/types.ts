@@ -328,6 +328,11 @@ export interface ActiveEffect {
 
 /** 一条攻击/特性选项 */
 export interface AttackOption {
+  /** 原文标题序号在同一张卡内唯一。位置为 rawText 的 UTF-16 半开区间。 */
+  monsterSource?: { ordinal: number; start: number; end: number; section: string; continuations?: number[] };
+  roundLimit?: number;
+  /** 动作或限制不能确认时保留原文，交 DM 判断。 */
+  usageReview?: string;
   powerEffects?: import("./battle/powerEffects").PowerEffects;
   chargeRush?: boolean;
   conditionalBasic?: {advAttack:number;advDamage:number;bloodiedDamage:number};
