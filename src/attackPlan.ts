@@ -39,6 +39,7 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
   }
   const segRefs:SegStats[] = [];
   let first:AttackOption | undefined;
+  let sameRange = true;
   for (const ref of refs) {
     const name = ref.name.trim();
     const candidates = attacks.filter(a => a && a.attack !== null && typeof a.name === "string"
@@ -52,13 +53,14 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
         || (found.critExpr && (typeof found.critExpr !== "string" || !parseDiceExpr(found.critExpr))))
       return "引用攻击数据无法自动结算：" + name;
     first ??= found;
+    if (found.range !== first.range) sameRange = false;
     for(let i=0; i<ref.count; i++) segRefs.push({
       label:found.name, attackBonus:found.attack!, defense:found.defense,
       damageExpr:found.damageExpr, critExpr:found.critExpr
     });
   }
   if (!first) return "引用攻击为空。";
-  return {...attack, attack:first.attack, defense:first.defense, damageExpr:first.damageExpr,
+  return {...attack, range:attack.range || (sameRange ? first.range : ""), attack:first.attack, defense:first.defense, damageExpr:first.damageExpr,
     critExpr:first.critExpr, damageType:first.damageType, multiCond:false, multiHits:count, segRefs};
 }
 

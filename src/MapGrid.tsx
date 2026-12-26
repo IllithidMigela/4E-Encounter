@@ -16,6 +16,7 @@ import { mapBadges,mapLinks } from "./battle/mapStatus";
 import {areaCells} from "./battle/manualAreas";
 import type { AttackOption, BattleActionKind, Combatant, ConditionKey, DamageType, FogLevel, MovePreview, ObjectTarget, OngoingDamage, TerrainTool, Zone, ZoneBuild } from "./types";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
+import { aimTargetSpec } from "./battle/powerEntry";
 import { isDead, planCharge, buildPath, validatePath, parseRange, centerOf, burstCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
 import { toCanvas } from "html-to-image"; // 地图复制为 PNG：捕获 es-map 网格 div（临时去除 transform 后按真实尺寸渲染）
 import { RuleTip } from "./rules"; // 批 4b-2：状态名 hover 联动万律
@@ -481,7 +482,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
   }, [zoneBuild]);
 
   // 目标词条解析：瞄准条显示「已选 / 最多目标数」
-  const aimSpec = useMemo(() => (aim ? parseTargetSpec(aim.attack.target) : null), [aim]);
+  const aimSpec = useMemo(() => (aim ? aimTargetSpec(aim.attack) : null), [aim]);
 
   /** 目标棋子是否占用 cells 中的任一格（整个占地判定） */
   const cellsOverlap = useCallback(
@@ -1769,6 +1770,8 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
             <option value="charge">近战基本攻击</option><option value="chargeRush">冲撞</option>
           </select>}
           <span className="es-aim-label">{aimView?.label ?? "…"}</span>
+          {aim.attack.multiRefs?.length && aimSpec && aimSpec.max > 1 ?
+            <span>按原文分配目标{!aim.attack.multiSplit && aimSel.length === 1 && " · 集中攻击请点确认"}</span> : null}
           {aimArea?.candidates && <><span>范围复核 · 已选 {aimSel.length}/{aimArea.candidates.length}</span>
             <div className="es-aim-strip">{aimArea.candidates.map(id=>{
               const c=combatants.find(t=>t.cid===id), selected=aimSel.includes(id);

@@ -7,6 +7,8 @@ import assert from 'node:assert/strict'
 const {chromium}=createRequire(import.meta.url)('../.workbuddy/tools/ui-test/node_modules/playwright-core')
 const classes=JSON.parse(readFileSync('public/data/creature-class.json','utf8'))
 const cases=[
+  ['MM2','战弩手',0,0,['双重射击',10,true]], ['MM1','大地泰坦',0,0,['双重攻击',32,false]],
+  ['MM3','火巨人炎舞者',0,0,['双重攻击',18,true]], ['MM3','暗影弩手'], ['MM1','巴布魔'], ['MM3','铁石石像鬼'],
   ['MM2','星羽蛇',7,5], ['MM2','食魔者',4,2], ['MM2','战弩手',4,3], ['MM2','神佣兵刽子手',4,4],
   ['MM1','变形怪潜伏者'], ['MM2','霸天使'], ['MM1','地精兽骑兵'], ['MM1','深狱炼魔'], ['MM1','深渊剔骨魔'],
 ]
@@ -32,17 +34,18 @@ const server=await createServer({server:{host:'127.0.0.1',port:0,open:false}})
 const browser=await chromium.launch({channel:'msedge'})
 try {
   await server.listen()
-  for (const [book,name,count,actions] of cases) {
+  for (const [book,name,count,actions,reference] of cases) {
+    if(process.argv.length>2 && !process.argv.slice(2).includes(name))continue
     const found=books[book].filter(c=>c.name===name)
     assert.equal(found.length,1,name)
-    await verify(found[0],count,actions)
+    await verify(found[0],count,actions,reference)
   }
 } finally {
   await browser.close()
   await server.close()
 }
 
-async function verify(monster,count,actions){
+async function verify(monster,count,actions,reference){
   const {name,source}=monster
   const page=await browser.newPage({viewport:{width:1600,height:960}})
   const errors=[], dialogs=[]
@@ -57,7 +60,13 @@ async function verify(monster,count,actions){
   await page.goto(server.resolvedUrls.local[0])
   const target={name:'木靶',cid:'test1',kind:'pc',hp:100,maxHp:100,tempHp:0,bloodied:50,size:1,
     ac:16,ref:20,fort:20,will:20,init:-20,initResult:null,speed:6,conditions:[],pos:{x:name==='深狱炼魔'?10:4,y:3},attacks:[]}
-  const data={version:1,combatants:[target],map:{cols:12,rows:10},turnOrder:[],round:1,turnIndex:0,phase:'setup'}
+  if(name==='巴布魔')target.pos.x=10
+  const targets=[target]
+  if(reference?.[2]){
+    if(name==='战弩手')target.pos.x=7
+    targets.push({...target,cid:'test2',name:'副靶',pos:{x:target.pos.x,y:4}})
+  }
+  const data={version:1,combatants:targets,map:{cols:12,rows:10},turnOrder:[],round:1,turnIndex:0,phase:'setup'}
   await page.locator('input[accept=".json,application/json"]').first().setInputFiles({name:'木靶.enc.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})
   const token=n=>page.locator('.es-token').filter({hasText:n})
   await token(target.name).waitFor({timeout:20000})
@@ -66,22 +75,25 @@ async function verify(monster,count,actions){
   const item=page.locator('.es-mon .es-library-item').filter({hasText:name})
   assert.equal(await item.locator('.es-library-item-book').innerText(),source)
   await item.click()
-  const x=monster.size==='大型'?2:3
+  const x=4-({大型:2,超大型:3,巨型:4}[monster.size]??1)
   await page.locator('.es-cell').nth(3*12+x).click()
   await token(name).waitFor()
   await page.getByRole('button',{name:/投掷先攻/}).first().click()
   await token(name).click()
   const state=()=>page.evaluate(async()=>{
-    await window.__FIGHTFLOW_HOT__.save()
+    if(!await window.__FIGHTFLOW_HOT__.save())throw Error("结算未完成，保存被拒绝")
     const {loadHotSession}=await import('/src/storage/hotSession.ts')
-    const {snapshot:{combatants,round,turnOrder},undo}=await loadHotSession()
-    const a=combatants.find(c=>c.cid!=='test1')
-    return {a,turnOrder,round,depth:undo.length,hp:combatants.find(c=>c.cid==='test1').hp,
+    const {snapshot:{combatants,round,turnOrder},undo,log}=await loadHotSession()
+    const a=combatants.find(c=>c.kind==='monster')
+    return {a,turnOrder,round,combatants,record:undo.at(-1)?.powerRecord,
+      dice:log.filter(e=>e.dice).at(-1)?.dice?.map(e=>JSON.parse(e.key)),
+      depth:undo.length,hp:combatants.find(c=>c.cid==='test1').hp,
       budget:a.actionBudget,uses:a.powerUses??{}}
   })
   const before=await state()
   const {a}=before
-  assert.deepEqual([a.id,a.source,a.pos,before.turnOrder],[monster.id,source,{x,y:3},[a.cid,target.cid]])
+  assert.deepEqual([a.id,a.source,a.pos,before.turnOrder[0]],[monster.id,source,{x,y:3},a.cid])
+  assert.deepEqual(before.turnOrder.slice(1).sort(),targets.map(t=>t.cid))
   assert.equal(a.rawText,monster.sourceText)
   const ability=n=>a.attacks.find(p=>p.name===n)
   const row=p=>page.locator('.wst-power[data-ability="'+p.monsterSource.ordinal+'"]')
@@ -106,6 +118,106 @@ async function verify(monster,count,actions){
   }
   const report=async()=>{const {hp,depth,budget,uses,round}=await state();return {hp,depth,budget,uses,round}}
   const undisturbed=await report()
+  const reload=async expected=>{
+    await page.reload()
+    await token(name).waitFor({timeout:30000})
+    assert.deepEqual(await state(),expected)
+    await token(name).click()
+  }
+  const review={暗影弩手:'暗遁',变形怪潜伏者:'改变形态（变形）',巴布魔:'可变抗性'}[name]
+  if(review){
+    const p=ability(review)
+    await row(p).click()
+    const message=dialogs.shift()
+    assert.ok(p.effectText && message?.includes(p.effectText))
+    assert.match(message,/DM.*裁决/)
+    assert.equal(await page.locator('.es-fmovebar-actions,.es-aim-bar,.es-settle-apply').count(),0)
+    assert.deepEqual(await state(),before)
+  }
+  if(reference){
+    const [title,damage,split]=reference
+    const p=ability(title)
+    assert.equal(p.attack,null)
+    assert.equal(p.multiRefs.reduce((n,r)=>n+r.count,0),2)
+    const aim=async()=>{
+      await row(p).click()
+      await page.locator('.es-aim-bar').waitFor()
+      await page.evaluate(()=>{window.rng=Math.random; Math.random=()=>.55})
+      await token(target.name).click()
+      if(split)await token('副靶').click()
+      else await page.locator('.es-aim-confirm').click()
+      await page.locator('.es-settle-apply').waitFor()
+      await page.evaluate(()=>{Math.random=window.rng;delete window.rng})
+      const seg=page.locator('.es-settle-seg')
+      assert.equal(await seg.count(),2)
+      assert.deepEqual(await seg.locator('i:first-of-type').allTextContents(),['d20 12','d20 12'])
+    }
+    await aim()
+    await page.locator('.es-settle-cancel').click()
+    assert.deepEqual(await state(),before)
+    await aim()
+    await page.locator('.es-settle-apply').evaluate(el=>{el.click();el.click()})
+    await page.locator('.es-settle-apply').waitFor({state:'hidden'})
+    const after=await state()
+    assert.equal(after.depth,before.depth+1)
+    assert.deepEqual(after.budget,{...before.budget,standard:false})
+    assert.deepEqual(after.uses,name==='战弩手'?{[p.key]:1}:{})
+    assert.equal(after.record.key,p.key)
+    assert.equal(after.record.outcome,'resolved')
+    assert.deepEqual(after.record.targets,targets.map(t=>t.cid))
+    for(const t of targets)assert.equal(after.combatants.find(c=>c.cid===t.cid).hp,t.hp-damage*(split?1:2))
+    const dice=after.dice.filter(([kind])=>kind==='攻击')
+    for(const n of [1,2])assert.ok(dice.some(([,cid,i])=>cid===targets[split?n-1:0].cid && i===n))
+    console.log(name,title,'结算两段，攻击骰履历',dice)
+    await reload(after)
+    await page.keyboard.press('Control+z')
+    assert.deepEqual(await state(),before)
+    await reload(before)
+  }
+  if(name==='铁石石像鬼'){
+    // 仅核对已识别的滑移、附效与费用，不验证原文中的快步、爪击或命中条件。
+    const p=ability('粉碎打击')
+    const finish=page.getByRole('button',{name:'完成移动并结算效果'})
+    const move=async()=>{
+      await row(p).click()
+      await token(target.name).click()
+      await page.locator('.es-forced-arrow[title="向右移动 1 格"]').click()
+    }
+    await row(p).click()
+    await finish.click()
+    assert.deepEqual(await state(),before)
+    await move()
+    await page.locator('.es-fmovebar-actions .es-btn-inline').click()
+    assert.deepEqual(await state(),before)
+    await move()
+    await page.locator('.es-forced-arrow[title="向左移动 1 格"]').click()
+    await finish.click()
+    assert.deepEqual(await state(),before)
+    await move()
+    await finish.click()
+    await page.locator('.es-dialog-actions .es-btn-apply').click()
+    const after=await state()
+    assert.equal(after.depth,before.depth+1)
+    assert.deepEqual(after.budget,{...before.budget,standard:false})
+    assert.deepEqual(after.uses,{[p.key]:1})
+    const moved=after.combatants.find(c=>c.cid===target.cid)
+    assert.deepEqual(moved.pos,{x:5,y:3})
+    assert.ok(moved.conditions.includes('prone'))
+    await page.keyboard.press('Control+z')
+    assert.deepEqual(await state(),before)
+  }
+  if(['食魔者','神佣兵刽子手','星羽蛇'].includes(name)){
+    const p=ability(name==='神佣兵刽子手'?'双头斧':'啮咬')
+    await row(p).click()
+    await page.evaluate(()=>{window.rng=Math.random; Math.random=()=>.01})
+    await token(target.name).click()
+    await page.locator('.es-settle-apply').waitFor()
+    await page.evaluate(()=>{Math.random=window.rng;delete window.rng})
+    await page.locator('.es-settle-apply').click()
+    assert.deepEqual(await report(),{...undisturbed,depth:before.depth+1,budget:{...before.budget,standard:false}})
+    await page.keyboard.press('Control+z')
+    assert.deepEqual(await state(),before)
+  }
   if(name==='食魔者'){
     for(const [title,start,end] of [['魔法消化','用于触发','减完。'],['魔尘回收','食魔者会消化','五分之一）。']]){
       const p=ability(title)
@@ -116,7 +228,7 @@ async function verify(monster,count,actions){
     }
     assert.match(ability('魔法消化').trigger,/被一次使用魔法法器或武器的攻击命中时/)
   }
-  if(name==='战弩手'){
+  if(name==='战弩手' && !reference){
     const p=ability('击打')
     assert.deepEqual([p.kind,p.freq,p.attack,p.defense,p.damageExpr],['standard','随意',11,'ac','1d6+4'])
     await row(p).click()
