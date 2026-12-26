@@ -7,7 +7,8 @@ import { effectiveStatsOf, effectText } from "./effectiveStats";
 import { PowerValues, StatValue } from "./StatValue";
 import { judged, tickNotes } from "./ManualAttack";
 import { applyEffectToCombatant } from "./resolve";
-import { auraCheckView, auraEffectTargets, settleOABatch, specsToApplyTarget, withoutExpiredAuras } from "./triggers";
+import { settleOABatch, specsToApplyTarget } from "./triggers";
+import { applyAuraHit, auraCheckView, auraEnterDetect, withoutExpiredAuras } from "./auraRunner";
 
 const token = (cid: string, x = 3): Combatant => ({
   cid, name:cid, kind:"pc", size:1, pos:{x,y:2}, conditions:[], attacks:[],
@@ -100,7 +101,8 @@ it("回合结束型灵气离开范围继续计时，持有者死亡或离场清�
   const owner = token("来源",2);
   const aura:AttackOption = {...power,kind:"aura",attack:null,range:"灵气 1",damageExpr:"",
     effectText:"进入灵气的盟友的攻击骰获得+3加值直到持有者回合结束。"};
-  const after = applyEffectToCombatant(target,auraEffectTargets(owner,aura,target)!);
+  const [hit] = auraEnterDetect(target,{x:9,y:9},target.pos!,[{...owner,attacks:[aura]},target],10,10);
+  const after = applyAuraHit(target,hit);
   expect(effectiveStatsOf(after).attack.delta).toBe(3);
   const away = {...after,pos:{x:8,y:2}};
   expect(withoutExpiredAuras([away,owner])[0].effects).toEqual(after.effects);

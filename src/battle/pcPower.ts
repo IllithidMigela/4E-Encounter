@@ -340,7 +340,7 @@ function mapAttack(p:Entry,d:GlanceData,map:Record<string,string>,attackLine:str
     trigger: map["触发"],
     aura: kind === "aura",
     damageType: typeOf(fields ? hit.split(/[，。；]/)[0] : hit + (map["效果"] ?? "")),
-    effectSpecs: specs,
+    ...(kind === "aura" ? {} : {effectSpecs: specs}),
     coverage: p.powerKind === "attack" ? "partial" : "manual",
   };
   if (fields) {

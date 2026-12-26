@@ -20,7 +20,7 @@ import {
 } from "../engine";
 import { canAct, canMove, attackAdjustmentsOf, flankingAllyOf, maxActionsPerTurn, saveModOf } from "./conditionRules";
 import { resolveCombatantHitDamages, resolveCombatantHitDamagesWithFlow, rollConditionSaves, rollSavesAtTurnEnd, applyCombatantHitDamage } from "./resolve";
-import { auraCellsOf } from "./triggers";
+import { auraCellsOf } from "./auraRunner";
 import { parseDebugCommand } from "./debugCommands";
 
 function mk(cid: string, over: Partial<Combatant> = {}): Combatant {

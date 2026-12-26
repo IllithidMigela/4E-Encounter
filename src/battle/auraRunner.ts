@@ -1,0 +1,324 @@
+import { addOngoingDamage, applyAuraCondition, dealDamage, heal, affectedIn, auraRadius, closeBurstCells, fmtMod, isDead, losBlocked, sameTeam, type Point, type DamageOpts } from "../engine";
+import { DEFENSE_LABEL, type AttackOption, type BattlePhase, type Combatant, type EffectApplyTarget, type EffectSpec, type PhaseTriggerHit } from "../types";
+import { auraRules, matchesAuraCondition, readAura, type AuraSpec } from "./auraSpec";
+import { auraStatusTarget, withAuraEffects } from "./auraStatus";
+import { isRangeEffect } from "./effectiveStats";
+import { applyEffectToCombatant, effectApplyParts } from "./resolve";
+import { immediateRangeOk, immediateTriggerPhase, spaceIntersects } from "./triggers";
+
+/** 灵气覆盖格：以持有者整个空间为中心、半径 radius 的填满区域（含自身占地）。
+ * P0-11：可选 blocked（障碍）→ 按「持有者占地 → 覆盖格」效果线过滤，墙后格不计入灵气。 */
+export function auraCellsOf(
+  holder: Combatant,
+  power: AttackOption,
+  cols: number,
+  rows: number,
+  blocked?: Set<string>,
+): Set<string> {
+  const r = auraRadius(power.range);
+  if (r === null || !holder.pos) return new Set();
+  const cells = closeBurstCells(holder.pos, holder.size, r, cols, rows);
+  if (!blocked || blocked.size === 0) return cells;
+
+  const out = new Set<string>();
+  for (const k of cells) {
+    const [x, y] = k.split(",").map(Number);
+    if (!losBlocked(holder.pos, { x, y }, blocked, holder.size)) out.add(k);
+  }
+  return out;
+}
+
+type AuraHit = {
+  owner: Combatant; power: AttackOption; target: Combatant;
+  eff: EffectApplyTarget | null; passive: boolean; raw: string;
+};
+
+/** 范围与事件由调用方确认。这里只绑定阵营、条件和目标，绝不把描述性旧规格当作效果。 */
+function auraHit(owner: Combatant, power: AttackOption, target: Combatant, byCid: Map<string,Combatant>,
+  spec: Exclude<ReturnType<typeof readAura>, {mode:"phase"}>, current?:string): AuraHit | undefined {
+  if (target.hp <= 0 || owner.cid === target.cid) return;
+  const hit = {owner, power, target, raw:spec.raw, passive:false};
+  if (spec.mode === "manual") return {...hit, eff:null};
+  if (spec.target !== "any" && sameTeam(owner,target,byCid) !== (spec.target === "ally")) return;
+  const eligible = matchesAuraCondition(spec,target);
+  if (eligible === false) return;
+  if (eligible == null) return {...hit, eff:null};
+  const passive = spec.effect.kind !== "damage" && spec.effect.duration === "inside";
+  return {...hit, passive, eff:auraPayload(owner, power, target, spec, current)};
+}
+
+function auraPayload(holder: Combatant, power: AttackOption, target: Combatant, spec: AuraSpec, current?:string): EffectApplyTarget {
+  const effect = spec.effect;
+  const base: EffectApplyTarget = {cid:target.cid, conditions:[]};
+  if (effect.kind === "damage") return {...base, damage:effect.amount, damageType:effect.type};
+  if (effect.kind === "condition") return auraStatusTarget(holder,power,target,effect,current);
+  const checks = effect.checks.map(k=>k === "attack" ? "攻击骰" : DEFENSE_LABEL[k]).join("、");
+  const label = holder.name+"【"+power.name+"】"+checks+fmtMod(effect.value);
+  const inside = effect.duration === "inside";
+  const duration = inside ? "灵气内" : effect.duration === "ownerEnd" ? "直到持有者回合结束" : "直到目标回合结束";
+  return {...base, effects:[{
+    kind:"buff", label:label+"（"+duration+"）", source:holder.name+"【"+power.name+"】", raw:spec.raw, duration,
+    aura:{ownerCid:holder.cid, powerKey:power.key},
+    ...(effect.power ? {bonusType:"power"} : {}),
+    ...(effect.checks.includes("attack") ? {atkMods:effect.value}
+      : {defMods:Object.fromEntries(effect.checks.map(k=>[k,effect.value]))}),
+    ...(!inside ? {manualTimer:{source:holder.cid,owner:effect.duration === "ownerEnd" ? holder.cid : target.cid,
+      at:"end",skip:false}} : {}),
+  }]};
+}
+
+/** EffectSpec.trigger（start/end/enter）→ 战斗阶段（BattlePhase）映射；enter 由移动时点独立处理，返回 null。 */
+function specTriggerPhase(trigger?: EffectSpec["trigger"]): BattlePhase | null {
+  if (trigger === "start") return "turnStart";
+  if (trigger === "end") return "turnEnd";
+  return null;
+}
+
+type AuraEvent =
+  | {kind:"enter"; mover:Combatant; from:Point; to:Point; current:string}
+  | {kind:"ownerStart"; holder:Combatant}
+  | {kind:"project"}
+  | {kind:"target"; phase:BattlePhase; actor:Combatant};
+
+type Field = {combatants:Combatant[]; cols:number; rows:number; blocked?:Set<string>};
+type UnknownTarget = {holder:Combatant; power:AttackOption};
+
+/** 所有时点共用一次整句判读、覆盖格、阵营和目标限定。进入取足迹差，离开随下一次投影失效。
+ * 保留持有者 → 威能 → 目标 → 分句顺序。旧档持有者标记排在目标阶段和即时反应之后。 */
+function collectAuras(event:AuraEvent, {combatants,cols,rows,blocked}:Field) {
+  const active: AuraHit[] = [];
+  const hits: PhaseTriggerHit[] = [];
+  const legacyOwner: PhaseTriggerHit[] = [];
+  const unknown: UnknownTarget[] = [];
+  const byCid = new Map(combatants.map(c=>[c.cid,c]));
+  const actor = event.kind==="target" ? event.actor : undefined;
+  const timing = event.kind==="target" ? (event.phase==="turnStart" ? "targetStart" : "targetEnd")
+    : event.kind==="enter" ? "enter" : "ownerStart";
+  const owners = event.kind==="ownerStart" ? [event.holder] : combatants;
+  for (const owner of owners) {
+    if (!owner.pos || owner.hp<=0 || owner.cid===actor?.cid) continue;
+    for (const power of owner.attacks ?? []) {
+      if (power.kind!=="aura" || auraRadius(power.range)===null) continue;
+      if (event.kind==="target" && event.phase==="hit") continue;
+      const reading = readAura(power,owner.name);
+      const rules = reading.mode==="auto" ? auraRules(reading).filter(r=>r.events.includes(timing))
+        : reading.mode==="manual" && reading.event===timing ? [reading] : [];
+      if (reading.mode==="phase" ? event.kind==="project" || event.kind==="enter" : !rules.length) continue;
+      const cells = auraCellsOf(owner,power,cols,rows,blocked);
+      const targets = event.kind==="enter"
+        ? (!spaceIntersects(event.from,event.mover.size,cells) && spaceIntersects(event.to,event.mover.size,cells) ? [event.mover] : [])
+        : affectedIn(actor ? [actor] : combatants,cells,owner.cid);
+      const current = event.kind==="enter" ? event.current : actor?.cid ?? owner.cid;
+      let needsReview = false;
+      for (const target of targets) {
+        if (target.cid===owner.cid || target.hp<=0) continue;
+        if (reading.mode==="phase") {
+          if (event.kind==="ownerStart" || event.kind==="target")
+            collectLegacy(event,reading.specs,owner,power,target,byCid,event.kind==="target" ? hits : legacyOwner);
+          continue;
+        }
+        for (const rule of rules) {
+          const hit = auraHit(owner,power,target,byCid,rule,current);
+          if (!hit) continue;
+          if (event.kind!=="target") {
+            if (event.kind!=="project" || hit.passive) active.push(hit);
+            continue;
+          }
+          if (!hit.eff) { needsReview = true; continue; }
+          if (rule.mode==="auto") {
+            const base = {owner,power,target};
+            const effect = rule.effect;
+            if (effect.kind==="damage") {
+              hits.push({...base,kind:"auraDamage",dmg:effect.amount,type:effect.type,bloodied:owner.hp<=owner.bloodied});
+            } else if (effect.kind==="condition") {
+              hits.push({...base,kind:"auraCondition",auraEffect:hit.eff,
+                condition:effect.status==="grantCA" ? undefined : effect.status,
+                expires:effect.duration.endsWith("Start") ? "start" : "end",
+                expiryOwner:effect.duration.startsWith("owner")});
+            }
+          }
+        }
+      }
+      if (needsReview) unknown.push({holder:owner,power});
+    }
+    // 每个来源的即时反应紧跟该来源的灵气，保持原排序。
+    if (event.kind==="target" && actor?.pos && actor.hp>0) {
+      for (const power of owner.attacks ?? []) {
+        if (power.kind!=="immediate" || immediateTriggerPhase(power)!==event.phase) continue;
+        if (!immediateRangeOk(power.trigger ?? "",owner,actor)) continue;
+        if (/敌人/.test(power.trigger ?? "") && sameTeam(actor,owner,byCid)) continue;
+        if (/盟友/.test(power.trigger ?? "") && !sameTeam(actor,owner,byCid)) continue;
+        hits.push({kind:"immediate",owner,power,target:actor});
+      }
+    }
+  }
+  return {active,hits,legacyOwner,unknown};
+}
+
+/** 仅旧存档兼容。保留旧标注的重伤条件和持有者多条标记共同筛选阵营的语义。 */
+function collectLegacy(event:Extract<AuraEvent,{kind:"target"|"ownerStart"}>, specs:EffectSpec[],
+  owner:Combatant,power:AttackOption,target:Combatant,byCid:Map<string,Combatant>,out:PhaseTriggerHit[]) {
+  const ally = sameTeam(target,owner,byCid);
+  const matches = (s:EffectSpec)=>s.faction==="enemy" ? !ally : s.faction==="ally" ? ally : true;
+  const bloodied = owner.hp<=owner.bloodied;
+  const base = {owner,power,target};
+  if (event.kind==="ownerStart") {
+    specs = specs.filter(s=>s.kind==="auraCondition" && s.ownerTrigger);
+    if (!specs.every(matches)) return;
+  }
+  for (const spec of specs) {
+    if (event.kind==="target" && (spec.ownerTrigger || specTriggerPhase(spec.trigger)!==event.phase ||
+        !matches(spec) || (spec.bloodiedOnly && !bloodied))) continue;
+    switch (spec.kind) {
+      case "auraDamage": {
+        const dmg = spec.bloodiedValue && bloodied ? spec.bloodiedValue : (spec.value ?? 0);
+        if (dmg>0) out.push({...base,kind:spec.kind,spec,dmg,type:spec.type,bloodied});
+        break;
+      }
+      case "auraHeal":
+        if (spec.targetBloodied && !(target.hp<=target.bloodied)) break;
+        if ((spec.value ?? 0)>0) out.push({...base,kind:spec.kind,spec,heal:spec.value,targetBloodied:!!spec.targetBloodied});
+        break;
+      case "auraOngoing":
+        if ((spec.value ?? 0)>0) out.push({...base,kind:spec.kind,spec,value:spec.value,type:spec.type,saveOn:spec.saveOn ?? "end",bloodied});
+        break;
+      case "auraCondition":
+        if (spec.condition || (event.kind==="target" && spec.grantCA))
+          out.push({...base,kind:spec.kind,spec,condition:spec.condition,expires:spec.expires ?? "start",
+            expiryOwner:spec.expiryOwner===true,note:spec.note});
+        break;
+    }
+  }
+}
+
+export function auraEnterDetect(mover:Combatant,from:Point,to:Point,combatants:Combatant[],
+  cols:number,rows:number,blocked?:Set<string>,current=mover.cid) {
+  return collectAuras({kind:"enter",mover,from,to,current},{combatants,cols,rows,blocked}).active;
+}
+
+/** 移动会话只排除前面步数已结算的键，同一步的并列分句全部保留。 */
+export function planAuraEntry(mover:Combatant,from:Point,to:Point,field:Field,current:string,
+  fired?:ReadonlySet<string>) {
+  const {combatants,cols,rows,blocked} = field;
+  return auraEnterDetect(mover,from,to,combatants,cols,rows,blocked,current).flatMap(hit=>{
+    const {owner,power,raw,eff} = hit;
+    const key = JSON.stringify([owner.cid,power.key]);
+    if (fired?.has(key)) return [];
+    const title = mover.name+" 进入 "+owner.name+" 的灵气【"+power.name+"】";
+    const evidence = "原文「"+power.range+" "+raw+"」";
+    const detail = eff?.damage ? "减免前伤害 "+eff.damage : eff ? effectApplyParts(eff).join("、") : "";
+    const text = title+(eff ? "："+detail+"。" : "（需 DM 裁决）。")+evidence;
+    const notice = eff ? undefined : {
+      title:"进入灵气【"+power.name+"】",
+      lines:[title+"（"+(to.x+1)+", "+(to.y+1)+"）。",evidence,"请 DM 手动裁决后继续。"],
+    };
+    return [{key,hit,text,notice}];
+  });
+}
+
+export function auraTurnStartTick(holder:Combatant,combatants:Combatant[],cols:number,rows:number,blocked?:Set<string>) {
+  return collectAuras({kind:"ownerStart",holder},{combatants,cols,rows,blocked}).active;
+}
+
+export function phaseTriggerCheck(phase:BattlePhase,actor:Combatant,combatants:Combatant[],cols:number,rows:number,
+  blocked?:Set<string>,onUnknownTarget?:(owner:Combatant,power:AttackOption)=>void) {
+  const {hits,unknown} = collectAuras({kind:"target",phase,actor},{combatants,cols,rows,blocked});
+  for (const {holder,power} of unknown) onUnknownTarget?.(holder,power);
+  return hits;
+}
+
+export function collectPhaseTriggers(phase:"turnStart"|"turnEnd",actor:Combatant,field:Field,enabled:boolean) {
+  const owner = enabled && phase==="turnStart" ? collectAuras({kind:"ownerStart",holder:actor},field) : undefined;
+  const {hits,unknown} = collectAuras({kind:"target",phase,actor},field);
+  if (owner) hits.push(...owner.legacyOwner);
+  return {hits,unknown:enabled ? unknown : [],ownerAuras:owner?.active ?? []};
+}
+
+/** 范围投影不落盘。定时灵气离开范围后继续计时，但来源死亡或移除时随本次写入清理。
+ * 没有归属的旧效果不参与清理。 */
+export function withoutExpiredAuras(combatants: Combatant[]) {
+  if (!combatants.some(c => c.effects?.some(e => e.aura))) return combatants;
+  const owners = new Set(combatants.filter(c => !isDead(c)).map(c => c.cid));
+  let changed = false;
+  const result = combatants.map(c => {
+    if (!c.effects?.some(e => e.aura)) return c;
+    const effects = c.effects.filter(e => !e.aura || (!isRangeEffect(e) && owners.has(e.aura.ownerCid)));
+    // 普通同名状态可能先豁免或到期。仍在计时的灵气保留自己的可见状态。
+    if (effects.length === c.effects.length && !effects.some(e=>{
+      const status = e.aura?.status;
+      return status && status!=="grantCA" && !c.conditions.includes(status);
+    })) return c;
+    changed = true;
+    return withAuraEffects(c,effects);
+  });
+  return changed ? result : combatants;
+}
+
+/** 卡面与检定共享。范围修正随持有者和目标的可撤回位置、生命及墙体重建。 */
+export function auraCheckView(combatants: Combatant[], cols: number, rows: number, blocked: Set<string>) {
+  combatants = withoutExpiredAuras(combatants);
+  const view = new Map<string,Combatant>();
+  const {active} = collectAuras({kind:"project"},{combatants,cols,rows,blocked});
+  for (const hit of active) {
+    if (!hit.eff) continue;
+    const target = view.get(hit.target.cid) ?? hit.target;
+    view.set(target.cid,applyEffectToCombatant(target,hit.eff));
+  }
+  return view.size ? combatants.map(c=>view.get(c.cid) ?? c) : combatants;
+}
+
+/** 进入和持有者开始共用写入路径。常驻条目仅出现在检定和数据表的投影中。 */
+export function applyAuraHit(target:Combatant,hit:AuraHit,opts?:DamageOpts) {
+  if (hit.passive || !hit.eff || hit.target.cid!==target.cid) return target;
+  return applyEffectToCombatant(target,hit.eff,opts);
+}
+
+/** 主人半伤沿用原有指定来源与文本判定，不参与普通回合触发。 */
+export function masterAuraDamage(target:Combatant,raw:number,{combatants,cols,rows,blocked}:Field) {
+  if (!target.masterCid || !target.pos) return null;
+  const guard = combatants.find(g=>g.cid===target.masterCid);
+  if (!guard?.pos) return null;
+  const power = guard.attacks?.find(a=>a.kind==="aura" && /主人/.test(a.effectText ?? "") &&
+    /一半伤害|只受到一半/.test(a.effectText ?? ""));
+  if (!power || !spaceIntersects(target.pos,target.size ?? 1,auraCellsOf(guard,power,cols,rows,blocked))) return null;
+  return Math.max(1,Math.floor(raw/2));
+}
+
+/** 按队列执行到这一项时的目标结算，保留排在前面的任务已写入的效果。 */
+export function applyPhaseCondition(target: Combatant, hit: PhaseTriggerHit,
+  boundary: "turnStart" | "turnEnd", turnOrder: string[], turnIndex: number) {
+  if (hit.kind !== "auraCondition" || target.cid !== hit.target.cid) return target;
+  if (hit.auraEffect) return applyEffectToCombatant(target,hit.auraEffect);
+  if (!hit.condition) return target;
+  // 旧规格按先攻锚定。目标回合开始施加的“下回合结束”跳过本次结束。
+  const skip = hit.expiryOwner ? turnOrder.indexOf(hit.owner.cid) <= turnIndex
+    : hit.expires === "end" && boundary === "turnStart";
+  return applyAuraCondition(target, hit.condition, hit.expires ?? "start", {
+    source: hit.expiryOwner ? hit.owner.cid : undefined, phase: skip ? 2 : 1,
+  });
+}
+
+/** 只结算一次。状态沿用来源和计时，伤害用原有减免、临时生命和重伤管线。 */
+export function applyPhaseHit(hit:PhaseTriggerHit,phase:"turnStart"|"turnEnd",
+  turnOrder:string[],turnIndex:number,opts?:DamageOpts) {
+  const target = hit.target;
+  switch (hit.kind) {
+    case "immediate": return {next:target};
+    case "auraCondition": return {next:applyPhaseCondition(target,hit,phase,turnOrder,turnIndex)};
+    case "auraDamage": {
+      const next = {...target};
+      const applied = dealDamage(next,hit.dmg!,{...opts,...(hit.type ? {type:hit.type} : {})});
+      return {next,applied};
+    }
+    case "auraHeal": {
+      const next = {...target};
+      heal(next,hit.heal!);
+      return {next};
+    }
+    case "auraOngoing": {
+      const next = {...target};
+      addOngoingDamage(next,{value:hit.value!,saveOn:hit.saveOn ?? "end",...(hit.type ? {type:hit.type} : {})});
+      return {next};
+    }
+  }
+}

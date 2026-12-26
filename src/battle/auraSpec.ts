@@ -23,7 +23,7 @@ type AuraRule = {
   raw: string;
 };
 export type AuraSpec = AuraRule & { additional?: AuraRule[] };
-type AuraReading = AuraSpec | { mode: "manual"; event: AuraEvent; raw: string } | { mode: "phase" };
+type AuraReading = AuraSpec | { mode: "manual"; event: AuraEvent; raw: string } | { mode: "phase"; specs: EffectSpec[] };
 
 const defenses: Record<string, DefenseKey> = { AC:"ac", 强韧:"fort", 反射:"ref", 意志:"will" };
 
@@ -216,38 +216,15 @@ export function readAura(power: AttackOption, ownerName: string): AuraReading {
   // 旧档的局部阶段标注不能跳过正文中的附带效果。
   if (clauses.length > 1 || /活体|不死|构[装造]|植物|等级|每回合|伤害[，,]?(?:且|并|以及|同时)|豁免|恐惧|战斗优势/.test(text) ||
       [...statuses.keys()].some(word=>text.includes(word))) return manual;
-  // 保留已有独立阶段处理的灵气，避免又在持有者侧挂载一次。
-  if (manual.event !== "enter" && power.effectSpecs?.some(s =>
-    s.kind === "auraDamage" || s.kind === "auraHeal" || s.kind === "auraOngoing" || s.kind === "auraCondition"
-  )) return {mode:"phase"};
+  // 仅旧存档兼容。所有支持的遭遇、热恢复和导入快照都已迁移或停止接收
+  // 仅靠阶段标注才能执行的灵气后，可连同 runner 的 phase 分支一起删除。
+  // 整句自动规则和上方明确要求人工裁决的限制始终优先。
+  const specs = power.effectSpecs?.filter(s =>
+    s.kind === "auraDamage" || s.kind === "auraHeal" || s.kind === "auraOngoing" || s.kind === "auraCondition");
+  if (manual.event !== "enter" && specs?.length) return {mode:"phase", specs};
   return manual;
 }
 
 export function auraRules(spec: AuraSpec) {
   return [spec, ...(spec.additional ?? [])];
-}
-
-/** 导入时没有目标，不能把带限定的规则存成无条件载荷。正式阶段按当时的目标重读。 */
-export function targetPhaseEffects(spec: AuraSpec, target?: Combatant, onUnknown?: (rule:AuraRule)=>void): EffectSpec[] {
-  const effects: EffectSpec[] = [];
-  for (const rule of auraRules(spec)) {
-    if (!rule.events.some(e=>e === "targetStart" || e === "targetEnd")) continue;
-    if (target) {
-      const eligible = matchesAuraCondition(rule,target);
-      if (eligible == null) onUnknown?.(rule);
-      if (!eligible) continue;
-    } else if (rule.condition.creature || rule.condition.minLevel || rule.condition.maxLevel) continue;
-    for (const event of rule.events) {
-      if (event !== "targetStart" && event !== "targetEnd") continue;
-      const trigger = event === "targetStart" ? "start" : "end";
-      const faction = rule.target === "any" ? undefined : rule.target;
-      const effect = rule.effect;
-      if (effect.kind === "damage") effects.push({kind:"auraDamage", raw:rule.raw, trigger,
-        faction, value:effect.amount, type:effect.type});
-      if (effect.kind === "condition") effects.push({kind:"auraCondition", raw:rule.raw, trigger, faction,
-        ...(effect.status === "grantCA" ? {grantCA:true} : {condition:effect.status}),
-        expires:effect.duration.endsWith("Start") ? "start" : "end", expiryOwner:effect.duration.startsWith("owner")});
-    }
-  }
-  return effects;
 }

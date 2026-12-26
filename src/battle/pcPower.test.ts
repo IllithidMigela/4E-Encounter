@@ -40,6 +40,11 @@ function power(actionType: string, attack: string, hit: string, extra = ""): Ent
 }
 
 describe("pcPowerToAttack 动作类型", () => {
+  it("灵气保留原文，不写入旧阶段标注",()=>{
+    const aura = pcPowerToAttack(power("灵气","力量 vs. AC","目标倒地。"),glance);
+    expect(aura).toMatchObject({kind:"aura",effectText:expect.stringContaining("倒地")});
+    expect(aura).not.toHaveProperty("effectSpecs");
+  });
   it.each([
     ["标准动作", "standard"],
     ["标准", "standard"],

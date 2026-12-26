@@ -2,7 +2,10 @@ import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { applyPhaseCondition, planPhaseTriggers } from "../app/phaseTriggers";
+import { planPhaseTriggers } from "../app/phaseTriggers";
+import { applyBoundary, planBoundary } from "../app/turnBoundary";
+import { RollHistory } from "../rollHistory";
+import { saveRoll } from "./saveRoll";
 import { defaultAuto } from "../uiPrefs";
 import { parseMonsterLibrary, type CreatureClassMap, type Entry } from "../monsterParse";
 import type { Combatant, UndoUnit } from "../types";
@@ -13,7 +16,7 @@ import { arrange, needsChoice } from "./phaseOrder";
 import { applyEffectToCombatant, effectApplyParts } from "./resolve";
 import RosterPanel from "./RosterPanel";
 import { advanceActor } from "./turn";
-import { auraCheckView, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, withoutExpiredAuras } from "./triggers";
+import { applyPhaseCondition, applyAuraHit, planAuraEntry, auraCheckView, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, withoutExpiredAuras } from "./auraRunner";
 
 // MM/227、MM3/764、MM/248。先核对分册、完整标题与原文，再按正式怪物库总表覆盖分类。
 const entries: Entry[] = JSON.parse(readFileSync("public/data/creature.json","utf8"));
@@ -26,6 +29,8 @@ function place(book:"MM"|"MM3", id:string, raw:string): Combatant {
 }
 const otyugh = place("MM","食腐怪 Otyugh","活体敌人在该灵气内时攻击骰受到-2减值。");
 const ghast = place("MM3","妖鬼 Ghast","任何在该灵气内开始回合的活体生物迟缓直到该妖鬼下回合结束。");
+const wyrmling = place("MM3","火山崽龙 Volcanic Dragon Wyrmling","任何在该灵气内结束回合的敌人受到 3 点毒素伤害。");
+const fist = place("MM3","石暴君之拳 Fist of the Stone Tyrant","任何在该灵气内开始回合的敌人迟缓直到其下回合开始。");
 const skeleton = {...place("MM","朽坏骷髅 Decrepit Skeleton","活化生物（不死生物）"),team:"blue",pos:{x:1,y:2}};
 const dummy:Combatant = {kind:"pc",cid:"t",name:"木靶",team:"blue",species:"类人生物",level:5,
   size:1,pos:{x:1,y:2},conditions:[],attacks:[],hp:40,maxHp:40,bloodied:20,tempHp:0,surgeValue:10,
@@ -54,6 +59,21 @@ describe("App 回合边界分派",()=>{
       onPatchCid:noop,onSetInitiative:noop,onToggleExpanded:noop,onRemove:noop,
     }));
   }
+  it("四张原卡按正式导入和开关分派，区分目标时点、期限与常驻投影",()=>{
+    const at = (h:Combatant,at:"start"|"end") =>
+      planPhaseTriggers(at,dummy.cid,[h,dummy],12,10,walls,trigger)!.enabled.map(row=>row.hit);
+    for (const [h,owner,when] of [[ghast,ghast.cid,"end"],[fist,dummy.cid,"start"]] as const) {
+      expect(at(h,"start")).toMatchObject([{kind:"auraCondition",condition:"slowed",
+        auraEffect:{effects:[{manualTimer:{owner,at:when}}]}}]);
+      expect(at(h,"end")).toEqual([]);
+    }
+    expect(at(wyrmling,"start")).toEqual([]);
+    expect(at(wyrmling,"end")).toMatchObject([{kind:"auraDamage",dmg:3,type:"poison"}]);
+    expect(at(otyugh,"start")).toEqual([]);
+    expect(stats(otyugh,dummy).attack.delta).toBe(-2);
+    expect(dummy.effects).toBeUndefined();
+  });
+
   it("从妖鬼切到木靶，命中一次，写回后数据表两列可见，一步撤回",()=>{
     const next = advanceActor(group,order,0,1);
     const plan = planPhaseTriggers("start",order[next.nextIndex],group,12,10,walls,trigger)!;
@@ -119,6 +139,103 @@ describe("App 回合边界分派",()=>{
     expect(plan.enabled).toEqual([]);
     expect(roster(all,0,[large.cid,...order.slice(1)])).toContain("攻击骰-2");
     expect(wood.effects).toBeUndefined();
+  });
+});
+
+describe("正式相位规划、重排、应用与撤回",()=>{
+  function field(holder:Combatant,target=dummy,index=1) {
+    return {turnOrder:[holder.cid,target.cid],turnIndex:index,round:2,combatants:[holder,target],
+      mapCols:12,mapRows:12,obstacles:new Set<string>(),zones:[],settings:{auto:defaultAuto()}};
+  }
+  const noDice = ()=>{ throw Error("意外掷骰"); };
+  function settle(input:ReturnType<typeof field>,at:"start"|"end",draw:typeof saveRoll=noDice) {
+    const plan = planBoundary(input,at);
+    if (plan?.kind!=="ready") throw Error("应直接结算");
+    return applyBoundary(plan,1,draw);
+  }
+  it("四卡按实际队列结算，回写、日志与撤回相符，投影不改原棋子",()=>{
+    for (const h of [ghast,fist,wyrmling,otyugh]) {
+      const input = field(h,dummy,h===otyugh ? 0 : 1);
+      const undo = before(h,dummy);
+      const result = settle(input,h===wyrmling ? "end" : "start");
+      const after = result.combatants[1];
+      expect(result.trace).toHaveLength(1);
+      expect(result.trace[0].detail).toContain("原文");
+      expect(result.events.filter(e=>e.kind==="write")).toHaveLength(h===otyugh ? 0 : 1);
+      if (h===otyugh) {
+        expect(after).toBe(dummy);
+        expect(stats(h,after).attack.delta).toBe(-2);
+      } else if (h===wyrmling) {
+        expect(after.hp).toBe(37);
+        expect(result.trace[0].changes).toMatchObject([{kind:"hp",before:40,after:37}]);
+      } else {
+        expect(after.conditions).toEqual(["slowed"]);
+        expect(after.effects).toMatchObject([{manualTimer:h===ghast ? {owner:h.cid,at:"end"} : {owner:dummy.cid,at:"start"}}]);
+      }
+      expect(undo(after)).toEqual(dummy);
+    }
+    expect(dummy.hp).toBe(40);
+    expect(dummy.conditions).toEqual([]);
+  });
+
+  it("石暴君之拳先刷新再到期，确认时已离场须重排，同一计划可重复计算",()=>{
+    const first = settle(field(fist),"start").combatants[1];
+    const input = field(fist,first);
+    const prompt = planBoundary(input,"start");
+    if (prompt?.kind!=="prompt") throw Error("应请求重排");
+    const order = prompt.items.map(x=>x.id).reverse();
+    expect(order).toHaveLength(2);
+    const choice = {order,declined:[]};
+    expect(planBoundary(field({...fist,pos:outside},first),"start",choice)?.kind).toBe("prompt");
+    const plan = planBoundary(input,"start",choice);
+    if (plan?.kind!=="ready") throw Error("未能确认");
+    const result = applyBoundary(plan,1,noDice);
+    expect(result.combatants[1].conditions).toContain("slowed");
+    expect(result.combatants[1].effects).toHaveLength(1);
+    expect(applyBoundary(plan,1,noDice)).toEqual(result);
+  });
+
+  it("移动会话按来源和威能去重，常驻只展示原文，资料不足提示裁决",()=>{
+    const map = {combatants:[otyugh,dummy],cols:12,rows:12};
+    const [entry] = planAuraEntry(dummy,outside,dummy.pos!,map,dummy.cid);
+    expect(entry.text).toContain("攻击骰-2");
+    expect(entry.text).toContain("原文");
+    expect(entry.notice).toBeUndefined();
+    expect(applyAuraHit(dummy,entry.hit)).toBe(dummy);
+    expect(planAuraEntry(dummy,outside,dummy.pos!,map,dummy.cid,new Set([entry.key]))).toEqual([]);
+    const [unknown] = planAuraEntry({...dummy,species:undefined},outside,dummy.pos!,map,dummy.cid);
+    expect(unknown.notice?.lines.join("")).toContain("请 DM 手动裁决");
+  });
+
+  it("旧档仅有阶段标注时沿用治疗、持续伤害、持有者标记，不能重复触发",()=>{
+    const raw = "旧档阶段记录";
+    const base = ghast.attacks.find(p=>p.kind==="aura")!;
+    const saved:Combatant = {...ghast,attacks:[{...base,effectText:raw,effectSpecs:[
+      {kind:"auraHeal",raw,value:4,trigger:"start",targetBloodied:true},
+      {kind:"auraOngoing",raw,value:3,trigger:"end",type:"cold"},
+      {kind:"auraCondition",raw,condition:"marked",ownerTrigger:true,expiryOwner:true,expires:"end"},
+    ]}]};
+    const h:Combatant = JSON.parse(JSON.stringify(saved));
+    const hurt = {...dummy,hp:18};
+    expect(settle(field(h,hurt),"start").combatants[1].hp).toBe(22);
+    expect(settle(field(h),"start").trace).toHaveLength(0);
+    expect(settle(field(h),"end").combatants[1].ongoingDamage).toMatchObject([{value:3,type:"cold"}]);
+    const marked = settle(field(h,dummy,0),"start");
+    expect(marked.trace).toHaveLength(1);
+    expect(marked.combatants[1].condUntil?.marked).toMatchObject({source:h.cid,at:"end",phase:2});
+  });
+
+  it("回合末伤害先抵临时生命，再判新濒死并只掷一次死亡豁免",()=>{
+    const keys:string[] = [];
+    const input = field(wyrmling,{...dummy,hp:2,tempHp:1,deathSaveFails:2});
+    const result = settle(input,"end",(key,mod)=>{
+      keys.push(key);
+      return saveRoll(key,mod,new RollHistory(()=>0));
+    });
+    expect(keys).toEqual([dummy.cid+":死亡豁免"]);
+    expect(result.trace.map(n=>n.label)).toEqual([expect.stringContaining("伤害 3"),"新进入濒死 · 死亡豁免"]);
+    expect(result.combatants[1]).toMatchObject({tempHp:0,hp:-21,deathSaveFails:0});
+    expect(result.events.at(-1)).toEqual({kind:"hpZero",cid:dummy.cid,hp:-21});
   });
 });
 

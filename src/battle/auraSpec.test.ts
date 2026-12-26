@@ -6,7 +6,7 @@ import { dealDamage, defModOf, effectiveMoveLimit } from "../engine";
 import { attackAdjustmentsOf, attackModOf } from "./conditionRules";
 import { applyEffectToCombatant, resolveCombatantHitDamagesWithFlow } from "./resolve";
 import { readAura } from "./auraSpec";
-import { auraCheckView, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, withoutExpiredAuras } from "./triggers";
+import { auraCheckView, auraEnterDetect, auraTurnStartTick, phaseTriggerCheck, withoutExpiredAuras } from "./auraRunner";
 import { snapshotBefore, restoreCombatants } from "./combatantUndo";
 import { tickNotes } from "./ManualAttack";
 
@@ -82,6 +82,7 @@ describe("分册原文 → 触发与检定",()=>{
   it.each([king,hag])("$name 限定对象或可选支付整句交给 DM",({name,power})=>{
     expect(power.coverage).toBe("manual");
     expect(readAura(power,name).mode).toBe("manual");
+    expect(power).not.toHaveProperty("effectSpecs");
     expect(start(owner(power)).map(x=>x.eff)).toEqual([null,null]);
   });
   it.each([ghoul,sky,ooze])("$name 去除效果、目标和覆盖标注，重载仍按原文得到相同修正",({power})=>{
@@ -99,6 +100,10 @@ describe("分册原文 → 触发与检定",()=>{
 
 // 新增卡已由 aura-coverage.mjs 与分册对齐。按整卡哈希预留，冻结句式后再核对原文。
 const howler = card("MM3","嚎兽恐怖化身 Howler Terror Incarnate","任何在该灵气内开始和结束回合的敌人受到 10 点心灵伤害。");
+// 固定旧档载荷，不能借新解析器生成兼容性样本。
+const oldHowlerSpecs: NonNullable<AttackOption["effectSpecs"]> = (["start","end"] as const).map(trigger=>({
+  kind:"auraDamage",trigger,faction:"enemy",value:10,type:"psychic",raw:howler.power.effectText!,
+}));
 const phase = (h:Combatant,t:Combatant,at:"turnStart"|"turnEnd")=>phaseTriggerCheck(at,t,[h,t],12,12);
 function step(before:Combatant[], cid:string) {
   const unit:UndoUnit = {id:1, round:1, label:"灵气", before:{}};
@@ -112,7 +117,7 @@ describe("预留原文：进出、开始与结束、重载及一步撤回",()=>{
     const t = {...enemy,tempHp:3,resistances:{psychic:2}};
     expect(enter(h,t)).toEqual([]);
     expect(start(h)).toEqual([]);
-    expect(howler.power.effectSpecs?.map(s=>s.trigger)).toEqual(["start","end"]);
+    expect(howler.power).not.toHaveProperty("effectSpecs");
     const undo = step([h,t],t.cid);
     const hit = phase(h,t,"turnStart");
     expect(hit).toMatchObject([{dmg:10,type:"psychic"}]);
@@ -120,7 +125,7 @@ describe("预留原文：进出、开始与结束、重载及一步撤回",()=>{
     dealDamage(damaged,hit[0].dmg!,{type:hit[0].type});
     expect(damaged).toMatchObject({hp:35,tempHp:0});
     expect(undo([h,damaged])).toEqual([h,t]);
-    const specs = howler.power.effectSpecs!;
+    const specs = oldHowlerSpecs;
     for (const effectSpecs of [undefined, [...specs,...specs]]) {
       const loaded = owner(JSON.parse(JSON.stringify({...howler.power,effectSpecs})));
       for (const at of ["turnStart","turnEnd"] as const) {
@@ -310,7 +315,7 @@ describe("限定目标 · 冻结实现后按分册核源的灵气与目标卡",(
   });
   it("妖鬼只在活体目标回合开始挂迟缓，出圈后按持有者期限解除，撤回还原",()=>{
     const h = holderOf(card("MM3","妖鬼 Ghast","任何在该灵气内开始回合的活体生物迟缓直到该妖鬼下回合结束。"));
-    const loaded = {...h,attacks:[{...h.attacks[0],effectSpecs:howler.power.effectSpecs}]};
+    const loaded = {...h,attacks:[{...h.attacks[0],effectSpecs:oldHowlerSpecs}]};
     for (const t of [undead,construct,away(living)]) expect(phase(loaded,t,"turnStart")).toEqual([]);
     expect(enter(h,living)).toEqual([]);
     expect(phase(h,living,"turnEnd")).toEqual([]);
@@ -405,7 +410,7 @@ describe("改写正文验证组合，不计入真实卡抽取账",()=>{
     expect(phase(h,ally,"turnStart")).toMatchObject([{dmg:2,type:"lightning"}]);
     expect(start(h)).toEqual([]);
     for (const text of ["灵气内的敌人每回合受到5点伤害。","任何在该灵气内开始回合的敌人受到5点伤害。敌人不能快步。"]) {
-      const p = {...rewrite(text),effectSpecs:howler.power.effectSpecs};
+      const p = {...rewrite(text),effectSpecs:oldHowlerSpecs};
       expect(readAura(p,h.name).mode).toBe("manual");
       expect(phase(owner(p),enemy,"turnStart")).toEqual([]);
     }

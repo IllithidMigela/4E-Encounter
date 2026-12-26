@@ -4,7 +4,7 @@
 // 注意：本文件相对导入必须带 .ts 扩展名（Node 原生 TS 执行要求）。
 import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey, EffectSpec } from "./types.ts";
 import { DAMAGE_TYPE_ZH } from "./types.ts";
-import { readAura, targetPhaseEffects } from "./battle/auraSpec.ts";
+import { readAura } from "./battle/auraSpec.ts";
 
 export interface Entry {
   id: string;
@@ -1534,7 +1534,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       let effectSpecs: EffectSpec[] | undefined;
       let coverage: "fully" | "partial" | "manual" | undefined;
       let unparsed: string[] | undefined;
-      if (specSrc.trim()) {
+      if (attackKind !== "aura" && specSrc.trim()) {
         // 批：按 4e 分段语义标注生效时机——命中/次命中/紧凑从句 → hit（仅命中生效）；
         // 未命中 → miss；效果 → 恒生效（缺省 when，命中/未命中都挂载）
         const hitParts = [seg.hit, seg.second, compClause].filter((x): x is string => !!x);
@@ -1690,7 +1690,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         trigger,
         damageType,
         forcedDist,
-        effectSpecs,
+        ...(attackKind === "aura" ? {} : {effectSpecs}),
         coverage: usageReview ? "manual" : triggerAction && coverage === "fully" ? "partial" : coverage,
         unparsed,
         multiHits,
@@ -1705,14 +1705,9 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         if (reading.mode === "manual") {
           opt.coverage = "manual";
           opt.unparsed = [desc];
-          opt.effectSpecs = [{kind:"manual",raw:desc}];
         } else if (reading.mode === "auto") {
           opt.coverage = "fully";
           opt.unparsed = undefined;
-          // 导入和旧档重读共用同一套目标阶段载荷。
-          // 常驻修正按当前覆盖格读取，不能作为一次性 buff 从侧栏挂载。
-          const phases = targetPhaseEffects(reading);
-          opt.effectSpecs = phases.length ? phases : undefined;
         }
       }
       stats.attacks.push(opt);

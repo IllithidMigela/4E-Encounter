@@ -263,7 +263,7 @@ export interface EffectSpec {
 export type BattlePhase = "turnStart" | "turnEnd" | "hit";
 
 /** 阶段检查命中的一次效应触发（来源 + 触发条件已满足 + 载荷）。
- * 由 triggers.phaseTriggerCheck 在每个阶段对棋子统一检查收集；灵光回合触发与反应类威能共用。 */
+ * 由 auraRunner.collectPhaseTriggers 在每个阶段对棋子统一检查收集；灵光回合触发与反应类威能共用。 */
 export interface PhaseTriggerHit {
   /** 已完整解析的灵气状态，与进入及持有者开始共用同一挂载路径。 */
   auraEffect?: EffectApplyTarget;
@@ -384,7 +384,7 @@ export interface AttackOption {
   damageType?: string;
   /** 强制移动（推/拉/滑）距离汇总：供结算条/强制移动模式预知 */
   forcedDist?: number;
-  /** 威能效果语义化列表（第 2 层）；空 = 未解析出可执行效果 */
+  /** 普通威能的语义化效果列表。灵气仅旧存档兼容，删除条件见 readAura */
   effectSpecs?: EffectSpec[];
   /** 解析覆盖率：fully=全部语义化 / partial=部分语义化 / manual=需 DM 裁决 */
   coverage?: "fully" | "partial" | "manual";

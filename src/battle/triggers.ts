@@ -1,13 +1,11 @@
-// 批 2-2：触发系统纯函数层（借机双触发源 + 灵气/zone 辅助）
+// 批 2-2：触发系统纯函数层（借机双触发源 + zone 辅助）
 // 借机：移动离开威胁格 / 使用远程/区域威能时被邻接敌人借机。
 // 约定：全部纯函数、不突变入参；骰子经参数注入（d20 返回 1..20，damage 返回掷骰点数）。
 // 复用 engine 的 reachCells/closeBurstCells/affectedIn/centerOf/parseRange/computeDamage/threatCells/threatReachOf
 // 与 resolve 的 applyEffectToCombatant。
-import type { AttackOption, BattlePhase, Combatant, ConditionKey, EffectApplyTarget, EffectSpec, PhaseTriggerHit, Zone } from "../types";
+import type { AttackOption, BattlePhase, Combatant, ConditionKey, EffectApplyTarget, EffectSpec, Zone } from "../types";
 import {
   affectedIn,
-  auraRadius,
-  closeBurstCells,
   computeDamage,
   condUntilOf,
   dealDamageDetailed,
@@ -24,10 +22,7 @@ import {
   type Point,
 } from "../engine";
 import { applyEffectToCombatant } from "./resolve";
-import { auraRules, matchesAuraCondition, readAura, targetPhaseEffects, type AuraSpec } from "./auraSpec";
-import { auraStatusTarget, withAuraEffects } from "./auraStatus";
-import { DEFENSE_LABEL } from "../types";
-import { effectiveStatsOf, isRangeEffect } from "./effectiveStats";
+import { effectiveStatsOf } from "./effectiveStats";
 import { maxDamage, parseDiceExpr } from "../dice";
 
 /** 触发检测上下文（不变数据；App 每次调用时从当前状态装配） */
@@ -127,7 +122,7 @@ function occupiedCells(m: Pick<Combatant, "pos" | "size">): Set<string> {
 }
 
 /** 某位置（新左上角）的占格是否与威胁格集相交 */
-function spaceIntersects(pos: Point, size: number, threat: Set<string>): boolean {
+export function spaceIntersects(pos: Point, size: number, threat: Set<string>): boolean {
   for (let dy = 0; dy < size; dy++) {
     for (let dx = 0; dx < size; dx++) {
       if (threat.has(pos.x + dx + "," + (pos.y + dy))) return true;
@@ -408,7 +403,7 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
       case "manual":
         break; // 地图/弹窗处理，不在此挂载
       case "auraDamage":
-        // 灵气回合触发伤害：即时扣血（触发时点/阵营/重伤条件由 auraDamageTick 判断，不挂载为持久效果）
+        // 普通威能中混入的旧伤害标注。正式灵气触发统一由 auraRunner 收集。
         if ((s.value ?? 0) > 0) {
           out.damage = s.value;
           if (s.type) out.damageType = s.type;
@@ -419,80 +414,6 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
     }
   }
   return has ? out : null;
-}
-
-// ---------- 批 2b 预留：灵气 / zone 辅助（纯函数，未接线则零副作用） ----------
-
-/** 灵气覆盖格：以持有者整个空间为中心、半径 radius 的填满区域（含自身占地）。
- * P0-11：可选 blocked（障碍）→ 按「持有者占地 → 覆盖格」效果线过滤，墙后格不计入灵气。 */
-export function auraCellsOf(
-  holder: Combatant,
-  power: AttackOption,
-  cols: number,
-  rows: number,
-  blocked?: Set<string>,
-): Set<string> {
-  const r = auraRadius(power.range);
-  if (r === null || !holder.pos) return new Set();
-  const cells = closeBurstCells(holder.pos, holder.size, r, cols, rows);
-  if (!blocked || blocked.size === 0) return cells;
-
-  const out = new Set<string>();
-  for (const k of cells) {
-    const [x, y] = k.split(",").map(Number);
-    if (!losBlocked(holder.pos, { x, y }, blocked, holder.size)) out.add(k);
-  }
-  return out;
-}
-
-type AuraHit = {
-  owner: Combatant; power: AttackOption; target: Combatant;
-  eff: EffectApplyTarget | null; passive: boolean; raw: string;
-};
-
-/** 范围与事件由调用方确认。这里只绑定阵营、条件和目标，绝不把描述性旧规格当作效果。 */
-function auraHit(owner: Combatant, power: AttackOption, target: Combatant, byCid: Map<string,Combatant>,
-  spec: Exclude<ReturnType<typeof readAura>, {mode:"phase"}>, current?:string): AuraHit | undefined {
-  if (target.hp <= 0 || owner.cid === target.cid) return;
-  const hit = {owner, power, target, raw:spec.raw, passive:false};
-  if (spec.mode === "manual") return {...hit, eff:null};
-  if (spec.target !== "any" && sameTeam(owner,target,byCid) !== (spec.target === "ally")) return;
-  const eligible = matchesAuraCondition(spec,target);
-  if (eligible === false) return;
-  if (eligible == null) return {...hit, eff:null};
-  const passive = spec.effect.kind !== "damage" && spec.effect.duration === "inside";
-  return {...hit, passive, eff:auraPayload(owner, power, target, spec, current)};
-}
-
-export function auraEffectTargets(holder: Combatant, power: AttackOption, target = holder,
-  spec: ReturnType<typeof readAura> = readAura(power,holder.name), current?:string): EffectApplyTarget | null {
-  if (spec.mode !== "auto" || !matchesAuraCondition(spec,target)) return null;
-  return auraPayload(holder,power,target,spec,current);
-}
-
-function auraPayload(holder: Combatant, power: AttackOption, target: Combatant, spec: AuraSpec, current?:string): EffectApplyTarget {
-  const effect = spec.effect;
-  const base: EffectApplyTarget = {cid:target.cid, conditions:[]};
-  if (effect.kind === "damage") return {...base, damage:effect.amount, damageType:effect.type};
-  if (effect.kind === "condition") return auraStatusTarget(holder,power,target,effect,current);
-  const checks = effect.checks.map(k=>k === "attack" ? "攻击骰" : DEFENSE_LABEL[k]).join("、");
-  const label = holder.name+"【"+power.name+"】"+checks+fmtMod(effect.value);
-  const inside = effect.duration === "inside";
-  const duration = inside ? "灵气内" : effect.duration === "ownerEnd" ? "直到持有者回合结束" : "直到目标回合结束";
-  return {...base, effects:[{
-    kind:"buff", label:label+"（"+duration+"）", source:holder.name+"【"+power.name+"】", raw:spec.raw, duration,
-    aura:{ownerCid:holder.cid, powerKey:power.key},
-    ...(effect.power ? {bonusType:"power"} : {}),
-    ...(effect.checks.includes("attack") ? {atkMods:effect.value}
-      : {defMods:Object.fromEntries(effect.checks.map(k=>[k,effect.value]))}),
-    ...(!inside ? {manualTimer:{source:holder.cid,owner:effect.duration === "ownerEnd" ? holder.cid : target.cid,
-      at:"end",skip:false}} : {}),
-  }]};
-}
-
-function listeners(spec: ReturnType<typeof readAura>, event: "ownerStart" | "enter") {
-  if (spec.mode === "auto") return auraRules(spec).filter(r => r.events.includes(event));
-  return spec.mode === "manual" && spec.event === event ? [spec] : [];
 }
 
 /** zone 对范围内棋子结算（trigger=enter/start/end 时调用）：
@@ -515,7 +436,7 @@ export function zoneTickEffects(
   return { auto, manual };
 }
 
-// ---------- 批 2b-1：灵气 / zone 进入检测（纯函数，供落子副作用与回合开始接线） ----------
+// ---------- 批 2b-1：zone 进入检测（纯函数，供落子副作用与回合开始接线） ----------
 
 /** 移动占格差集：从 from 移动到 to 后「新进入」的格（旧占格不再计入）。 */
 export function enterCellsOf(from: Point, to: Point, size: number): Set<string> {
@@ -537,106 +458,6 @@ export function enterCellsOf(from: Point, to: Point, size: number): Set<string> 
 export function zoneEnterDetect(from: Point, to: Point, size: number, zones: Zone[]): Zone[] {
   const entered = enterCellsOf(from, to, size);
   return zonesAt(zones, entered).filter((z) => z.trigger === "enter");
-}
-
-/** 占地从完全在外到至少一格在内，只在跨越边界时触发。 */
-export function auraEnterDetect(
-  mover: Combatant,
-  from: Point,
-  to: Point,
-  combatants: Combatant[],
-  cols: number,
-  rows: number,
-  blocked?: Set<string>,
-  current = mover.cid,
-): AuraHit[] {
-  const out: AuraHit[] = [];
-  const byCid = new Map(combatants.map(c=>[c.cid,c]));
-  for (const c of combatants) {
-    if (c.cid === mover.cid || !c.pos || c.hp <= 0) continue;
-    for (const power of c.attacks ?? []) {
-      if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
-      const rules = listeners(readAura(power,c.name),"enter");
-      if (!rules.length) continue;
-      const cells = auraCellsOf(c, power, cols, rows, blocked);
-      if (spaceIntersects(from,mover.size,cells) || !spaceIntersects(to,mover.size,cells)) continue;
-      for (const rule of rules) {
-        const hit = auraHit(c,power,mover,byCid,rule,current);
-        if (hit) out.push(hit);
-      }
-    }
-  }
-  return out;
-}
-
-/** 持有者回合开始，按灵气、目标逐条返回。检定只读取范围内常驻修正。 */
-export function auraTurnStartTick(
-  holder: Combatant,
-  combatants: Combatant[],
-  cols: number,
-  rows: number,
-  blocked?: Set<string>,
-): AuraHit[] {
-  const hits: AuraHit[] = [];
-  if (!holder.pos || holder.hp <= 0) return hits;
-  const byCid = new Map(combatants.map((c) => [c.cid, c]));
-  for (const power of holder.attacks ?? []) {
-    if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
-    const rules = listeners(readAura(power,holder.name),"ownerStart");
-    if (!rules.length) continue;
-    const cells = auraCellsOf(holder,power,cols,rows,blocked);
-    for (const target of affectedIn(combatants,cells,holder.cid)) {
-      for (const rule of rules) {
-        const hit = auraHit(holder,power,target,byCid,rule,holder.cid);
-        if (hit) hits.push(hit);
-      }
-    }
-  }
-  return hits;
-}
-
-/** 范围投影不落盘。定时灵气离开范围后继续计时，但来源死亡或移除时随本次写入清理。
- * 没有归属的旧效果不参与清理。 */
-export function withoutExpiredAuras(combatants: Combatant[]) {
-  if (!combatants.some(c => c.effects?.some(e => e.aura))) return combatants;
-  const owners = new Set(combatants.filter(c => !isDead(c)).map(c => c.cid));
-  let changed = false;
-  const result = combatants.map(c => {
-    if (!c.effects?.some(e => e.aura)) return c;
-    const effects = c.effects.filter(e => !e.aura || (!isRangeEffect(e) && owners.has(e.aura.ownerCid)));
-    // 普通同名状态可能先豁免或到期。仍在计时的灵气保留自己的可见状态。
-    if (effects.length === c.effects.length && !effects.some(e=>{
-      const status = e.aura?.status;
-      return status && status!=="grantCA" && !c.conditions.includes(status);
-    })) return c;
-    changed = true;
-    return withAuraEffects(c,effects);
-  });
-  return changed ? result : combatants;
-}
-
-/** 卡面与检定共享。范围修正随持有者和目标的可撤回位置、生命及墙体重建。 */
-export function auraCheckView(combatants: Combatant[], cols: number, rows: number, blocked: Set<string>) {
-  combatants = withoutExpiredAuras(combatants);
-  const view = new Map<string,Combatant>();
-  for (const owner of combatants) {
-    if (!owner.attacks?.some(p=>p.kind === "aura")) continue;
-    for (const hit of auraTurnStartTick(owner,combatants,cols,rows,blocked)) {
-      if (!hit.passive || !hit.eff) continue;
-      const target = view.get(hit.target.cid) ?? hit.target;
-      view.set(target.cid,applyEffectToCombatant(target,hit.eff));
-    }
-  }
-  return view.size ? combatants.map(c=>view.get(c.cid) ?? c) : combatants;
-}
-
-// ---------- 批 7：阶段检查 · 效应触发器接口（灵光 + 反应类威能统一触发） ----------
-
-/** EffectSpec.trigger（start/end/enter）→ 战斗阶段（BattlePhase）映射；enter 由移动时点独立处理，返回 null。 */
-export function specTriggerPhase(trigger?: EffectSpec["trigger"]): BattlePhase | null {
-  if (trigger === "start") return "turnStart";
-  if (trigger === "end") return "turnEnd";
-  return null;
 }
 
 /** 反应威能触发阶段分类：从「触发：」原文判定——
@@ -677,166 +498,6 @@ export function immediateRangeOk(triggerText: string, owner: Combatant, target: 
   const m = triggerText.match(/离此[^，。；]{0,6}?(\d+)格内/);
   if (m) return spaceDist(owner, target) <= parseInt(m[1], 10);
   return true;
-}
-
-/**
- * 阶段检查（核心接口）：target 处于战斗阶段 phase（回合开始/回合结束/被命中）时，
- * 收集当前影响它的全部效应触发：
- * 1. 灵气回合触发——遍历所有持有者灵气（spec.trigger 与 phase 匹配、灵气格覆盖、阵营/重伤条件通过），
- *    返回**数组**（同一时点多个持有者的全部命中载荷，修复多重灵气叠加只结算一者的缺陷）。
- * 2. 反应威能（immediate）——`immediateTriggerPhase(power) === phase` 且位置条件满足（供回合边界类触发提示 DM 裁决）。
- * auraCondition 中 ownerTrigger（持有者回合开始侧）在此跳过，由 ownerTriggerCheck 承接。
- * 不突变入参；伤害/治疗/状态挂载由调用方 apply。 */
-export function phaseTriggerCheck(
-  phase: BattlePhase,
-  target: Combatant,
-  combatants: Combatant[],
-  cols: number,
-  rows: number,
-  blocked?: Set<string>,
-  onUnknownTarget?: (owner:Combatant, power:AttackOption)=>void,
-): PhaseTriggerHit[] {
-  const out: PhaseTriggerHit[] = [];
-  if (!target.pos || target.hp <= 0) return out;
-  const byCid = new Map(combatants.map((c) => [c.cid, c]));
-  for (const h of combatants) {
-    if (h.cid === target.cid || !h.pos || h.hp <= 0) continue;
-    // --- 灵气回合触发 ---
-    for (const power of h.attacks ?? []) {
-      if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
-      // 旧存档可能仍有从复合句截出的局部伤害，不允许绕过整句裁决。
-      const reading = readAura(power,h.name);
-      if (reading.mode === "manual") continue;
-      let unknown = false;
-      const specs = reading.mode === "auto" ? targetPhaseEffects(reading,target,rule=>{
-        if (phase === "hit" || !rule.events.includes(phase === "turnStart" ? "targetStart" : "targetEnd")) return;
-        if (rule.target === "any" || sameTeam(target,h,byCid) === (rule.target === "ally")) unknown = true;
-      }) : power.effectSpecs;
-      if (!unknown && !specs?.length) continue;
-      const cells = auraCellsOf(h, power, cols, rows, blocked);
-      if (affectedIn([target], cells, h.cid).length === 0) continue; // target 的占格与灵气格相交
-      if (unknown) onUnknownTarget?.(h,power);
-      if (!specs?.length) continue;
-      const bloodied = h.hp > 0 && h.hp <= h.bloodied;
-      for (const spec of specs) {
-        if (spec.kind !== "auraDamage" && spec.kind !== "auraHeal" && spec.kind !== "auraOngoing" && spec.kind !== "auraCondition") continue;
-        if (spec.ownerTrigger) continue; // 持有者侧检查承接
-        if (specTriggerPhase(spec.trigger) !== phase) continue;
-        if (spec.faction === "enemy" && sameTeam(target, h, byCid)) continue; // 「敌人」排除同队
-        if (spec.faction === "ally" && !sameTeam(target, h, byCid)) continue; // 「盟友」排除异队
-        if (spec.bloodiedOnly && !bloodied) continue; // 前置「在该X重伤期间」持有者须重伤
-        switch (spec.kind) {
-          case "auraDamage": {
-            const dmg = spec.bloodiedValue && bloodied ? spec.bloodiedValue : (spec.value ?? 0);
-            if (dmg <= 0) continue;
-            out.push({ kind: "auraDamage", owner: h, power, spec, target, dmg, ...(spec.type ? { type: spec.type } : {}), bloodied });
-            break;
-          }
-          case "auraHeal": {
-            if (spec.targetBloodied && !(target.hp > 0 && target.hp <= target.bloodied)) continue; // 目标须重伤
-            const heal = spec.value ?? 0;
-            if (heal <= 0) continue;
-            out.push({ kind: "auraHeal", owner: h, power, spec, target, heal, targetBloodied: !!spec.targetBloodied });
-            break;
-          }
-          case "auraOngoing": {
-            const value = spec.value ?? 0;
-            if (value <= 0) continue;
-            out.push({
-              kind: "auraOngoing",
-              owner: h,
-              power,
-              spec,
-              target,
-              value,
-              ...(spec.type ? { type: spec.type } : {}),
-              saveOn: spec.saveOn ?? "end",
-              bloodied,
-            });
-            break;
-          }
-          case "auraCondition": {
-            const status = spec.grantCA ? "grantCA" : spec.condition;
-            if (!status) continue;
-            const end = spec.expires === "end";
-            const auraEffect = reading.mode === "auto" ? auraStatusTarget(h,power,target,{
-              kind:"condition", status, duration:spec.expiryOwner ? (end ? "ownerEnd" : "ownerStart")
-                : (end ? "targetEnd" : "targetStart"),
-            },target.cid) : undefined;
-            out.push({
-              kind: "auraCondition",
-              auraEffect,
-              owner: h,
-              power,
-              spec,
-              target,
-              condition: spec.condition,
-              expires: spec.expires ?? "start",
-              expiryOwner: spec.expiryOwner === true,
-              ...(spec.note ? { note: spec.note } : {}),
-            });
-            break;
-          }
-        }
-      }
-    }
-    // --- 反应威能（immediate；命中类由 hitReactionDetect 经借机结算条自动结算，此处承接回合边界类供 DM 裁决提示） ---
-    for (const power of h.attacks ?? []) {
-      if (power.kind !== "immediate") continue;
-      if (immediateTriggerPhase(power) !== phase) continue;
-      if (!immediateRangeOk(power.trigger ?? "", h, target)) continue;
-      if (/敌人/.test(power.trigger ?? "") && sameTeam(target, h, byCid)) continue;
-      if (/盟友/.test(power.trigger ?? "") && !sameTeam(target, h, byCid)) continue;
-      out.push({ kind: "immediate", owner: h, power, target });
-    }
-  }
-  return out;
-}
-
-/** 持有者回合开始侧检查（批 7/17b-6）：holder 的灵气中 ownerTrigger 的 auraCondition 效果，
- * 对灵气内满足阵营的存活目标各返回一条触发（「任何在该X回合开始时位于该灵气内的敌人被标记…」）。
- * 不突变入参；状态与到期信息由调用方 applyAuraCondition 应用（source=holder，phase=1：下回合边界到期）。 */
-export function ownerTriggerCheck(
-  holder: Combatant,
-  combatants: Combatant[],
-  cols: number,
-  rows: number,
-  blocked?: Set<string>,
-): PhaseTriggerHit[] {
-  const out: PhaseTriggerHit[] = [];
-  if (!holder.pos || holder.hp <= 0) return out;
-  for (const power of holder.attacks ?? []) {
-    if (power.kind !== "aura" || auraRadius(power.range) === null) continue;
-    const specs = (power.effectSpecs ?? []).filter((s) => s.kind === "auraCondition" && s.ownerTrigger);
-    if (specs.length === 0 || readAura(power,holder.name).mode !== "phase") continue;
-    const cells = auraCellsOf(holder, power, cols, rows, blocked);
-    const byCid = new Map(combatants.map((c) => [c.cid, c]));
-    const inside = affectedIn(combatants, cells, holder.cid).filter((c) => {
-      if (c.hp <= 0) return false;
-      for (const spec of specs) {
-        if (spec.faction === "enemy" && sameTeam(c, holder, byCid)) return false;
-        if (spec.faction === "ally" && !sameTeam(c, holder, byCid)) return false;
-      }
-      return true;
-    });
-    for (const t of inside) {
-      for (const spec of specs) {
-        if (!spec.condition) continue;
-        out.push({
-          kind: "auraCondition",
-          owner: holder,
-          power,
-          spec,
-          target: t,
-          condition: spec.condition,
-          expires: spec.expires ?? "start",
-          expiryOwner: spec.expiryOwner === true,
-          ...(spec.note ? { note: spec.note } : {}),
-        });
-      }
-    }
-  }
-  return out;
 }
 
 /** 被命中反应检测（批 7）：victim 被命中后，收集其 immediate「被命中」威能（自带攻击线）。

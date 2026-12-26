@@ -1,8 +1,8 @@
-import { applyAuraCondition } from "../engine";
-import { CONDITION_LABEL, type AttackOption, type Combatant, type PhaseTriggerHit } from "../types";
+import { isDead, type DamageOpts } from "../engine";
+import { CONDITION_LABEL, DAMAGE_TYPE_LABEL, type DamageType, type LogEntry, type Combatant, type PhaseTriggerHit } from "../types";
 import type { AutoSettings } from "../uiPrefs";
-import { applyEffectToCombatant } from "../battle/resolve";
-import { auraTurnStartTick, ownerTriggerCheck, phaseTriggerCheck } from "../battle/triggers";
+import { effectApplyParts } from "../battle/resolve";
+import { applyPhaseHit, collectPhaseTriggers } from "../battle/auraRunner";
 
 /** 首次规划和确认顺序都从同一份当前战场查找行动者、来源和目标。 */
 export function planPhaseTriggers(at: "start" | "end", actorCid: string, combatants: Combatant[],
@@ -10,17 +10,11 @@ export function planPhaseTriggers(at: "start" | "end", actorCid: string, combata
   const actor = combatants.find(c => c.cid === actorCid);
   if (!actor) return;
   const boundary = at === "start" ? "turnStart" : "turnEnd";
-  const ownerAuras = at === "start" && trigger.aura
-    ? auraTurnStartTick(actor, combatants, cols, rows, obstacles) : [];
-  const unknown: {holder: Combatant; power: AttackOption}[] = [];
-  const hits = phaseTriggerCheck(boundary, actor, combatants, cols, rows, obstacles, (holder, power) => {
-    if (trigger.aura) unknown.push({holder, power});
-  });
-  if (at === "start") hits.push(...ownerTriggerCheck(actor, combatants, cols, rows, obstacles));
+  const {ownerAuras,unknown,hits} = collectPhaseTriggers(boundary,actor,{combatants,cols,rows,blocked:obstacles},trigger.aura);
   const enabled = hits.filter(hit => hit.kind === "immediate" ? trigger.provoke : trigger.aura).map(hit => {
     const optional = hit.kind === "immediate";
     const kind = {auraDamage:"伤害 "+hit.dmg,auraHeal:"治疗 "+hit.heal,auraOngoing:"持续伤害 "+hit.value,
-      auraCondition:hit.condition ? CONDITION_LABEL[hit.condition] : hit.spec?.grantCA ? "提供战斗优势" : "状态",
+      auraCondition:hit.condition ? CONDITION_LABEL[hit.condition] : (hit.spec?.grantCA || hit.auraEffect?.effects?.some(e=>e.grantCA)) ? "提供战斗优势" : "状态",
       immediate:"可选反应"}[hit.kind];
     return {hit, label:hit.power.name+" · "+kind, source:hit.owner.name+" → "+hit.target.name,
       manual:optional, optional};
@@ -28,25 +22,70 @@ export function planPhaseTriggers(at: "start" | "end", actorCid: string, combata
   return {actor, boundary, ownerAuras, unknown, hits, enabled} as const;
 }
 
-/** 按队列执行到这一项时的目标结算，保留排在前面的任务已写入的效果。 */
-export function applyPhaseCondition(target: Combatant, hit: PhaseTriggerHit,
-  boundary: "turnStart" | "turnEnd", turnOrder: string[], turnIndex: number) {
-  if (hit.kind !== "auraCondition" || target.cid !== hit.target.cid) return target;
-  if (hit.auraEffect) return applyEffectToCombatant(target, hit.auraEffect);
-  if (!hit.condition) return target;
-  // 旧规格按先攻锚定。目标回合开始施加的“下回合结束”跳过本次结束。
-  const skip = hit.expiryOwner ? turnOrder.indexOf(hit.owner.cid) <= turnIndex
-    : hit.expires === "end" && boundary === "turnStart";
-  return applyAuraCondition(target, hit.condition, hit.expires ?? "start", {
-    source: hit.expiryOwner ? hit.owner.cid : undefined, phase: skip ? 2 : 1,
-  });
-}
-
-// 临时诊断，主管界面验收后删除。序列化后控制台转发也保留每条命中。
-export function phaseDiagnostics(boundary: "turnStart" | "turnEnd", actor: Combatant, hits: PhaseTriggerHit[]) {
-  return {boundary, actor:actor.name, cid:actor.cid, pos:actor.pos, size:actor.size, hp:actor.hp,
-    hidden:!!actor.rosterHidden,
-    species:actor.species, category:actor.category, origin:actor.origin, hits:hits.length,
-    details:hits.map(h => ({kind:h.kind, auraEffect:!!h.auraEffect, owner:h.owner.name,
-      target:h.target.name, targetCid:h.target.cid, power:h.power.name}))};
+/** 复核排序后实际的双方，再由同一次结算生成写回值与日志。 */
+export function resolvePhaseHit(hit:PhaseTriggerHit, phase:"turnStart"|"turnEnd",
+  turnOrder:string[],turnIndex:number,opts?:DamageOpts) {
+  const t = hit.target;
+  const tname = t.name;
+  const logs: {text:string;tone:LogEntry["tone"]}[] = [];
+  const record = (text:string,tone:LogEntry["tone"])=>logs.push({text,tone});
+  if (hit.owner.hp<=0 || (hit.targetBloodied && (t.hp<=0 || t.hp>t.bloodied))) {
+    record(hit.power.name+" 触发条件已不满足，跳过。","normal");
+    return {next:t,logs,skipped:true,died:false};
+  }
+  const {next:after,applied} = applyPhaseHit(hit,phase,turnOrder,turnIndex,opts);
+  let died = false;
+  switch (hit.kind) {
+    case "auraDamage": {
+      const dmgLabel = (hit.type ? DAMAGE_TYPE_LABEL[hit.type as DamageType] ?? hit.type : "") || "";
+      record(
+        `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，受到 ${applied}${dmgLabel}伤害${hit.bloodied ? "（持有者重伤）" : ""}，HP ${after.hp}/${after.maxHp}。原文「${hit.power.effectText}」`,
+        "warn",
+      );
+      if (isDead(after)) {
+        record(`☠ ${tname} 生命降至 ${after.hp}（重伤线 -${after.bloodied}），死亡。`, "crit");
+        died = true;
+      }
+      break;
+    }
+    case "auraHeal": {
+      record(
+        `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，恢复 ${hit.heal} 点生命${hit.targetBloodied ? "（目标重伤）" : ""}，HP ${after.hp}/${after.maxHp}。`,
+        "normal",
+      );
+      break;
+    }
+    case "auraOngoing": {
+      const typeLabel = hit.type ? (DAMAGE_TYPE_LABEL[hit.type as DamageType] ?? hit.type) : "";
+      record(
+        `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，挂载 ${hit.value} 点${typeLabel}持续伤害（豁免终止）${hit.bloodied ? "（持有者重伤）" : ""}。`,
+        "warn",
+      );
+      break;
+    }
+    case "auraCondition": {
+      const effect = hit.auraEffect;
+      if (effect) {
+        record(tname+" · "+effectApplyParts(effect).join("、")+"。原文「"+hit.power.effectText+"」","warn");
+        break;
+      }
+      const condLabel = CONDITION_LABEL[hit.condition!] ?? hit.condition;
+      const suffix = `直到${hit.expiryOwner ? `${hit.owner.name}的` : "其"}下回合${hit.expires === "start" ? "开始" : "结束"}${hit.note ? `（且不能${hit.note}）` : ""}`;
+      if (hit.spec?.ownerTrigger) {
+        record(`${hit.owner.name} 的灵气【${hit.power.name}】标记 ${tname}：${condLabel}${suffix}。`, "warn");
+      } else {
+        record(`${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，${condLabel}${suffix}。`, "warn");
+      }
+      break;
+    }
+    case "immediate": {
+      // 回合边界类反应威能：触发条件满足，提示 DM 裁决（受 trigger.provoke 控制；命中类由借机结算条自动承接）
+      record(
+        `${tname} 的回合${phase === "turnStart" ? "开始" : "结束"}，${hit.owner.name} 的反应威能【${hit.power.name}】触发条件满足（DM 裁决）。`,
+        "warn",
+      );
+      break;
+    }
+  }
+  return {next:after,logs,skipped:false,died};
 }

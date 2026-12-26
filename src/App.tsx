@@ -67,7 +67,6 @@ import {
   wallAdjacent,
   wallValidate,
   wallCellsOwnedBy,
-  zoneCellsOf,
   sameTeam,
   teamOf,
   terrainCostFor,
@@ -80,7 +79,7 @@ import type { Entry } from "./4ebuild/data/types";
 import AttackDialog from "./AttackDialog";
 import {responseUnavailable} from "./battle/manualResponses";
 import ManualAttack, {manualResult, describeManual, type Entry as ManualEntry} from "./battle/ManualAttack";
-import { tickNotes, tokenName } from "./battle/ManualAttack";
+import { tokenName } from "./battle/ManualAttack";
 import { withAuraEffects } from "./battle/auraStatus";
 import ManualDesk, {manualHints} from "./battle/ManualDesk";
 import {QuickContext,previewHealth} from "./battle/QuickHealth";
@@ -89,36 +88,37 @@ import {validatePath} from "./engine";
 import {rotateEdge,rotateEdgeCCW,validEdge,insideEdge} from "./battle/edgeWall";
 import {borderKey,edgeKeyOfSegment,sameWallKeys} from "./battle/freeWall";
 import {areaCells,areaReminders,liveAreas} from "./battle/manualAreas";
-import {done,markDone,saveId,settleTask,tasks} from "./battle/ManualTurn";
+import {done,markDone,settleTask,tasks} from "./battle/ManualTurn";
 import { KIND_LABEL } from "./types";
 import type { AttackResolution } from "./AttackDialog";
 import OABar from "./battle/OABar";
 import NoticeDialog from "./battle/NoticeDialog";
 import type { OAProvoker, OAResult } from "./battle/triggers";
 import EffectDialog from "./EffectDialog";
-import type { EffectApplyTarget, PhaseTriggerHit } from "./types";
-import { applyEffectToCombatant, effectApplyParts, resolveCombatantHitDamagesWithFlow, objectHitLogText, objectImmuneLogText, hitDamageLogText, damageDetailText, attackRollLogText, splitAttackSpecs, collectHitReactions, hasMountableEffect, applyRegenAtTurnStart, applyOngoingAtTurnStart, freshActionBudget, spendAction, actionSlotOf, canSpendAction, rollDeathSave, rollConditionSaves, rollSavesAtTurnEnd } from "./battle/resolve";
+import type { EffectApplyTarget } from "./types";
+import { applyEffectToCombatant, effectApplyParts, resolveCombatantHitDamagesWithFlow, objectHitLogText, objectImmuneLogText, hitDamageLogText, damageDetailText, attackRollLogText, splitAttackSpecs, collectHitReactions, hasMountableEffect, freshActionBudget, spendAction, actionSlotOf, canSpendAction } from "./battle/resolve";
 import { toggleActionSlot, type ActionSlot } from "./battle/resolve";
 import FlowView from "./flow/FlowView";
 import type { TraceNode } from "./flow/types";
 import { saveRoll } from "./battle/saveRoll";
 import { describeRoll } from "./rollHistory";
 import "./flow/flow.css";
-import { canAct, canMove, maxActionsPerTurn, saveModOf, flankingAllyOf } from "./battle/conditionRules";
+import { canAct, canMove, maxActionsPerTurn, flankingAllyOf } from "./battle/conditionRules";
 import DebugConsole from "./battle/DebugConsole";
 import { parseDebugCommand, debugHelpText } from "./battle/debugCommands";
 import { battleBus } from "./battle/events";
 import { undoKey } from "./battle/undoKey";
 import { restoreCombatants, snapshotBefore } from "./battle/combatantUndo";
 import { diagnosticSnapshot, restoreDiagnostics, logEvt, resetDiagLog } from "./diagLog";
-import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, auraEnterDetect, hitReactionDetect, auraCheckView, auraCellsOf, applyOaDamage, withoutExpiredAuras } from "./battle/triggers";
-import { applyPhaseCondition, phaseDiagnostics, planPhaseTriggers } from "./app/phaseTriggers";
+import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, hitReactionDetect, applyOaDamage } from "./battle/triggers";
+import { applyAuraHit, planAuraEntry, auraEnterDetect, auraCheckView, masterAuraDamage, withoutExpiredAuras } from "./battle/auraRunner";
+import { applyBoundary, planBoundary, resolveDeathSave } from "./app/turnBoundary";
 import { effectText } from "./battle/effectiveStats";
 import SurpriseDialog from "./battle/SurpriseDialog";
 import ManualInitiativeDialog from "./battle/ManualInitiativeDialog";
 import type { ManualInitValue } from "./battle/ManualInitiativeDialog";
 import TurnStartOrderDialog from "./battle/TurnStartOrderDialog";
-import { arrange, needsChoice, type PhaseChoice, type PhaseItem, type PhasePrompt } from "./battle/phaseOrder";
+import { type PhaseChoice, type PhasePrompt } from "./battle/phaseOrder";
 import EncounterTitle from "./battle/EncounterTitle";
 import AppShell from "./main-shell/AppShell";
 import BattleView from "./battle/BattleView";
@@ -144,7 +144,7 @@ import {
   stripRawPortraits,
   stripSnapshotPortraits,
 } from "./battle/portraitStore";
-import { advanceActor, expiredConditionTargets, forcedStep } from "./battle/turn";
+import { advanceActor, forcedStep } from "./battle/turn";
 import { runEffectTargetWithFlow } from "./battle/turnFlow";
 import { readFileAsDataUrl, compressDataUrlToBudget } from "./4ebuild/lib/image";
 import { cachePutImage, cacheGetImage } from "./4ebuild/lib/imageCache";
@@ -2735,7 +2735,6 @@ export default function App() {
       const notices: PendingNotice[] = [];
       let touched = false;
       const firedZones = fired?.zones ?? new Set<string>();
-      const firedAuras = fired?.auras ?? new Set<string>();
       const firedNow: { zones: string[]; auras: string[] } = { zones: [], auras: [] };
       if (settings.auto.trigger.zone) {
         const enteredZones = zoneEnterDetect(from, to, mover.size ?? 1, zones);
@@ -2767,21 +2766,18 @@ export default function App() {
         }
       }
       if (settings.auto.trigger.aura) {
-        const enteredAuras = auraEnterDetect(moverNext, from, to, combatants, mapCols, mapRows, obstacles, turnOrder[turnIndex]);
-        for (const ea of enteredAuras) {
-          const key = JSON.stringify([ea.owner.cid,ea.power.key]);
-          if (firedAuras.has(key)) continue;
+        const entries = planAuraEntry(moverNext,from,to,{combatants,cols:mapCols,rows:mapRows,blocked:obstacles},
+          turnOrder[turnIndex],fired?.auras);
+        for (const {key,hit:ea,text,notice} of entries) {
           firedNow.auras.push(key);
           touched = true;
           battleBus.emit({ type: "enterAura", cid: moverNext.cid, auraOwner: ea.owner.cid, power: ea.power });
           const eff = ea.eff;
-          const evidence = "原文「"+ea.power.range+" "+ea.raw+"」";
-          if (eff) {
-            const detail = eff.damage ? "减免前伤害 "+eff.damage : effectApplyParts(eff).join("、");
-            pushTurnLog(`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】：${detail}。${evidence}`, "warn", "action", mover.cid, { act: "move" });
-            if (ea.passive) continue;
+          pushTurnLog(text,"warn","action",mover.cid,{act:"move"});
+          if (notice) notices.push(notice);
+          if (eff && !ea.passive) {
             snapBefore(moverNext.cid);
-            patchCombatant(moverNext.cid, (curc) => applyEffectToCombatant(curc, eff, settings.auto.life.damageMods ? undefined : { noMod: true }));
+            patchCombatant(moverNext.cid, (curc) => applyAuraHit(curc, ea, settings.auto.life.damageMods ? undefined : { noMod: true }));
             try {
               const ft = runEffectTargetWithFlow({ ...eff, cid: moverNext.cid }, combatants, turnOrder, round, ea.owner.cid, `灵气【${ea.power.name}】→ ${mover.name}`);
               if (ft.length) {
@@ -2789,12 +2785,6 @@ export default function App() {
                 setFlowSegments((prev) => [...prev, { id: flowSeqRef.current, title: `第${round}轮 · ${ea.owner.name} 灵气【${ea.power.name}】→ ${mover.name}（FightFlow）`, trace: ft }].slice(-20));
               }
             } catch (err) { logEvt("op", `FightFlow aura trace 收集失败：${err instanceof Error ? err.message : err}`); }
-          } else {
-            pushTurnLog(`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】（需 DM 裁决）。${evidence}`, "warn", "action", mover.cid, { act: "move" });
-            notices.push({
-              title: `进入灵气【${ea.power.name}】`,
-              lines: [`${mover.name} 进入 ${ea.owner.name} 的灵气【${ea.power.name}】（${to.x + 1}, ${to.y + 1}）。`, evidence, "请 DM 手动裁决后继续。"],
-            });
           }
         }
       }
@@ -3630,46 +3620,6 @@ export default function App() {
 
   // ---------- 死亡豁免（批 3-3c） ----------
 
-  /** 对指定濒死棋子执行一次死亡豁免（不管理 undo，调用方负责）：天然20 花回复力求生 / 3 次失败死亡 */
-  const doDeathSave = useCallback(
-    (c: Combatant, change: (id:string, fn:(x:Combatant)=>Combatant)=>void = patchCombatant,
-      report?: (text:string,tone:LogEntry["tone"],id:string)=>void, recordRoll?: (roll:ReturnType<typeof saveRoll>)=>void, supplied?:ReturnType<typeof saveRoll>) => {
-      const record = (text:string,tone:LogEntry["tone"],_at:string,id:string) =>
-        report ? report(text,tone,id) : pushTurnLog((check.event.branch?(check.event.choice==="correct"?"纠正":"新尝试")+" · 来源 "+check.event.branch+" · ":"")+text,tone,"action",id,{dice:[check.event]});
-      if (c.kind !== "pc" || isDead(c) || c.hp > 0) return false;
-      const check = supplied ?? saveRoll(c.cid+":死亡豁免");
-      const ds = rollDeathSave(c, () => check.value);
-      recordRoll?.(check);
-      if (ds.outcome === "revive") {
-        snapBefore(c.cid);
-        change(c.cid, (x) => {
-          const n = { ...x };
-          n.surgesLeft = (n.surgesLeft ?? 0) - 1;
-          heal(n, x.surgeValue);
-          return n;
-        });
-        record(`${c.name} 死亡豁免：天然 20！花费 1 次回复力，恢复 ${c.surgeValue} 点生命脱离濒死。`, "normal", "end", c.cid);
-      } else if (ds.outcome === "success") {
-        // 无回复力：本次视为豁免成功，不记新失败，也不清空之前累计的失败
-        record(`${c.name} 死亡豁免：天然 20！但没有回复力，本次视为豁免成功（失败保持 ${ds.fails}/3，仍需继续豁免）。`, "normal", "end", c.cid);
-      } else if (ds.dead) {
-        snapBefore(c.cid);
-        change(c.cid, (x) => ({ ...x, deathSaveFails: 0, hp: -x.bloodied - 1 }));
-        record(`☠ ${c.name} 死亡豁免：d20 ${ds.d20}，累计三次失败，死亡。`, "crit", "end", c.cid);
-        battleBus.emit({ type: "hpZero", cid: c.cid, hp: -c.bloodied - 1 });
-      } else {
-        const label = ds.outcome === "fail" ? `d20 ${ds.d20}（≤9）记 1 次失败` : `d20 ${ds.d20}（10–19）无变化`;
-        if (ds.outcome !== "none") {
-          snapBefore(c.cid);
-          change(c.cid, (x) => ({ ...x, deathSaveFails: ds.fails }));
-        }
-        record(`${c.name} 死亡豁免：${label}（失败 ${ds.fails}/3）${ds.fails >= 2 ? "，濒临死亡！" : ""}`, ds.outcome === "none" ? "normal" : "warn", "end", c.cid);
-      }
-      return true;
-    },
-    [patchCombatant, pushTurnLog, snapBefore],
-  );
-
   /** 手动死亡豁免（顶栏按钮，自动开关关闭时由 DM 点掷） */
   const deathActor=combatants.find(c=>c.cid===turnOrder[turnIndex]);
   const onDeathSave=()=>{
@@ -3682,115 +3632,14 @@ export default function App() {
     }
     beginUndo(round,cur.cid,cur.name+" 死亡豁免");
     snapBefore(cur.cid);
-    doDeathSave(cur);
+    const check = saveRoll(cur.cid+":死亡豁免");
+    const {next,text,tone,dead} = resolveDeathSave(cur,check);
+    if (next!==cur) patchCombatant(cur.cid,()=>next);
+    const prefix = check.event.branch ? (check.event.choice==="correct"?"纠正":"新尝试")+" · 来源 "+check.event.branch+" · " : "";
+    pushTurnLog(prefix+text,tone,"action",cur.cid,{dice:[check.event]});
+    if (dead) battleBus.emit({type:"hpZero",cid:cur.cid,hp:next.hp});
     commitUndo();
   };
-
-  // ---------- 批 7：阶段检查命中结算（灵气回合触发 + 回合边界类反应威能） ----------
-  /** 结算一次阶段检查的命中结果（auraDamage/auraHeal/auraOngoing/auraCondition/immediate）。
-   * phase：当前检查的战斗阶段（turnStart/turnEnd）；hit.target 为受影响棋子。
-   * 返回是否发生任何结算（供「无效果待结算」日志判断）。不自行 commitUndo。 */
-  const applyPhaseHits = useCallback(
-    (phase: "turnStart" | "turnEnd", hits: PhaseTriggerHit[], change:(id:string,fn:(x:Combatant)=>Combatant)=>void,
-      report:(text:string,tone:LogEntry["tone"],id:string)=>void): boolean => {
-      const logPhase = phase === "turnStart" ? ("start" as const) : ("end" as const);
-      const record = (text:string,tone:LogEntry["tone"],_at:string,id:string)=>report(text,tone,id);
-      let any = false;
-      for (const hit of hits) {
-        const t = hit.target;
-        const tname = t.name;
-        switch (hit.kind) {
-          case "auraDamage": {
-            if (!settings.auto.trigger.aura) break;
-            any = true;
-            const dmgOpts = { ...(hit.type ? { type: hit.type } : {}), ...(settings.auto.life.damageMods ? {} : { noMod: true }) };
-            snapBefore(t.cid);
-            change(t.cid, (x) => {
-              dealDamage(x, hit.dmg!, dmgOpts);
-              return x;
-            });
-            const after = { ...t };
-            const applied = dealDamage(after, hit.dmg!, dmgOpts);
-            const dmgLabel = (hit.type ? DAMAGE_TYPE_LABEL[hit.type as DamageType] ?? hit.type : "") || "";
-            record(
-              `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，受到 ${applied}${dmgLabel}伤害${hit.bloodied ? "（持有者重伤）" : ""}，HP ${after.hp}/${after.maxHp}。原文「${hit.power.effectText}」`,
-              "warn",
-              logPhase,
-              t.cid,
-            );
-            if (isDead(after)) {
-              record(`☠ ${tname} 生命降至 ${after.hp}（重伤线 -${after.bloodied}），死亡。`, "crit", logPhase, t.cid);
-              onCombatantDied(after, logPhase);
-            }
-            break;
-          }
-          case "auraHeal": {
-            any = true;
-            snapBefore(t.cid);
-            change(t.cid, (x) => {
-              heal(x, hit.heal!);
-              return x;
-            });
-            const after = { ...t };
-            heal(after, hit.heal!);
-            record(
-              `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，恢复 ${hit.heal} 点生命${hit.targetBloodied ? "（目标重伤）" : ""}，HP ${after.hp}/${after.maxHp}。`,
-              "normal",
-              logPhase,
-              t.cid,
-            );
-            break;
-          }
-          case "auraOngoing": {
-            any = true;
-            snapBefore(t.cid);
-            change(t.cid, (x) => {
-              addOngoingDamage(x, { value: hit.value!, saveOn: hit.saveOn ?? "end", ...(hit.type ? { type: hit.type } : {}) });
-              return x;
-            });
-            const typeLabel = hit.type ? (DAMAGE_TYPE_LABEL[hit.type as DamageType] ?? hit.type) : "";
-            record(
-              `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，挂载 ${hit.value} 点${typeLabel}持续伤害（豁免终止）${hit.bloodied ? "（持有者重伤）" : ""}。`,
-              "warn",
-              logPhase,
-              t.cid,
-            );
-            break;
-          }
-          case "auraCondition": {
-            any = true;
-            change(t.cid,x=>applyPhaseCondition(x,hit,phase,turnOrder,turnIndex));
-            const effect = hit.auraEffect;
-            if (effect) {
-              record(tname+" · "+effectApplyParts(effect).join("、")+"。原文「"+hit.power.effectText+"」","warn",logPhase,t.cid);
-              break;
-            }
-            const condLabel = CONDITION_LABEL[hit.condition as ConditionKey] ?? hit.condition;
-            const suffix = `直到${hit.expiryOwner ? `${hit.owner.name}的` : "其"}下回合${hit.expires === "start" ? "开始" : "结束"}${hit.note ? `（且不能${hit.note}）` : ""}`;
-            if (hit.spec?.ownerTrigger) {
-              record(`${hit.owner.name} 的灵气【${hit.power.name}】标记 ${tname}：${condLabel}${suffix}。`, "warn", logPhase, t.cid);
-            } else {
-              record(`${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，${condLabel}${suffix}。`, "warn", logPhase, t.cid);
-            }
-            break;
-          }
-          case "immediate": {
-            // 回合边界类反应威能：触发条件满足，提示 DM 裁决（受 trigger.provoke 控制；命中类由借机结算条自动承接）
-            if (!settings.auto.trigger.provoke) break;
-            record(
-              `${tname} 的回合${phase === "turnStart" ? "开始" : "结束"}，${hit.owner.name} 的反应威能【${hit.power.name}】触发条件满足（DM 裁决）。`,
-              "warn",
-              logPhase,
-              t.cid,
-            );
-            break;
-          }
-        }
-      }
-      return any;
-    },
-    [snapBefore, patchCombatant, pushTurnLog, onCombatantDied, turnIndex, turnOrder, settings],
-  );
 
   // 为这次边界建立执行计划。弹窗只保存描述，确认时按当前状态重新校验。
   const runBoundary = useCallback((at: "start" | "end", choice?: PhaseChoice) => {
@@ -3798,278 +3647,48 @@ export default function App() {
     const key = `${round}:${cur}`;
     const start = at === "start";
     if (start && settledStartRef.current.has(key)) return false;
-    const auto = settings.auto;
-    const plan = planPhaseTriggers(at,cur,combatants,mapCols,mapRows,obstacles,auto.trigger);
+    const plan = planBoundary({turnOrder,turnIndex,combatants,round,settings,mapCols,mapRows,obstacles,zones},at,choice);
     if (!plan) return false;
-    const {actor,boundary,ownerAuras,unknown,hits,enabled} = plan;
-    console.info("[aura-diag] collect",JSON.stringify({...phaseDiagnostics(boundary,actor,hits),
-      key,confirmed:!!choice,manual:!!settings.manualMode,aura:auto.trigger.aura,enabled:enabled.length,
-      holders:combatants.filter(c=>c.attacks?.some(p=>p.kind==="aura")).map(c=>({
-        name:c.name,cid:c.cid,pos:c.pos,size:c.size,hp:c.hp,auras:c.attacks.filter(p=>p.kind==="aura").map(p=>p.name)})),
-      unknown:unknown.map(x=>x.power.name),ownerAuras:ownerAuras.map(h=>({
-        target:h.target.name,species:h.target.species,power:h.power.name,passive:h.passive,manual:!h.eff}))}));
-    const title = actor.name + (start ? " 回合开始" : " 回合结束");
-    const dmg = auto.life.damageMods ? undefined : {noMod:true};
-    const rows: (PhaseItem & { run: () => void })[] = [];
-    const trace: TraceNode[] = [];
-    const local = new Map(combatants.map(c => [c.cid,c]));
-    const get = (id = cur) => local.get(id)!;
-    const change = (id:string, fn:(c:Combatant)=>Combatant) => {
-      const before = get(id);
-      const after = fn(structuredClone(before));
-      snapBefore(id);
-      local.set(id,after);
-      patchCombatant(id, () => after);
-    };
-    let node: TraceNode;
-    const log = (text:string, tone:LogEntry["tone"]="normal", id=cur) => {
-      const dice=node.rolls?.flatMap(r=>r.event?[r.event]:[]);
-      const roll=dice?.[0];
-      if(roll?.branch)text=(roll.choice==="correct"?"纠正":"新尝试")+" · 来源 "+roll.branch+" · "+text;
-      pushTurnLog(text,tone,at,cur,{targetIds:[id],...(dice?.length?{dice}:{})});
-      node.detail = [node.detail,text].filter(Boolean).join("\n");
-    };
-    const add = (label:string, source:string, run:()=>void, flags:Partial<Pick<PhaseItem,"scope"|"manual"|"optional">>={}) => {
-      rows.push({id:JSON.stringify([rows.length,label,source,flags]),label,source,run,...flags});
-    };
-    const occurrences=new Map<string,number>();
-    const addSave=(label:string,baseKey:string,enabled:boolean,run:(roll:(mod:number)=>ReturnType<typeof saveRoll>)=>void)=>{
-      const ordinal=(occurrences.get(baseKey)??0)+1;
-      occurrences.set(baseKey,ordinal);
-      const saveKey=ordinal===1?baseKey:JSON.stringify([baseKey,ordinal]);
-      const id=JSON.stringify([rows.length,label,saveKey]);
-      rows.push({id,label,source:actor.name,scope:cur,manual:!enabled,
-        run:()=>run(mod=>{
-          snapBefore(cur);
-          return saveRoll(saveKey,mod);
-        })});
-    };
-    const saveResult = (check:ReturnType<typeof saveRoll>, ok:boolean, label:string) => {
-      node.rolls = [check];
-      log(`${actor.name} 豁免 · ${label}：d20 ${check.value} ${fmtMod(check.modifier)} = ${check.total}，${ok?"成功":"失败"}`,ok?"normal":"warn");
-    };
-    if (auto.turn.stateExpire) {
-      for (const target of expiredConditionTargets(combatants,cur,at)) {
-        const original = get(target.cid);
-        const keys = Object.keys(original.condUntil ?? {}).filter(k => {
-          const state = k as ConditionKey;
-          return JSON.stringify(original.condUntil?.[state]) !== JSON.stringify(target.condUntil?.[state]);
-        }) as ConditionKey[];
-        for (const k of keys) {
-          const meta = target.condUntil?.[k];
-          add((meta ? "更新时限 · " : "到期移除 · ") + (CONDITION_LABEL[k] ?? k),original.name,()=>{
-            change(target.cid,x=>{
-              const until = {...x.condUntil};
-              if (JSON.stringify(until[k]) !== JSON.stringify(original.condUntil?.[k])) return x;
-              if (meta) until[k]=meta;
-              else { delete until[k]; x.conditions = x.conditions.filter(v=>v!==k); }
-              return {...x,condUntil:until};
-            });
-            log(original.name+" · "+node.label,"normal",target.cid);
-          },{scope:target.cid});
-        }
-      }
-    }
-    // DM 可调换边界任务顺序。先刷新的状态不能再被旧的到期任务删掉。
-    const refreshed: EffectApplyTarget[] = [];
-    for(const target of combatants){
-      const due=target.effects?.filter(e=>e.manualTimer?.owner===cur && e.manualTimer.at===at);
-      if(!due?.length) continue;
-      const labels=due.filter(e=>!e.manualTimer?.skip).map(effectText);
-      add(labels.length?"到期移除 · "+labels.join("、"):"更新效果时限",target.name,()=>{
-        change(target.cid,c=>tickNotes(c,cur,at,refreshed));
-        log(target.name+" · "+node.label,"normal",target.cid);
-      },{scope:target.cid});
-    }
-    const saves = () => {
-      for (const k of Object.keys(actor.condUntil ?? {}) as ConditionKey[]) {
-        if (actor.condUntil?.[k]?.saveOn !== at) continue;
-        if(settings.manualMode && done(actor,round,"save:"+k))continue;
-        const label = CONDITION_LABEL[k] ?? k;
-        addSave("豁免 · "+label,cur+":"+at+":"+label,auto.turn.saveEnd,rollCheck=>{
-          const x = get();
-          if (x.condUntil?.[k]?.saveOn !== at) return;
-          if (!auto.turn.saveEnd) return log("请手动豁免 "+label,"warn");
-          const mod = saveModOf(x);
-          const check = rollCheck(mod);
-          const result = rollConditionSaves({...x,condUntil:{[k]:x.condUntil[k]}},()=>check.value,mod,at);
-          const roll = result.rolls[0];
-          if (roll.ok) change(cur,c=>{
-            const until = {...c.condUntil};
-            removeSavedCondition(until,k);
-            return {...c,condUntil:until,conditions:c.conditions.filter(v=>v!==k || until[k])};
-          });
-          saveResult(check,roll.ok,label);
-        });
-      }
-      for (const od of actor.ongoingDamage ?? []) {
-        if ((od.saveOn ?? "end") !== at) continue;
-        if(settings.manualMode && done(actor,round,saveId(od)))continue;
-        const label = "持续"+(od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : "")+"伤害 "+od.value;
-        addSave("豁免 · "+label,cur+":"+at+":"+label,auto.turn.saveEnd,rollCheck=>{
-          const x = get();
-          const idx = x.ongoingDamage?.findIndex(v=>v.type===od.type && v.value===od.value && (v.saveOn??"end")===at) ?? -1;
-          if (idx<0) return;
-          if (!auto.turn.saveEnd) return log("请手动豁免 "+label,"warn");
-          const mod = saveModOf(x);
-          const check = rollCheck(mod);
-          const roll = rollSavesAtTurnEnd({...x,ongoingDamage:[od]},()=>check.value,mod,at).rolls[0];
-          if (roll.ok) change(cur,c=>({...c,ongoingDamage:c.ongoingDamage?.filter((_,i)=>i!==idx)}));
-          saveResult(check,roll.ok,label);
-        });
-      }
-    };
-    if (start) {
-      saves();
-      if (actor.regeneration) add("再生 "+fmtMod(actor.regeneration),actor.name,()=>{
-        if (!auto.turn.regen) return log("请手动处理再生","warn");
-        const before = get().hp;
-        change(cur,x=>applyRegenAtTurnStart(x).next);
-        log(actor.name+" 再生 HP "+before+" → "+get().hp);
-      },{scope:cur,manual:!auto.turn.regen});
-      for (const od of actor.ongoingDamage ?? []) {
-        const label = "持续"+(od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : "")+"伤害 "+od.value;
-        add(label,actor.name,()=>{
-          if (!auto.turn.ongoing) return log("请手动处理"+label,"warn");
-          if (!get().ongoingDamage?.some(v=>v.type===od.type && v.value===od.value)) {
-            node.status="skipped"; return log(label+" 已解除，跳过");
-          }
-          const before = get().hp;
-          change(cur,x=>({...applyOngoingAtTurnStart({...x,ongoingDamage:[od]},dmg).next,ongoingDamage:x.ongoingDamage}));
-          log(actor.name+" "+label+"，HP "+before+" → "+get().hp,"warn");
-          if (isDead(get())) onCombatantDied(get(),at);
-        },{scope:cur,manual:!auto.turn.ongoing});
-      }
-    }
-    if(settings.manualMode){
-      const prefix=start?"回合开始":"回合结束";
-      for(const msg of areaReminders(liveAreas(zones,combatants,mapCols,mapRows,obstacles),actor)){
-        if(msg.startsWith(prefix))add("区域提醒",actor.name,()=>log(actor.name+" · "+msg,"warn"),{scope:cur,manual:true});
-      }
-    }
-    let mayTakeDamage = false;
-    const area = (label:string,targets:Combatant[],eff:Parameters<typeof effectApplyParts>[0] | null | undefined) => {
-      for (const target of targets) {
-        const id = target.cid;
-        const spec = eff ? {...eff,cid:id} : undefined;
-        if (id===cur && (spec?.damage ?? 0)>0) mayTakeDamage = true;
-        const detail = spec ? effectApplyParts(spec).join("、") : "需裁定";
-        add(label+" · "+detail,target.name,()=>{
-          if (spec) change(id,x=>applyEffectToCombatant(x,spec,dmg));
-          log(label+" 影响 "+target.name+"："+detail,"warn",id);
-        },{manual:!spec});
-      }
-    };
-    for (const {target,power,eff,passive,raw} of ownerAuras) {
-      const label = actor.name+" 的灵气【"+power.name+"】";
-      const evidence = "原文「"+power.range+" "+raw+"」";
-      const detail = eff ? effectApplyParts(eff).join("、") : "需 DM 裁决";
-      add(label+" · "+detail,target.name+" · "+evidence,()=>{
-        if (get().hp<=0 || get(target.cid).hp<=0) {
-          node.status="skipped";
-          log(label+" 触发条件已不满足，跳过。","normal",target.cid);
-          return;
-        }
-        if (eff && !passive) {
-          refreshed.push(eff);
-          change(target.cid,x=>applyEffectToCombatant(x,eff,dmg));
-        }
-        const result = eff?.damage ? "减免前伤害 "+eff.damage+"，结算后 HP "+get(target.cid).hp : detail;
-        log(label+" 影响 "+target.name+"："+result+"。"+evidence,"warn",target.cid);
-      },{manual:!eff});
-    }
-    for (const {holder,power} of unknown) {
-      const label = holder.name+" 的灵气【"+power.name+"】";
-      const evidence = actor.name+" 的等级或生物类型不明，需 DM 裁决。原文「"+power.effectText+"」";
-      add(label+" · 需 DM 裁决",evidence,()=>log(label+" · "+evidence,"warn"),{manual:true});
-    }
-    for (const {hit,label,source,manual,optional} of enabled) {
-      if (hit.kind==="auraDamage" && hit.target.cid===cur) mayTakeDamage = true;
-      add(label,source,()=>{
-        const owner = get(hit.owner.cid), target = get(hit.target.cid);
-        if (owner.hp<=0 || (hit.targetBloodied && (target.hp<=0 || target.hp>target.bloodied))) {
-          node.status="skipped";
-          log(hit.power.name+" 触发条件已不满足，跳过。","normal",target.cid);
-          return;
-        }
-        if (hit.auraEffect) refreshed.push(hit.auraEffect);
-        const currentHits = [{...hit,target,owner}];
-        applyPhaseHits(boundary,currentHits,change,log);
-        const after = get(target.cid);
-        console.info("[aura-diag] apply",JSON.stringify({...phaseDiagnostics(boundary,actor,currentHits),
-          key,conditions:after.conditions,effects:after.effects?.map(e=>e.label)}));
-      },{manual,optional});
-    }
-    if (auto.trigger.zone) {
-      for (const z of zones) {
-        if (z.trigger !== at) continue;
-        area("区域【"+z.source.name+"】",affectedIn(combatants,zoneCellsOf(z)).filter(x=>x.hp>0),
-          z.effect.kind==="auto"?{...z.effect.target,cid:cur}:null);
-      }
-    }
-    if (!start) {
-      saves();
-      if (settings.manualMode && !done(actor,round,"death") && actor.kind==="pc" && !isDead(actor) && actor.hp<=0)
-        add("死亡豁免",actor.name,()=>log("请在桌面处理死亡豁免","warn"),{manual:true});
-      if (auto.turn.deathSave && actor.kind==="pc" && !isDead(actor) && actor.hp<=0) {
-        addSave("死亡豁免（濒死时）",cur+":死亡豁免",true,rollCheck=>{
-          if (get().hp>0 || isDead(get()) || !doDeathSave(get(),change,log,roll=>{node.rolls=[roll]},rollCheck(0))) {
-            node.status="skipped"; log(actor.name+" 不处于濒死状态，无需死亡豁免。");
-          }
-        });
-      }
-    }
-    const ordered = arrange(rows,choice);
-    if (!ordered || (!choice && needsChoice(rows,auto.turn.manualOrder))) {
-      const items = rows.map(({run,...item})=>item);
+    if (plan.kind==="prompt") {
+      const {actor,items} = plan;
       setStartOrderPrompt(prev=>prev?.key===key && prev.at===at && JSON.stringify(prev.items)===JSON.stringify(items)
         ? prev : {key,at,name:actor.name,items});
       return false;
     }
     if (start) settledStartRef.current.add(key);
     setStartOrderPrompt(null);
+    const {title,ordered} = plan;
     beginUndo(round,cur,title+"结算");
     if(!start && undoRef.current)undoRef.current.turnEnd=cur;
-    if(start && settings.manualMode){
-      const opening=tasks({...actor,manualTurn:undefined},round).filter(t=>t.at==="start").map(t=>t.id);
-      change(cur,c=>({...c,manualTurn:{round,done:[],opening}}));
-    }
     // 跨回合会刷新所有借机额度和新行动者效果，撤回需同时还原。
     if(!start)for(const c of combatants)snapBefore(c.cid);
     const seq = ++flowSeqRef.current;
     if (ordered.length>1 || choice) pushTurnLog(title+" · "+(choice?"确认顺序":"自动顺序")+"："+ordered.map(x=>x.label).join(" → "),"normal",at,cur);
-    for (const row of ordered) {
-      node = {id:"phase-"+seq+"-"+trace.length,op:"phase",layer:"core",label:row.label,
-        detail:row.source,changes:[],children:[],status:row.manual?"manual":"ok"};
-      trace.push(node);
-      const before = new Map(local);
-      if (choice?.declined.includes(row.id)) {
-        node.status="skipped"; log("放弃发动 "+row.label); continue;
-      }
-      row.run();
-      for (const [id,c] of local) {
-        const old = before.get(id)!;
-        if (old.hp!==c.hp) node.changes.push({kind:"hp",cid:id,text:c.name+" HP "+old.hp+" → "+c.hp,before:old.hp,after:c.hp});
+    const {events,trace,combatants:after} = applyBoundary(plan,seq,saveRoll);
+    for (const event of events) {
+      switch (event.kind) {
+        case "snapshot": snapBefore(event.cid); break;
+        case "write":
+          snapBefore(event.next.cid);
+          patchCombatant(event.next.cid,()=>event.next);
+          break;
+        case "log":
+          pushTurnLog(event.text,event.tone,at,cur,{targetIds:[event.cid],...(event.dice ? {dice:event.dice} : {})});
+          break;
+        case "death": onCombatantDied(event.target,at); break;
+        case "hpZero": battleBus.emit({type:"hpZero",cid:event.cid,hp:event.hp}); break;
       }
     }
-    // 新进入濒死的角色只能在致伤事件之后检定，不能提前选择跳过。
-    if (!start && mayTakeDamage && auto.turn.deathSave && actor.kind==="pc" &&
-        actor.hp>0 && get().hp<=0 && !isDead(get())) {
-      node={id:"phase-"+seq+"-"+trace.length,op:"phase",layer:"core",label:"新进入濒死 · 死亡豁免",
-        changes:[],children:[],status:"ok"};
-      trace.push(node);
-      doDeathSave(get(),change,log,roll=>{node.rolls=[roll]});
-    }
-    if (!rows.length) pushTurnLog(title+"，无待结算事件。","normal",at,cur);
+    if (!ordered.length) pushTurnLog(title+"，无待结算事件。","normal",at,cur);
     else setFlowSegments(prev=>[...prev,{id:seq,title:"第"+round+"轮 · "+title,trace}].slice(-20));
     commitUndo();
     if (start) {
-      snapshotCombatants(title+"时画面",Array.from(local.values()));
+      snapshotCombatants(title+"时画面",after);
       setPhase("action");
     }
     return true;
   },[turnOrder,turnIndex,combatants,round,settings,snapBefore,patchCombatant,pushTurnLog,beginUndo,commitUndo,
-    snapshotCombatants,mapCols,mapRows,obstacles,zones,onCombatantDied,doDeathSave,applyPhaseHits]);
+    snapshotCombatants,mapCols,mapRows,obstacles,zones,onCombatantDied]);
 
   const finishTurn = useCallback((choice?:PhaseChoice)=>{
     if (!runBoundary("end",choice)) return;
@@ -4312,30 +3931,9 @@ export default function App() {
     [combatants, settings.auto.attack.effects, pushTurnLog],
   );
 
-  /** 批 6f：恐怖守护者类"不死之盾"主人保护——目标若是某守护者的主人，且该守护者
-   * 拥有「主人…只受到一半伤害」灵气，且主人当前位于该灵气内 → 本次伤害减半。
-   * 返回 null=无保护；否则返回减半后的整数伤害。 */
   const masterHalfDamage = useCallback(
-    (target: Combatant, raw: number): number | null => {
-      if (!target.masterCid || !target.pos) return null;
-      const guard = combatants.find((g) => g.cid === target.masterCid);
-      if (!guard || !guard.pos) return null;
-      const aura = (guard.attacks ?? []).find(
-        (a) => a.kind === "aura" && /主人/.test(a.effectText ?? "") && /一半伤害|只受到一半/.test(a.effectText ?? ""),
-      );
-      if (!aura) return null;
-      // 守卫整个空间的近程爆发灵气覆盖格（批 6f）；主人空间任一格落入即视为「位于灵气内」
-      // 复用 triggers.auraCellsOf（内部即 auraRadius + closeBurstCells），避免重复实现
-      const auraCells = auraCellsOf(guard, aura, mapCols, mapRows, obstacles);
-      if (auraCells.size === 0) return null;
-      let inside = false;
-      for (let dx = 0; dx < (target.size ?? 1) && !inside; dx++)
-        for (let dy = 0; dy < (target.size ?? 1); dy++)
-          if (auraCells.has(`${target.pos.x + dx},${target.pos.y + dy}`)) { inside = true; break; }
-      if (!inside) return null;
-      return Math.max(1, Math.floor(raw / 2));
-    },
-    [combatants, mapCols, mapRows, obstacles],
+    (target:Combatant,raw:number)=>masterAuraDamage(target,raw,{combatants,cols:mapCols,rows:mapRows,blocked:obstacles}),
+    [combatants,mapCols,mapRows,obstacles],
   );
 
   /** 受击反应并入原攻击的撤回单元，威能借机独立记录。 */

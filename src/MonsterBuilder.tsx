@@ -98,7 +98,7 @@ function newAttack(kind: AttackKind, i: number): AttackDraft {
 }
 
 /** 效果文本 → 组装 AttackOption 的 effectSpecs/coverage/unparsed（自动映射，表达不了的保留原文） */
-function effectMeta(text: string): Pick<AttackOption, "coverage" | "unparsed" | "effectSpecs"> {
+function effectMeta(text: string, kind: AttackKind): Pick<AttackOption, "coverage" | "unparsed" | "effectSpecs"> {
   if (!text.trim()) return {};
   const { specs } = parsePowerEffects(text);
   const manuals = specs.filter((s) => s.kind === "manual");
@@ -106,7 +106,7 @@ function effectMeta(text: string): Pick<AttackOption, "coverage" | "unparsed" | 
     specs.length === 0 || manuals.length === 0 ? "fully" : manuals.length === specs.length ? "manual" : "partial";
   return {
     coverage,
-    ...(specs.length > 0 ? { effectSpecs: specs } : {}),
+    ...(kind !== "aura" && specs.length > 0 ? { effectSpecs: specs } : {}),
     ...(manuals.length > 0 ? { unparsed: manuals.map((s) => s.raw) } : {}),
   };
 }
@@ -149,7 +149,7 @@ function toStats(d: MonsterDraft, attacks: AttackDraft[]): CombatantStats {
       defense: a.defense,
       damageExpr: a.damageExpr,
       effectText: a.effectText,
-      ...effectMeta(a.effectText),
+      ...effectMeta(a.effectText,a.kind),
     })),
   };
 }
