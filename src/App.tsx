@@ -3985,7 +3985,12 @@ export default function App() {
       }
     }
     const boundary: BattlePhase = start ? "turnStart" : "turnEnd";
-    const hits = phaseTriggerCheck(boundary,actor,combatants,mapCols,mapRows,obstacles);
+    const hits = phaseTriggerCheck(boundary,actor,combatants,mapCols,mapRows,obstacles,(holder,power)=>{
+      if (!auto.trigger.aura) return;
+      const label = holder.name+" 的灵气【"+power.name+"】";
+      const evidence = actor.name+" 的等级或生物类型不明，需 DM 裁决。原文「"+power.effectText+"」";
+      add(label+" · 需 DM 裁决",evidence,()=>log(label+" · "+evidence,"warn"),{manual:true});
+    });
     const allHits = start ? [...hits,...ownerTriggerCheck(actor,combatants,mapCols,mapRows,obstacles)] : hits;
     for (const hit of allHits) {
       const optional = hit.kind === "immediate";

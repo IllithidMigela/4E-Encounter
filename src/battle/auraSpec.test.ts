@@ -267,6 +267,94 @@ describe("预留状态灵气 · 按原文进入正式结算函数",()=>{
   });
 });
 
+describe("限定目标 · 冻结实现后按分册核源的灵气与目标卡",()=>{
+  // MM2/365、457、500、556，使用真实分类和等级，位置与阵营由场景指定。
+  function target(id:string, type:string, team=enemy.team):Combatant {
+    const entry = entries.find(e=>e.source==="MM2" && e.id===id && e.sourceText.includes(type+"</span>"));
+    if (!entry) throw Error("分册分类不匹配 "+id);
+    return {...enemy,...parseCreature(entry)!,team,cid:id};
+  }
+  const living = target("深渊掠夺者 Abyssal Marauder","类人生物，人类");
+  const undead = target("弥留者骑士 Lingerer Knight","类人生物（不死生物）");
+  const construct = target("黏土魔像 Clay Golem","活化生物（构装体）");
+  const plant = target("霉菌人腐败牧师 Myconid Rotpriest","类人生物（植物）",ally.team);
+  it.each([
+    card("MM","新生食腐怪 Neo-Otyugh","活体敌人在该灵气内时攻击骰受到-2减值。"),
+    card("MM","战蜥人穿刺者 Troglodyte Impaler","活体敌人在该灵气内攻击骰受到-2减值。"),
+    card("MM","战蜥人叫嚣者 Troglodyte Grunt","活体敌人在该灵气内攻击骰受到-2减值。"),
+  ])("$name 只影响活体敌人，出圈撤销，撤回落点后恢复一次",source=>{
+    const h = holderOf(source);
+    expect(enter(h,living)).toMatchObject([{passive:true,eff:{effects:[{atkMods:-2}]}}]);
+    for (const t of [undead,construct,plant]) {
+      expect(enter(h,t)).toEqual([]);
+      expect(attackModOf(view(h,t))).toBe(0);
+    }
+    const undo = step([h,living],living.cid);
+    const out = away(living);
+    expect(attackModOf(view(h,out))).toBe(0);
+    const restored = undo([h,out]);
+    expect(restored).toEqual([h,living]);
+    expect(attackModOf(view(restored[0],restored[1]))).toBe(-2);
+    for (const t of [enemy,{...enemy,category:"类人生物",origin:"自然界"},
+      {...enemy,category:"活化生物",species:"火系"},{...enemy,species:"未识别种群"}]) {
+      expect(enter(h,t)).toMatchObject([{eff:null}]);
+      expect(attackModOf(view(h,t))).toBe(0);
+    }
+  });
+  it("植物盟友获得四防加值，改变阵营或移出范围即失效",()=>{
+    const h = holderOf(card("MM3","苔藓人蔓生者 Mossling Grower","在该灵气内的植物盟友的所有防御获得+2加值。"));
+    const defs = (t:Combatant)=>(["ac","fort","ref","will"] as const).map(k=>defModOf(view(h,t),k));
+    expect(defs(plant)).toEqual([2,2,2,2]);
+    for (const t of [away(plant),{...plant,team:enemy.team},{...living,team:ally.team}])
+      expect(defs(t)).toEqual([0,0,0,0]);
+  });
+  it("妖鬼只在活体目标回合开始挂迟缓，出圈后按持有者期限解除，撤回还原",()=>{
+    const h = holderOf(card("MM3","妖鬼 Ghast","任何在该灵气内开始回合的活体生物迟缓直到该妖鬼下回合结束。"));
+    const loaded = {...h,attacks:[{...h.attacks[0],effectSpecs:howler.power.effectSpecs}]};
+    for (const t of [undead,construct,away(living)]) expect(phase(loaded,t,"turnStart")).toEqual([]);
+    expect(enter(h,living)).toEqual([]);
+    expect(phase(h,living,"turnEnd")).toEqual([]);
+    expect(phase(h,plant,"turnStart")).toHaveLength(1);
+    const hits = phase(loaded,living,"turnStart");
+    expect(hits).toMatchObject([{kind:"auraCondition",condition:"slowed",expiryOwner:true,expires:"end"}]);
+    const undo = step([loaded,living],living.cid);
+    const applied = applyEffectToCombatant(living,hits[0].auraEffect!);
+    expect(view(loaded,away(applied)).conditions).toEqual(["slowed"]);
+    expect(tickNotes(applied,loaded.cid,"end").conditions).toEqual([]);
+    expect(undo([loaded,applied])).toEqual([loaded,living]);
+    const manual:string[] = [];
+    for (const t of [enemy,away(enemy)]) {
+      expect(phaseTriggerCheck("turnStart",t,[h,t],12,12,undefined,(_,p)=>manual.push(p.name))).toEqual([]);
+    }
+    expect(manual).toEqual([h.attacks[0].name]);
+  });
+  it("只改正文验证等级上下限、类型和阵营组合，攻击骰威能加值仍交 DM",()=>{
+    const knight = card("MM","死亡骑士 Death Knight","等级 17 或更低的不死生物盟友在该灵气内时攻击骰获得+2威能加值。");
+    expect(readAura(knight.power,knight.name).mode).toBe("manual");
+    const h = owner({...ooze.power,effectText:"等级 16 或更低的不死生物盟友在该灵气内时攻击骰获得+2加值。"});
+    const friend = {...undead,team:ally.team};
+    expect(friend.level).toBe(16);
+    expect(attackModOf(view(h,friend))).toBe(2);
+    expect(enter(h,{...friend,level:15})).toHaveLength(1);
+    for (const t of [undead,{...friend,level:17},plant]) expect(enter(h,t)).toEqual([]);
+    expect(enter(h,{...friend,level:undefined})).toMatchObject([{eff:null}]);
+    const high = owner({...h.attacks[0],effectText:"任何进入或在该灵气内开始回合的等级15或更高的构造生物敌人受到4点伤害。"});
+    expect(enter(high,construct)).toMatchObject([{eff:{damage:4}}]);
+    expect(phase(high,{...construct,level:16},"turnStart")).toMatchObject([{dmg:4}]);
+    for (const t of [{...construct,level:14},undead,{...construct,team:ally.team}]) {
+      expect(enter(high,t)).toEqual([]);
+      expect(phase(high,t,"turnStart")).toEqual([]);
+    }
+  });
+  it.each([
+    card("MM3","凯斯之子 Son of Kyuss","在该灵气内的活体生物对该凯斯之子的攻击骰受到-2减值。"),
+    card("MM3","被遗忘者恐惧骸 Forsaken Fearwrack","在该灵气内的敌人对抗恐惧攻击的所有防御受到-2减值。"),
+  ])("$name 特定攻击限制不能简化为目标筛选",({power,name})=>{
+    expect(readAura(power,name).mode).toBe("manual");
+    expect(view(owner(power),living)).toEqual(living);
+  });
+});
+
 describe("改写正文验证组合，不计入真实卡抽取账",()=>{
   const rewrite = (effectText:string,key="a"):AttackOption=>({...ooze.power,key,effectText});
   it("同名状态不同到期锚点，刷新先于旧到期也不误删，保留手动状态",()=>{

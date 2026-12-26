@@ -1,4 +1,4 @@
-import { DAMAGE_TYPE_ZH, type AttackOption, type ConditionKey, type DamageType, type DefenseKey, type EffectSpec } from "../types.ts";
+import { DAMAGE_TYPE_ZH, type AttackOption, type Combatant, type ConditionKey, type DamageType, type DefenseKey, type EffectSpec } from "../types.ts";
 
 type AuraEvent = "ownerStart" | "enter" | "targetStart" | "targetEnd";
 export type AuraStatus = {
@@ -16,7 +16,8 @@ type AuraEffect =
 type AuraRule = {
   mode: "auto";
   events: AuraEvent[];
-  condition: { inside: true; without?: ConditionKey };
+  condition: { inside: true; without?: ConditionKey; creature?: "活体" | "不死" | "构装" | "植物";
+    minLevel?: number; maxLevel?: number };
   target: "enemy" | "ally" | "any";
   effect: AuraEffect;
   raw: string;
@@ -78,16 +79,67 @@ function readEffect(text: string, passive: boolean): AuraEffect | undefined {
   };
 }
 
-function faction(word: string): AuraRule["target"] {
-  return word === "敌人" ? "enemy" : word === "盟友" ? "ally" : "any";
+// 各种时点只捕获一个完整主语。限定词不能从攻击对象、效果或时限中提取。
+const who = /((?:等级[1-9]\d*或更[低高]的)?(?:(?:(?:活体|不死(?:生物)?|构[装造](?:生物|体)?|植物)的?)?(?:敌人|盟友)|(?:活体|不死|构[装造]|植物)?生物|构[装造]体))/.source;
+function readSubject(word: string, withoutDeaf: boolean): Pick<AuraRule,"target"|"condition"> | undefined {
+  const condition: AuraRule["condition"] = {inside:true};
+  if (withoutDeaf) condition.without = "deafened";
+  const level = /^等级(\d+)或更(低|高)的/.exec(word);
+  if (level) {
+    const n = Number(level[1]);
+    if (!Number.isSafeInteger(n)) return;
+    if (level[2] === "低") condition.maxLevel = n;
+    else condition.minLevel = n;
+    word = word.slice(level[0].length);
+  }
+  const target = word.endsWith("敌人") ? "enemy" : word.endsWith("盟友") ? "ally" : "any";
+  if (word.startsWith("活体")) condition.creature = "活体";
+  if (word.startsWith("不死")) condition.creature = "不死";
+  if (word.startsWith("构")) condition.creature = "构装";
+  if (word.startsWith("植物")) condition.creature = "植物";
+  return {target,condition};
 }
+
+// species 可能只剩次级关键词。仅凭元素、移动方式或不明种群不能排除构装与不死。
+const livingSpecies = new Set([
+  "活体","活体生物","人类","精灵","半精灵","雅灵","卓尔","矮人","半身人","龙裔","提夫林",
+  "地精","兽人","豺狼人","蜥蜴人","战蜥人","蛇人","牛头人","巨人","龙","蜘蛛","鳞爪类",
+]);
+
+/** undefined 表示目标资料不足，交给 DM。界域或类人生物等大类不能单独证明活体。 */
+export function matchesAuraCondition(rule: AuraRule, target: Combatant): boolean | undefined {
+  const {without, creature, minLevel, maxLevel} = rule.condition;
+  if (without && target.conditions.includes(without)) return false;
+  const {level, species, category, origin} = target;
+  let missingLevel = false;
+  if (minLevel != null || maxLevel != null) {
+    if (level == null || !Number.isSafeInteger(level) || level < 1) missingLevel = true;
+    else if ((minLevel != null && level < minLevel) || (maxLevel != null && level > maxLevel)) return false;
+  }
+  if (creature) {
+    const tags = [species,category,origin].join(" ").split(/[，,、（）()\s]+/);
+    const undead = tags.some(t=>/^(?:不死生物|不死)$/.test(t));
+    const construct = tags.some(t=>/^构[装造](?:生物|体)?$/.test(t));
+    const plant = tags.some(t=>/^植物(?:生物)?$/.test(t));
+    if (creature === "活体" && (undead || construct)) return false;
+    if (!undead && !construct && !plant &&
+        (category === "活化生物" || !tags.some(t=>livingSpecies.has(t)))) return;
+    // “植物，不死生物”导入后也可能只剩“不死生物”。
+    if (creature === "植物" && !plant && undead) return;
+    if ((creature === "不死" && !undead) || (creature === "构装" && !construct) ||
+        (creature === "植物" && !plant)) return false;
+  }
+  return missingLevel ? undefined : true;
+}
+
+const afterTurn = new RegExp(`^(?:任何|所有)?((?:进入或)?在(?:该|此)?灵气内|进入(?:该|此)灵气或在其内)(开始和结束|开始|结束)(?:其)?回合的${who}(.+)$`);
+const beforeTurn = new RegExp(`^(?:任何|所有)?${who}在(?:该|此)?灵气内(开始和结束|开始|结束)(?:其)?回合时[，,]?(?:该目标|它|其)?(.+)$`);
+const insideTurn = new RegExp(`^(?:任何|所有)?(?:在)?(?:该|此)?灵气内的${who}在其(?:每个?)?回合(开始和结束|开始|结束)时[，,]?(.+)$`);
 
 /** 目标自己的回合不能借用持有者开始钩子。双时点共用同一目标和效果。 */
 function targetTiming(text: string) {
-  const after = /^(?:任何|所有)?((?:进入或)?在(?:该|此)?灵气内|进入(?:该|此)灵气或在其内)(开始和结束|开始|结束)(?:其)?回合的(敌人|盟友|生物)(.+)$/.exec(text);
-  const before = /^(?:任何|所有)?(敌人|盟友|生物)在(?:该|此)?灵气内(开始和结束|开始|结束)(?:其)?回合时[，,]?(?:该目标|它|其)?(.+)$/.exec(text);
-  const inside = /^(?:任何|所有)?(?:在)?(?:该|此)?灵气内的(敌人|盟友|生物)在其(?:每个?)?回合(开始和结束|开始|结束)时[，,]?(.+)$/.exec(text);
-  const parts = after ? [after[3], after[2], after[4]] : (before ?? inside)?.slice(1);
+  const after = afterTurn.exec(text);
+  const parts = after ? [after[3], after[2], after[4]] : (beforeTurn.exec(text) ?? insideTurn.exec(text))?.slice(1);
   if (!parts) return;
   const [who, when, body] = parts;
   const events: AuraEvent[] = [];
@@ -97,20 +149,26 @@ function targetTiming(text: string) {
   return {who,body,events};
 }
 
+const ownerAt = new RegExp(`^(?:任何|所有)?在(.+?)回合开始时位于(?:该|此)?灵气内的${who}(.+)$`);
+const ownerThen = new RegExp(`^(?:在|当)?(.+?)回合开始时[，,](?:所有|任何)?(?:在)?(?:该|此)?灵气内的${who}(.+)$`);
+const entering = new RegExp(`^(?:任何|所有)?进入(?:该|此)?灵气内?的${who}(.+)$`);
+const whenEntering = new RegExp(`^(?:当|每当)?${who}进入(?:该|此)?灵气内?时[，,]?(?:该目标|目标|它|其)?(.+)$`);
+const inAura = new RegExp(`^(?:所有|任何)?(?:在)?(?:该|此)?灵气内(?:的|没有耳聋的)${who}(.+)$`);
+const whileInside = new RegExp(`^${who}在(?:该|此)?灵气内时?(.+)$`);
+
 function readClause(text: string, ownerName: string, raw: string): AuraRule[] | "manual" | undefined {
   const timing = targetTiming(text);
-  const owner = /^(?:任何|所有)?在(.+?)回合开始时位于(?:该|此)?灵气内的(敌人|盟友|生物)(.+)$/.exec(text)
-    ?? /^(?:在|当)?(.+?)回合开始时[，,](?:所有|任何)?(?:在)?(?:该|此)?灵气内的(敌人|盟友|生物)(.+)$/.exec(text);
+  const owner = ownerAt.exec(text) ?? ownerThen.exec(text);
   if (owner) {
     const subject = owner[1].replace(/的$/,"");
     if (subject !== "该生物" && !isOwner(subject,ownerName)) return "manual";
   }
-  const enter = /^(?:任何|所有)?进入(?:该|此)?灵气内?的(敌人|盟友|生物)(.+)$/.exec(text)
-    ?? /^(?:当|每当)?(敌人|盟友|生物)进入(?:该|此)?灵气内?时[，,]?(?:该目标|目标|它|其)?(.+)$/.exec(text);
-  const inside = /^(?:所有|任何)?(?:在)?(?:该|此)?灵气内(?:的|没有耳聋的)(敌人|生物|盟友)(.+)$/.exec(text)
-    ?? /^(敌人|生物|盟友)在(?:该|此)?灵气内时?(.+)$/.exec(text);
+  const enter = entering.exec(text) ?? whenEntering.exec(text);
+  const inside = inAura.exec(text) ?? whileInside.exec(text);
   const match = timing ? [timing.who,timing.body] : owner ? owner.slice(2) : (enter ?? inside)?.slice(1);
   if (!match) return;
+  const subject = readSubject(match[0],text.includes("没有耳聋的"));
+  if (!subject) return "manual";
   const passive = !timing && !!inside;
   const events: AuraEvent[] = timing?.events ?? (owner ? ["ownerStart"] : enter ? ["enter"] : ["ownerStart","enter"]);
   const rules: AuraRule[] = [];
@@ -122,8 +180,7 @@ function readClause(text: string, ownerName: string, raw: string): AuraRule[] | 
     if (timing && (effect.kind === "modifier" || (effect.kind === "condition" && events.includes("targetEnd")))) return "manual";
     rules.push({
       mode:"auto", raw, effect, events,
-      condition:text.includes("没有耳聋的") ? {inside:true, without:"deafened"} : {inside:true},
-      target:faction(match[0]),
+      ...subject,
     });
   }
   return rules;
@@ -155,7 +212,7 @@ export function readAura(power: AttackOption, ownerName: string): AuraReading {
     return rules.length === 1 ? rules[0] : {...rules[0], additional:rules.slice(1)};
   }
   // 旧档的局部阶段标注不能跳过正文中的附带效果。
-  if (clauses.length > 1 || /每回合|伤害[，,]?(?:且|并|以及|同时)|豁免|恐惧|战斗优势/.test(text) ||
+  if (clauses.length > 1 || /活体|不死|构[装造]|植物|等级|每回合|伤害[，,]?(?:且|并|以及|同时)|豁免|恐惧|战斗优势/.test(text) ||
       [...statuses.keys()].some(word=>text.includes(word))) return manual;
   // 保留已有独立阶段处理的灵气，避免又在持有者侧挂载一次。
   if (manual.event !== "enter" && power.effectSpecs?.some(s =>
@@ -168,10 +225,16 @@ export function auraRules(spec: AuraSpec) {
   return [spec, ...(spec.additional ?? [])];
 }
 
-/** 在现有阶段入口生成载荷，旧档缺标注或残留局部标注时也只执行原文一次。 */
-export function targetPhaseEffects(spec: AuraSpec): EffectSpec[] {
+/** 导入时没有目标，不能把带限定的规则存成无条件载荷。正式阶段按当时的目标重读。 */
+export function targetPhaseEffects(spec: AuraSpec, target?: Combatant, onUnknown?: (rule:AuraRule)=>void): EffectSpec[] {
   const effects: EffectSpec[] = [];
   for (const rule of auraRules(spec)) {
+    if (!rule.events.some(e=>e === "targetStart" || e === "targetEnd")) continue;
+    if (target) {
+      const eligible = matchesAuraCondition(rule,target);
+      if (eligible == null) onUnknown?.(rule);
+      if (!eligible) continue;
+    } else if (rule.condition.creature || rule.condition.minLevel || rule.condition.maxLevel) continue;
     for (const event of rule.events) {
       if (event !== "targetStart" && event !== "targetEnd") continue;
       const trigger = event === "targetStart" ? "start" : "end";

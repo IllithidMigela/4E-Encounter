@@ -24,7 +24,7 @@ import {
   type Point,
 } from "../engine";
 import { applyEffectToCombatant } from "./resolve";
-import { auraRules, readAura, targetPhaseEffects } from "./auraSpec";
+import { auraRules, matchesAuraCondition, readAura, targetPhaseEffects, type AuraSpec } from "./auraSpec";
 import { auraStatusTarget, withAuraEffects } from "./auraStatus";
 import { DEFENSE_LABEL } from "../types";
 import { effectiveStatsOf, isRangeEffect } from "./effectiveStats";
@@ -457,14 +457,20 @@ function auraHit(owner: Combatant, power: AttackOption, target: Combatant, byCid
   const hit = {owner, power, target, raw:spec.raw, passive:false};
   if (spec.mode === "manual") return {...hit, eff:null};
   if (spec.target !== "any" && sameTeam(owner,target,byCid) !== (spec.target === "ally")) return;
-  if (spec.condition.without && target.conditions.includes(spec.condition.without)) return;
+  const eligible = matchesAuraCondition(spec,target);
+  if (eligible === false) return;
+  if (eligible == null) return {...hit, eff:null};
   const passive = spec.effect.kind !== "damage" && spec.effect.duration === "inside";
-  return {...hit, passive, eff:auraEffectTargets(owner, power, target, spec, current)};
+  return {...hit, passive, eff:auraPayload(owner, power, target, spec, current)};
 }
 
 export function auraEffectTargets(holder: Combatant, power: AttackOption, target = holder,
   spec: ReturnType<typeof readAura> = readAura(power,holder.name), current?:string): EffectApplyTarget | null {
-  if (spec.mode !== "auto") return null;
+  if (spec.mode !== "auto" || !matchesAuraCondition(spec,target)) return null;
+  return auraPayload(holder,power,target,spec,current);
+}
+
+function auraPayload(holder: Combatant, power: AttackOption, target: Combatant, spec: AuraSpec, current?:string): EffectApplyTarget {
   const effect = spec.effect;
   const base: EffectApplyTarget = {cid:target.cid, conditions:[]};
   if (effect.kind === "damage") return {...base, damage:effect.amount, damageType:effect.type};
@@ -688,6 +694,7 @@ export function phaseTriggerCheck(
   cols: number,
   rows: number,
   blocked?: Set<string>,
+  onUnknownTarget?: (owner:Combatant, power:AttackOption)=>void,
 ): PhaseTriggerHit[] {
   const out: PhaseTriggerHit[] = [];
   if (!target.pos || target.hp <= 0) return out;
@@ -700,10 +707,16 @@ export function phaseTriggerCheck(
       // 旧存档可能仍有从复合句截出的局部伤害，不允许绕过整句裁决。
       const reading = readAura(power,h.name);
       if (reading.mode === "manual") continue;
-      const specs = reading.mode === "auto" ? targetPhaseEffects(reading) : power.effectSpecs;
-      if (!specs?.length) continue;
+      let unknown = false;
+      const specs = reading.mode === "auto" ? targetPhaseEffects(reading,target,rule=>{
+        if (phase === "hit" || !rule.events.includes(phase === "turnStart" ? "targetStart" : "targetEnd")) return;
+        if (rule.target === "any" || sameTeam(target,h,byCid) === (rule.target === "ally")) unknown = true;
+      }) : power.effectSpecs;
+      if (!unknown && !specs?.length) continue;
       const cells = auraCellsOf(h, power, cols, rows, blocked);
       if (affectedIn([target], cells, h.cid).length === 0) continue; // target 的占格与灵气格相交
+      if (unknown) onUnknownTarget?.(h,power);
+      if (!specs?.length) continue;
       const bloodied = h.hp > 0 && h.hp <= h.bloodied;
       for (const spec of specs) {
         if (spec.kind !== "auraDamage" && spec.kind !== "auraHeal" && spec.kind !== "auraOngoing" && spec.kind !== "auraCondition") continue;
