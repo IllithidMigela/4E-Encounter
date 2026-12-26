@@ -15,12 +15,13 @@ const { outputFiles } = buildSync({
     'export {readAura, auraRules} from "./src/battle/auraSpec.ts"',
     'export {auraRadius} from "./src/engine.ts"',
     'export {powerEntry} from "./src/battle/powerEntry.ts"',
+    'export {pureReference} from "./scripts/monster-reference.ts"',
   ].join('\n') },
   bundle:true, write:false, format:'cjs', platform:'node',
 })
 const mod = {exports:{}}
 Function('module','exports',outputFiles[0].text)(mod,mod.exports)
-const {parseMonsterLibrary, readAura, auraRules, auraRadius, powerEntry} = mod.exports
+const {parseMonsterLibrary, readAura, auraRules, auraRadius, powerEntry, pureReference} = mod.exports
 
 const books = new Map([['MM','MM1'], ['MM2','MM2'], ['MM3','MM3']])
 const classes = data('creature-class')
@@ -110,29 +111,11 @@ const sample = list => list.toSorted((a,b)=>a.rank.localeCompare(b.rank)).slice(
 
 // 仅筛出能核对全句的保守子集，不能从 coverage 或生成段数推断子攻击附效。
 const refs = rest.filter(r=>r.a.multiRefs && powerEntry(r.a,r.card.attacks).kind==='reference')
-function simpleReference({a,card,text,header}) {
-  if (a.kind!=='standard' || a.trigger || a.triggerAction || a.usageReview || a.roundLimit ||
-      a.multiRefs.length!==1 || a.multiCond || a.multiSplit || a.freq!=='随意') return
-  const {name,count} = a.multiRefs[0]
-  const times = {2:'两',3:'三',4:'四'}[count]
-  const phrase = text.replace(/。$/,'')
-  if (!times || ![times,String(count)].some(n=>
-      phrase.endsWith(n+'次'+name) || phrase.endsWith(n+'次'+name+'攻击')) ||
-      !/^(?:效果:)?[^,:;。()]{0,16}(?:使用|进行)/.test(phrase) ||
-      /对|且|并|或|和|然后|要求|重伤|仅|必须|只能|每|前提|当.+时/.test(text+header)) return
-  const found = card.attacks.filter(p=>p.attack!=null && p.name.replace(/（[^）]*）/g,'').trim()===name)
-  if (found.length!==1) return
-  const p=found[0]
-  if (p.usageReview || p.trigger || p.multiHits || p.freq!=='随意' || p.kind!=='standard' ||
-      p.effectSpecs?.length || p.attackVar || p.roundLimit || p.damageType ||
-      !/^攻击:近战\d+\(一个生物\);?\+\d+vs\.?AC命中:\d+d\d+(?:[+-]\d+)?(?:的)?伤害。?$/i.test(p.effectText.replace(/\s/g,'').normalize('NFKC'))) return
-  return p
-}
-const simple = refs.filter(simpleReference)
-for (const r of simple) {
-  const entry = powerEntry(r.a,r.card.attacks)
-  assert.equal(entry.attack.multiHits,r.a.multiRefs[0].count)
-  assert.equal(entry.attack.range,simpleReference(r).range)
+// 保留上一批 simple（次数前置）和 remaining。另列核对前后两种语序后的净余项。
+const pure = new Map()
+for (const r of refs) {
+  const check = pureReference(r.a,r.card.attacks,r.header)
+  if (check) pure.set(r,check)
 }
 // 反事实检查只在副本上去掉栏目名，不能将结果计入 auto。
 const prefix = rest.filter(r=>r.a.kind==='aura' && readAura({...r.a,effectText:r.raw.replace(/^效果[:：]/,'')},r.owner).mode==='auto')
@@ -163,7 +146,9 @@ function report(list) {
     trigger:counts(pending.filter(r=>r.a.trigger || r.a.triggerAction || /触发:/.test(r.text)),r=>r.group),
     multiRefs:pending.filter(r=>r.a.multiRefs).length,
     reference:pending.filter(r=>refs.includes(r)).length,
-    simple:pending.filter(r=>simple.includes(r)).length,
+    simple:pending.filter(r=>pure.get(r)?.countFirst).length,
+    pureReferences:pending.filter(r=>pure.has(r)).length,
+    remainingAfterReferences:pending.filter(r=>!pure.has(r)).length,
     prefix:pending.filter(r=>prefix.includes(r)).length,
     steps:pending.filter(r=>steps.includes(r)).length,
     regen:pending.filter(r=>regen.includes(r)).length,
@@ -174,11 +159,13 @@ const summary = {
   volumes:compare ? report(rows.filter(r=>r.matched)) : undefined,
 }
 function detail(r) {
-  const p = simple.includes(r) && simpleReference(r)
+  const check = pure.get(r)
+  const p = check?.child
+  const child = p && {name:p.name,count:r.a.multiRefs[0].count,raw:p.effectText}
   return {
     id:r.id, matched:r.matched, owner:r.owner, header:r.header, raw:r.raw, group:r.group,
     sample:audit.includes(r), auto:r.group ? undefined : auraRules(r.reading),
-    reference:refs.includes(r), simple:p ? {name:p.name,count:r.a.multiRefs[0].count,raw:p.effectText} : undefined,
+    reference:refs.includes(r), simple:check?.countFirst ? child : undefined, pureReference:child,
     prefix:prefix.includes(r), regen:regen.includes(r), step:steps.includes(r), kind:r.a.kind,
   }
 }

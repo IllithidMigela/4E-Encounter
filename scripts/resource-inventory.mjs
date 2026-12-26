@@ -18,12 +18,13 @@ const clean = text => (text ?? '').replace(/<[^>]*>|&nbsp;|&#160;|\s/g, '').norm
 
 const {outputFiles} = buildSync({ stdin: { resolveDir: root, contents: [
   'export {parseMonsterLibrary} from "./src/monsterParse.ts"',
+  'export {pureReference} from "./scripts/monster-reference.ts"',
   'export {encounterPower,itemPowers} from "./src/battle/pcPower.ts"',
   'export {parseDamageResponse} from "./src/compile/damageResponse.ts"',
 ].join('\n') }, bundle:true, write:false, format:'cjs', platform:'node' })
 const mod = {exports:{}}
 Function('module','exports',outputFiles[0].text)(mod,mod.exports)
-const {parseMonsterLibrary,encounterPower,itemPowers,parseDamageResponse} = mod.exports
+const {parseMonsterLibrary,pureReference,encounterPower,itemPowers,parseDamageResponse} = mod.exports
 
 const rows = [], seen = new Set(), cards = [], extra = []
 function add(kind, book, owner, part, text, meta = {}) {
@@ -83,8 +84,11 @@ for (const [book, source] of Object.entries(books)) {
       if (!a.effectText) gap(row,'怪物空正文待查续行')
       if (/攻击[:(]/.test(desc) && /[+＋]\d+vs\.?(AC|意志|反射|强韧)/i.test(desc) && a.attack == null && !a.attackVar)
         gap(row,'怪物含固定检定未见攻值')
-      if (a.effectText && a.attack == null && !a.attackVar && !a.effectSpecs?.some(s => s.kind !== 'manual'))
-        gap(row,'怪物无攻值且未见结构化附效')
+      if (a.effectText && a.attack == null && !a.attackVar && !a.effectSpecs?.some(s => s.kind !== 'manual')) {
+        const ref = pureReference(a,card.attacks,title)
+        if (ref) row.pureReference = {key:ref.child.key,count:a.multiRefs[0].count}
+        else gap(row,'怪物无攻值且未见结构化附效')
+      }
     }
     cards.push({book,id:c.id, fingerprint:hash(c.sourceText), parts, mapped:card?.attacks.length ?? null})
     if (!parts || !card?.attacks.length || options.length)
