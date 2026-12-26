@@ -27,6 +27,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 const root = join(__dirname, "..");
 const destFile = join(root, "public", "data", "creature.json");
+/** 英文原文索引（ddiId → en 原始 HTML 正文），供怪物面板「查看英文原文」按需加载 */
+const enFile = join(root, "public", "data", "creature-en.json");
 const reportFile = join(root, "public", "data", "ddi-import-report.md");
 const ddiDir = process.env.FOUR_E_DDI_DIR
   ? resolve(process.env.FOUR_E_DDI_DIR)
@@ -1641,6 +1643,18 @@ function main() {
     merged.sort((a, b) => String(a.source).localeCompare(String(b.source)) || a.id.localeCompare(b.id, "zh"));
     mkdirSync(join(root, "public", "data"), { recursive: true });
     writeFileSync(destFile, JSON.stringify(merged));
+    // 英文原文：仅收录本次入库的 DDI 条目（ddiId → en 正文）。英文库缺失时保留旧文件，不覆盖。
+    const enMap = {};
+    for (const k of kept) {
+      const h = enBatch[k.row.id];
+      if (typeof h === "string" && h) enMap[k.entry.ddiId] = h;
+    }
+    if (Object.keys(enMap).length) {
+      writeFileSync(enFile, JSON.stringify(enMap));
+      console.log(`[import-ddi] 英文原文 ${Object.keys(enMap).length} 条 → ${enFile}`);
+    } else {
+      console.warn("[import-ddi] 未读取到英文原文（en/monster），保留现有 creature-en.json 不覆盖");
+    }
     writeFileSync(reportFile, lines.join("\n"), "utf8");
   }
 

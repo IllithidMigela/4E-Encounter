@@ -1784,6 +1784,7 @@ export function parseMonsterLibrary(entries: Entry[], classMap: CreatureClassMap
     const s = parseCreature(e);
     if (s) {
       s.id = e.id;
+      if (typeof e.ddiId === "string" && e.ddiId) s.ddiId = e.ddiId;
       // 书目（展示/筛选用）：DDI 条目带 books[]（多书）；现有条目取 source（杂志带期号）
       if (typeof e.source === "string" && e.source) {
         const mag = typeof e.magazine === "string" && e.magazine ? ` ${e.magazine}` : "";

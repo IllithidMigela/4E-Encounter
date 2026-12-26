@@ -6,6 +6,7 @@ import { useMemo, useState } from "react";
 import type { Combatant, CombatantStats } from "./types";
 import type { MonsterTeam } from "./uiPrefs";
 import SidePanel from "./SidePanel";
+import EnglishStatBlock from "./EnglishStatBlock";
 import ColorSwatch from "./battle/ColorSwatch";
 
 interface Props {
@@ -60,6 +61,8 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   // 右栏详情（选中怪物）
   const [detail, setDetail] = useState<CombatantStats | null>(null);
+  // 右栏是否并排显示英文原文（点击右上角按钮切换）
+  const [showEn, setShowEn] = useState(false);
 
   // 各维度的可选值（来自当前怪物库）
   const roleOpts = useMemo(() => [...new Set(monsters.map((m) => m.role).filter((r): r is string => !!r))].sort(), [monsters]);
@@ -536,24 +539,54 @@ export default function MonstersView({ monsters, teams, onSaveTeams }: Props) {
           </section>
         </main>
 
-        {/* 右栏：复用棋子栏·怪物面板（wiki 属性块）展示选中怪物详情 */}
-        <aside className="es-mons-right">
-          {detailC ? (
-            // 只读怪卡：复用怪卡组件但隐藏全部交互按钮（HP 调整/威能瞄准/编辑/移除）
-            <SidePanel
-              c={detailC}
-              onPatch={() => void 0}
-              onApplyDamage={() => void 0}
-              onApplyHeal={() => void 0}
-              onUseSurge={() => void 0}
-              onRemove={() => setDetail(null)}
-              onSetAttacks={() => void 0}
-              onSelectAttack={() => void 0}
-              readOnly
-            />
-          ) : (
-            <div className="es-side-empty">在左侧选择一只怪物，右侧展示其 wiki 属性块（含威能/特性，可直接扫码加入遭遇）。</div>
-          )}
+        {/* 右栏：复用棋子栏·怪物面板（wiki 属性块）展示选中怪物详情；可并排显示英文原文 */}
+        <aside className={"es-mons-right" + (detail && showEn ? " es-mons-right--split" : "")}>
+          <div className="es-mons-right-bar">
+            <button
+              className={"md-btn es-en-toggle" + (showEn ? " on" : "")}
+              disabled={!detail || !detail.ddiId}
+              onClick={() => setShowEn((v) => !v)}
+              title={
+                !detail
+                  ? "先在左侧选择一只怪物"
+                  : !detail.ddiId
+                    ? "该条目暂无英文原文（目前仅 DDI 导入怪物提供）"
+                    : showEn
+                      ? "隐藏英文原文"
+                      : "在中文怪物卡右侧并排显示英文原文"
+              }
+            >
+              <span className="material-symbols-outlined">translate</span>
+              {showEn ? "收起英文原文" : "查看英文原文"}
+            </button>
+          </div>
+          <div className="es-mons-right-scroll">
+            {detailC ? (
+              <div className={"es-mon-detail" + (showEn ? " split" : "")}>
+                <div className="es-mon-detail-cn">
+                  {/* 只读怪卡：复用怪卡组件但隐藏全部交互按钮（HP 调整/威能瞄准/编辑/移除） */}
+                  <SidePanel
+                    c={detailC}
+                    onPatch={() => void 0}
+                    onApplyDamage={() => void 0}
+                    onApplyHeal={() => void 0}
+                    onUseSurge={() => void 0}
+                    onRemove={() => setDetail(null)}
+                    onSetAttacks={() => void 0}
+                    onSelectAttack={() => void 0}
+                    readOnly
+                  />
+                </div>
+                {showEn && (
+                  <div className="es-mon-detail-en">
+                    <EnglishStatBlock monster={detail!} />
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="es-side-empty">在左侧选择一只怪物，右侧展示其 wiki 属性块（含威能/特性，可直接扫码加入遭遇）。</div>
+            )}
+          </div>
         </aside>
       </div>
     </div>

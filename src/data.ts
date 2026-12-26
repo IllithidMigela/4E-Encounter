@@ -39,3 +39,15 @@ export async function loadLibrary(): Promise<LibraryData> {
     return { creatures: [], classes: [], races: [], creatureClass: {}, ready: false, error: String(e) };
   }
 }
+
+/** DDI 怪物英文原文（ddiId → 英文原文 HTML）。数据较大，仅在首次查看时按需加载并缓存 */
+let creatureEnPromise: Promise<Record<string, string>> | null = null;
+export function loadCreatureEn(): Promise<Record<string, string>> {
+  if (!creatureEnPromise) {
+    creatureEnPromise = loadJsonObject<string>("creature-en.json").catch((e) => {
+      creatureEnPromise = null;
+      throw e;
+    });
+  }
+  return creatureEnPromise;
+}

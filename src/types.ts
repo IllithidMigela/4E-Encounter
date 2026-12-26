@@ -485,6 +485,8 @@ export interface CombatantStats {
   nameEn?: string;
   /** 数据唯一标识（来自源条目的 id，用作列表 key，避免同名怪物重复 key） */
   id?: string;
+  /** DDI 怪物编号（如 monster3215），用于按需取该条目的英文原文 */
+  ddiId?: string;
   /** 所属书目（展示用）：DDI 导入条目为全部书目标识；现有条目为 source（杂志附期号，如 Dragon #393） */
   source?: string;
   /** 所属全部书目标识（DDI 导入条目：同名不同书是不同单位；展示与按书目筛选） */
