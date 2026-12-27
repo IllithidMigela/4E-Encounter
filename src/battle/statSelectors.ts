@@ -1,3 +1,4 @@
+import { isBloodied } from "../core/rules/hp";
 import { losBlocked, sameTeam, tokenDistance } from "../engine";
 import { CONDITION_LABEL, isObjectCid, type ActiveEffect, type Combatant } from "../types";
 import type { CreatureFilter, Selector, StatCheck, StatRule } from "./statRules";
@@ -18,7 +19,7 @@ function all(...tests:Match[]):Match {
 
 function status(c:Combatant, filter:NonNullable<CreatureFilter["status"]>, owner:string):Match {
   const k=filter.condition;
-  if (k==="bloodied" ? c.hp>c.bloodied : !c.conditions.includes(k)) return false;
+  if (k==="bloodied" ? !isBloodied(c) : !c.conditions.includes(k)) return false;
   if (!filter.byOwner) return true;
   const meta=c.condUntil?.[k];
   const sources=[...(meta ? [meta,...meta.parallel??[]].map(d=>d.appliedBy ?? d.markerId ?? (d.untilSourceEnd ? d.source : undefined)) : []),

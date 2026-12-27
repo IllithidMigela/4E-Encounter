@@ -7,6 +7,18 @@
  * - 临时生命在所有修正之后吸收，取最高、不累加（ad-18）。
  */
 
+type CreatureTier = { kind?: string; tier?: string };
+
+/** 只认怪物层级。1 HP 也可能属于玩家或普通单位。 */
+export function isMinion(c: CreatureTier): boolean {
+  return c.kind === "monster" && c.tier === "杂兵";
+}
+
+/** 仅判断重伤线。需要存活的状态、触发和显示仍按各自的零血规则处理。 */
+export function isBloodied(c: CreatureTier & { hp: number; bloodied: number }): boolean {
+  return !isMinion(c) && c.hp <= c.bloodied;
+}
+
 export interface HpApplyInput {
   hp: number;
   tempHp: number;

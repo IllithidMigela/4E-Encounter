@@ -39,6 +39,7 @@ export interface Influence {
 /** 角色/怪物的运行时状态（静态资料通过 sourceRef 查，不复制）。 */
 export interface CharacterData {
   role?: "pc" | "monster" | "ally" | "npc";
+  tier?: string;
   hp: number;
   maxHp: number;
   bloodied: number;

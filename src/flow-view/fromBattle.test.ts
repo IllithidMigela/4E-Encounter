@@ -60,6 +60,18 @@ function baseInput(): BattleFlowInput {
 }
 
 describe("worldFromBattle", () => {
+  it("快照保留层级，1 HP 玩家和普通怪物仍按原重伤线投影", () => {
+    const input = baseInput();
+    const one = { hp:1, maxHp:1, bloodied:1 };
+    input.combatants = [
+      combatant({ ...one, cid:"pc", name:"玩家" }),
+      combatant({ ...one, cid:"m1", name:"普通", kind:"monster" }),
+      combatant({ ...one, cid:"m2", name:"杂兵", kind:"monster", tier:"杂兵" }),
+    ];
+    const {tokens} = worldViewFromWorld(worldFromBattle(input));
+    expect(Object.fromEntries(tokens.map(t=>[t.id,t.bloodied]))).toEqual({pc:true,m1:true,m2:false});
+  });
+
   it("棋子按位置与血量投影，顺序跟随先攻", () => {
     const view = worldViewFromWorld(worldFromBattle(baseInput()), { tokenOrder: ["m1", "pc"] });
     expect(view.tokens.map((t) => t.id)).toEqual(["m1", "pc"]);

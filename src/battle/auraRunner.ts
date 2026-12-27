@@ -1,3 +1,4 @@
+import { isBloodied } from "../core/rules/hp";
 import { addOngoingDamage, applyAuraCondition, dealDamage, heal, affectedIn, auraRadius, closeBurstCells, fmtMod, isDead, losBlocked, sameTeam, type Point, type DamageOpts } from "../engine";
 import { DEFENSE_LABEL, type AttackOption, type BattlePhase, type Combatant, type EffectApplyTarget, type EffectSpec, type PhaseTriggerHit } from "../types";
 import { auraRules, matchesAuraCondition, readAura, type AuraSpec } from "./auraSpec";
@@ -139,7 +140,7 @@ function collectAuras(event:AuraEvent, {combatants,cols,rows,blocked}:Field) {
             const base = {owner,power,target};
             const effect = rule.effect;
             if (effect.kind==="damage") {
-              hits.push({...base,kind:"auraDamage",dmg:effect.amount,type:effect.type,bloodied:owner.hp<=owner.bloodied});
+              hits.push({...base,kind:"auraDamage",dmg:effect.amount,type:effect.type,bloodied:isBloodied(owner)});
             } else if (effect.kind==="condition") {
               hits.push({...base,kind:"auraCondition",auraEffect:hit.eff,
                 condition:effect.status==="grantCA" ? undefined : effect.status,
@@ -170,7 +171,7 @@ function collectLegacy(event:Extract<AuraEvent,{kind:"target"|"ownerStart"}>, sp
   owner:Combatant,power:AttackOption,target:Combatant,byCid:Map<string,Combatant>,out:PhaseTriggerHit[]) {
   const ally = sameTeam(target,owner,byCid);
   const matches = (s:EffectSpec)=>s.faction==="enemy" ? !ally : s.faction==="ally" ? ally : true;
-  const bloodied = owner.hp<=owner.bloodied;
+  const bloodied = isBloodied(owner);
   const base = {owner,power,target};
   if (event.kind==="ownerStart") {
     specs = specs.filter(s=>s.kind==="auraCondition" && s.ownerTrigger);
@@ -186,7 +187,7 @@ function collectLegacy(event:Extract<AuraEvent,{kind:"target"|"ownerStart"}>, sp
         break;
       }
       case "auraHeal":
-        if (spec.targetBloodied && !(target.hp<=target.bloodied)) break;
+        if (spec.targetBloodied && !isBloodied(target)) break;
         if ((spec.value ?? 0)>0) out.push({...base,kind:spec.kind,spec,heal:spec.value,targetBloodied:!!spec.targetBloodied});
         break;
       case "auraOngoing":

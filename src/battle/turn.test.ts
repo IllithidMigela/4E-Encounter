@@ -339,19 +339,25 @@ describe("applyCombatantHitDamage", () => {
 });
 
 describe("hitDamageLogText", () => {
+  it("杂兵吸收全部伤害仍健康，归零直接死亡", () => {
+    const target = {kind:"monster" as const, tier:"杂兵", hp:1, maxHp:1, bloodied:1};
+    expect(hitDamageLogText("目标", 1, 1, target, [])).toMatch(/HP 1\/1$/);
+    expect(hitDamageLogText("目标", 1, 0, {...target,hp:0}, [])).toContain("HP 0/1（死亡）");
+  });
+
   it("健康：无吸收/掷骰注记、无伤势后缀", () => {
-    expect(hitDamageLogText("兽人", 12, 0, 30, 50, 25, [])).toBe("兽人 受到 12 点伤害，HP 30/50");
+    expect(hitDamageLogText("兽人", 12, 0, {kind:"monster", hp:30, maxHp:50, bloodied:25}, [])).toBe("兽人 受到 12 点伤害，HP 30/50");
   });
 
   it("含掷骰注记与临时生命吸收注记", () => {
-    expect(hitDamageLogText("兽人", 12, 5, 23, 50, 5, ["1d8+4"])).toBe(
+    expect(hitDamageLogText("兽人", 12, 5, {kind:"monster", hp:23, maxHp:50, bloodied:5}, ["1d8+4"])).toBe(
       "兽人 受到 12 点伤害（5 点被临时生命吸收）（骰子：1d8+4），HP 23/50",
     );
   });
 
   it("伤势推导：濒死(hp≤0) 优先于 重伤(hp≤bloodied)", () => {
-    expect(hitDamageLogText("怪物", 25, 0, -5, 40, 10, [])).toBe("怪物 受到 25 点伤害，HP -5/40（濒死）");
-    expect(hitDamageLogText("怪物", 25, 0, 8, 40, 10, [])).toBe("怪物 受到 25 点伤害，HP 8/40（重伤）");
+    expect(hitDamageLogText("怪物", 25, 0, {kind:"monster", hp:-5, maxHp:40, bloodied:10}, [])).toBe("怪物 受到 25 点伤害，HP -5/40（濒死）");
+    expect(hitDamageLogText("怪物", 25, 0, {kind:"monster", hp:8, maxHp:40, bloodied:10}, [])).toBe("怪物 受到 25 点伤害，HP 8/40（重伤）");
   });
 });
 

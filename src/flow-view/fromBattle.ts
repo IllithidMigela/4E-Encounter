@@ -95,6 +95,7 @@ function effectsOf(c: Combatant): ActiveEffect[] {
 function characterDataOf(c: Combatant): CharacterData {
   return {
     role: c.kind,
+    tier: c.tier,
     hp: c.hp,
     maxHp: c.maxHp,
     bloodied: c.bloodied,

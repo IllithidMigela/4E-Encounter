@@ -1,3 +1,4 @@
+import { isBloodied } from "../core/rules/hp";
 // 遭遇地图缩略图：只读缩小版地图（管理遭遇阶段的总览预览），点击进入进行阶段
 import type { CSSProperties, ReactNode } from "react";
 import type { Combatant, FogLevel } from "../types";
@@ -75,7 +76,7 @@ export default function MapThumbnail({ cols, rows, combatants, obstacles, diffic
               className={
                 "es-tn-token" +
                 (c.kind === "pc" ? " pc" : " monster") +
-                (c.hp <= 0 ? " dead" : c.hp <= c.bloodied ? " bloodied" : "")
+                (c.hp <= 0 ? " dead" : isBloodied(c) ? " bloodied" : "")
               }
               style={{
                 left: c.pos.x * CELL,

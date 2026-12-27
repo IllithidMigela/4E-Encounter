@@ -1,7 +1,8 @@
+import { isBloodied } from "../core/rules/hp";
 import { isDead, type DamageOpts } from "../engine";
 import { CONDITION_LABEL, DAMAGE_TYPE_LABEL, type DamageType, type LogEntry, type Combatant, type PhaseTriggerHit } from "../types";
 import type { AutoSettings } from "../uiPrefs";
-import { effectApplyParts } from "../battle/resolve";
+import { deathLogText, effectApplyParts } from "../battle/resolve";
 import { applyPhaseHit, collectPhaseTriggers } from "../battle/auraRunner";
 
 /** 首次规划和确认顺序都从同一份当前战场查找行动者、来源和目标。 */
@@ -29,7 +30,7 @@ export function resolvePhaseHit(hit:PhaseTriggerHit, phase:"turnStart"|"turnEnd"
   const tname = t.name;
   const logs: {text:string;tone:LogEntry["tone"]}[] = [];
   const record = (text:string,tone:LogEntry["tone"])=>logs.push({text,tone});
-  if (hit.owner.hp<=0 || (hit.targetBloodied && (t.hp<=0 || t.hp>t.bloodied))) {
+  if (hit.owner.hp<=0 || (hit.targetBloodied && (t.hp<=0 || !isBloodied(t)))) {
     record(hit.power.name+" 触发条件已不满足，跳过。","normal");
     return {next:t,logs,skipped:true,died:false};
   }
@@ -43,7 +44,7 @@ export function resolvePhaseHit(hit:PhaseTriggerHit, phase:"turnStart"|"turnEnd"
         "warn",
       );
       if (isDead(after)) {
-        record(`☠ ${tname} 生命降至 ${after.hp}（重伤线 -${after.bloodied}），死亡。`, "crit");
+        record(deathLogText(tname, after), "crit");
         died = true;
       }
       break;

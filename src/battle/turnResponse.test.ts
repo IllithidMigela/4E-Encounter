@@ -458,6 +458,16 @@ it("实际扣血、首次重伤和归零按前后生命判断，临时生命全�
   expect(harm({...c,tempHp:10},10).logs).toEqual([]);
   expect(harm({...c,tempHp:5},10).combatants[0].hp).toBe(25);
   const first=unit({...self,event:"takeDamage",when:{bloodied:true}});
+  // 即使临时上调了杂兵的生命上限，跨线也不触发首次重伤或未绑定条目的 DM 提示。
+  const minion={...first,tier:"杂兵"};
+  expect(harm(minion,5).logs).toEqual([]);
+  const unbound={...first,attacks:[{...first.attacks[0],turnResponse:undefined,effectText:"首次重伤时，恢复5点生命值。"}]};
+  const review=(c:Combatant)=>applyResponses(
+    {type:"takeDamage",cid:c.cid,round:1,amount:5,hpLoss:5,beforeHp:c.hp},
+    new Map([[c.cid,{...c,hp:c.hp-5}]])
+  );
+  expect(review(unbound)[0].review?.label).toContain("首次重伤");
+  expect(review({...unbound,tier:"杂兵"})).toEqual([]);
   expect(harm(first,4).logs).toEqual([]);
   expect(harm({...first,hp:20},2).logs).toEqual([]);
   const result=harm(first,5);

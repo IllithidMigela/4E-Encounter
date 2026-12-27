@@ -1,3 +1,4 @@
+import { isBloodied, isMinion } from "./core/rules/hp";
 // 怪物属性块 · wiki 渲染 + 实时战斗数据（可操作）
 // 输入为 TiddlyWiki 源码（rawText）：''标签'' → <strong>，{{$:/dnd/images/xxx}} → 图标
 // 复刻 wiki 视觉：深橄榄标题条(#4D5C2D)、分类头(#70794D)、威能条(#C8C3B4)、米色数据行(#E6E7D6)
@@ -175,16 +176,16 @@ export default function WikiStatBlock({ c, round, onPatch, onPreview, onSelectAt
   const statCell = (raw: string, idx: number) => {
     const text = stripText(raw);
     if (/生命值/.test(text)) {
-      // 杂兵（最大生命=1）：只有 1 HP，不显示最大值与重伤状态/值
-      const isMinion = c.maxHp === 1;
-      const hpCls = c.hp <= 0 ? " dead" : (!isMinion && c.hp <= c.bloodied) ? " bloodied" : "";
+      // 保留原有 1 HP 卡片的简写格式。
+      const compactHp = c.maxHp === 1 || isMinion(c);
+      const hpCls = c.hp <= 0 ? " dead" : (!compactHp && isBloodied(c)) ? " bloodied" : "";
       // HP 调整模块已并入右栏「动态数据」表，怪卡上仅展示实时值
       return (
         <span className="wst-hp" key={"hp" + idx}>
           <strong>生命值</strong>
-          <span className={"wst-hp-val" + hpCls}>{c.hp}{!isMinion && <i className="wst-hp-max">/{c.maxHp}</i>}</span>
+          <span className={"wst-hp-val" + hpCls}>{c.hp}{!compactHp && <i className="wst-hp-max">/{c.maxHp}</i>}</span>
           {c.tempHp > 0 && <span className="wst-temp" title="临时生命">+{c.tempHp}</span>}
-          {!isMinion && <span className="wst-bloodied">重伤 {c.bloodied}</span>}
+          {!compactHp && <span className="wst-bloodied">重伤 {c.bloodied}</span>}
         </span>
       );
     }
@@ -197,6 +198,7 @@ export default function WikiStatBlock({ c, round, onPatch, onPreview, onSelectAt
     for (let i = 1; i < parts.length; i += 2) {
       const label = parts[i];
       const valRaw = parts[i + 1] ?? "";
+      if (label === "重伤" && isMinion(c)) continue;
       const k = STAT_MAP[label];
       if (k) {
         nodes.push(field(label, k));

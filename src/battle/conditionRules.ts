@@ -1,3 +1,4 @@
+import { isBloodied } from "../core/rules/hp";
 // 状态 → 规则影响 的单一事实表（B2 / P0-6 / P0-9）。
 // 纯函数：只读 Combatant，不改状态；App / AttackDialog / 移动入口共用，避免各写一套分支。
 import type { AttackOption, Combatant, ConditionKey } from "../types";
@@ -208,10 +209,10 @@ export function attackAdjustmentsOf(input: AttackAdjustmentInput): { parts: Adju
 
 /** 角色卡的条件加值独立于通用战斗优势，手填最终伤害时不再叠加。 */
 export function basicSituationalBonus(extra:AttackOption["conditionalBasic"], advantage:boolean,
-  target:Pick<Combatant,"hp"|"maxHp"|"bloodied">) {
+  target:Pick<Combatant,"hp"|"maxHp"|"bloodied"|"tier"> & Partial<Pick<Combatant,"kind">>) {
   return {
     attack:advantage ? extra?.advAttack??0 : 0,
     damage:(advantage ? extra?.advDamage??0 : 0) +
-      (target.hp<=target.bloodied && target.maxHp>1 ? extra?.bloodiedDamage??0 : 0)
+      (target.maxHp>1 && isBloodied(target) ? extra?.bloodiedDamage??0 : 0)
   };
 }

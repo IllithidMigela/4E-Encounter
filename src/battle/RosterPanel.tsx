@@ -1,3 +1,4 @@
+import { isBloodied } from "../core/rules/hp";
 import { effectiveStatsOf } from "./effectiveStats";
 import { responseEffectText } from "./turnResponse";
 import { StatValue } from "./StatValue";
@@ -279,7 +280,7 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
             {sorted.map((c) => {
               const stats = effectiveStatsOf(c);
               const dead = c.hp <= 0;
-              const bloodied = !dead && c.hp <= c.bloodied;
+              const bloodied = !dead && isBloodied(c);
               const hidden = !!c.rosterHidden;
               const effects = hidden ? [] : (c.effects ?? []).map(e=>responseEffectText(e,combatants));
               const status = hidden ? "—" : statusText(c);

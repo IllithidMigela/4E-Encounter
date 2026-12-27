@@ -1,3 +1,4 @@
+import { isBloodied } from "../core/rules/hp";
 import { CONDITION_LABEL, DAMAGE_TYPE_LABEL, type Combatant, type DamageType } from "../types";
 import { effectiveStatsOf } from "./effectiveStats";
 import { isDead } from "../engine";
@@ -32,11 +33,6 @@ export function initialSelection(list: Combatant[]): Selection {
     pc:[...keys], monster:["name","health","status","effects"]};
 }
 
-/** 重伤 / 濒死 / 死亡：伤势需要红色提示（与主界面战斗数据 hp-low 的判定一致） */
-function isBloodied(c:Combatant):boolean {
-  return isDead(c) || c.hp<=0 || (c.bloodied!=null && c.hp<=c.bloodied);
-}
-
 function cell(c:Combatant, key:Column):string {
   switch(key) {
     case "name": return c.name;
@@ -46,7 +42,7 @@ function cell(c:Combatant, key:Column):string {
       const lost=Math.max(0,c.maxHp-c.hp);
       if(isDead(c)) return "死亡"+(lost?` -${lost}`:"");
       if(c.hp<=0) return `濒死 -${lost}`;
-      if(c.bloodied!=null && c.hp<=c.bloodied) return `重伤 -${lost}`;
+      if(isBloodied(c)) return `重伤 -${lost}`;
       return lost>0 ? `-${lost}` : "—";
     }
     case "hp": return c.hp+"/"+c.maxHp;
@@ -86,7 +82,7 @@ export function playerData(list:Combatant[], order:string[], index:number, round
       active:order[index]===c.cid,
       hidden,
       dead:isDead(c)||c.hp<=0,
-      hurt:!hidden && open("health") && isBloodied(c),
+      hurt:!hidden && open("health") && (isDead(c) || c.hp<=0 || isBloodied(c)),
       values,
     };
   })};

@@ -1,3 +1,4 @@
+import { isBloodied } from "./rules/hp";
 /**
  * 世界投影（P4）：把只读世界投影成界面直接可用的形状。
  *
@@ -96,7 +97,7 @@ function tokenOf(perm: Permanent, names?: Readonly<Record<string, string>>): Tok
     hp: data.hp,
     maxHp: data.maxHp,
     tempHp: data.tempHp,
-    bloodied: data.hp <= data.bloodied,
+    bloodied: isBloodied({ kind: role, tier: data.tier, hp: data.hp, bloodied: data.bloodied }),
     dead,
     conditions: data.effects.filter((e) => e.kind === "condition" && e.condition).map((e) => e.condition as string),
     cell: cells[0] ?? null,

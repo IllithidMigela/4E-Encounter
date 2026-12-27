@@ -97,7 +97,7 @@ import NoticeDialog from "./battle/NoticeDialog";
 import type { OAProvoker, OAResult } from "./battle/triggers";
 import EffectDialog from "./EffectDialog";
 import type { EffectApplyTarget } from "./types";
-import { applyEffectToCombatant, effectApplyParts, resolveCombatantHitDamagesWithFlow, objectHitLogText, objectImmuneLogText, hitDamageLogText, damageDetailText, attackRollLogText, splitAttackSpecs, collectHitReactions, hasMountableEffect, freshActionBudget, spendAction, actionSlotOf, canSpendAction } from "./battle/resolve";
+import { applyEffectToCombatant, effectApplyParts, resolveCombatantHitDamagesWithFlow, objectHitLogText, objectImmuneLogText, deathLogText, hitDamageLogText, damageDetailText, attackRollLogText, splitAttackSpecs, collectHitReactions, hasMountableEffect, freshActionBudget, spendAction, actionSlotOf, canSpendAction } from "./battle/resolve";
 import { toggleActionSlot, type ActionSlot } from "./battle/resolve";
 import FlowView from "./flow/FlowView";
 import type { TraceNode } from "./flow/types";
@@ -4146,7 +4146,7 @@ export default function App() {
         pushTurnLog(h.rollText, "warn", "interrupt", victim.cid, { actorId: h.provoker.enemyCid, targetIds: [victim.cid] });
       }
       if (died && isDead(resolved)) {
-        pushTurnLog(`☠ ${victim.name} 生命降至 ${next.hp}（重伤线 -${victim.bloodied}），死亡。`, "crit", "interrupt", victim.cid);
+        pushTurnLog(deathLogText(victim.name, next), "crit", "interrupt", victim.cid);
         onCombatantDied(next, "interrupt"); // 批 4-4a-2：召唤兽死亡/召出者死亡级联移除
       }
       if (ownUndo) commitUndo();
@@ -4421,7 +4421,7 @@ export default function App() {
       writeResponses(changed);
       for (const h of hurt) {
         if (h.died && isDead(h.c)) {
-          pushTurnLog(`☠ ${responseName(h.c)} 生命降至 ${h.c.hp}（重伤线 -${h.c.bloodied}），死亡。`, "crit", "action", attacker.cid);
+          pushTurnLog(deathLogText(responseName(h.c), h.c), "crit", "action", attacker.cid);
           onCombatantDied(h.c, "action"); // 批 4-4a-2：召唤兽死亡/召出者死亡级联移除
         }
       }
@@ -4430,7 +4430,7 @@ export default function App() {
         // B1/B4：附上修正链（裸伤害→类型→抗力/易伤→虚弱/虚体→实扣）与临时生命吸收量
         const dmgTypeLabel = r.attack.damageType ? DAMAGE_TYPE_LABEL[r.attack.damageType as DamageType] ?? r.attack.damageType : "";
         pushTurnLog(
-          hitDamageLogText(h.c.rosterHidden ? "隐藏单位" : h.t.name, h.result.actual, h.result.absorbed, h.c.hp, h.c.maxHp, h.c.bloodied, r.damageParts, {
+          hitDamageLogText(h.c.rosterHidden ? "隐藏单位" : h.t.name, h.result.actual, h.result.absorbed, h.c, r.damageParts, {
             half: h.half,
             detail: damageDetailText(h.t.damageTotal, h.result, dmgTypeLabel),
           }),

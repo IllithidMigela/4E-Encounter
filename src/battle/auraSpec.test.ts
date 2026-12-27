@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { parseCreature, type Entry } from "../monsterParse";
 import type { AttackOption, Combatant, UndoUnit } from "../types";
-import { dealDamage, defModOf, effectiveMoveLimit } from "../engine";
+import { initialSelection, playerData } from "./playerRoster";
+import { syncBloodied, dealDamage, defModOf, effectiveMoveLimit } from "../engine";
 import { attackAdjustmentsOf, attackModOf } from "./conditionRules";
 import { applyEffectToCombatant, resolveCombatantHitDamagesWithFlow } from "./resolve";
 import { readAura } from "./auraSpec";
@@ -45,6 +46,35 @@ function enter(h:Combatant,t=enemy,from=10,to=3) {
 }
 
 describe("分册原文 → 触发与检定",()=>{
+  it("MM2 无重伤行的 1 HP 杂兵保留数值，清除旧状态，玩家花名册从健康直接到死亡",()=>{
+    const entry = entries.find(e=>e.source==="MM2" && e.id==="晶片风暴旋涡龙卷风 Shardstorm Vortex Whirlwind")!;
+    expect(entry.sourceText).toContain("生命值'' 1；失手攻击不对杂兵造成伤害");
+    const c:Combatant = {...enemy,...parseCreature(entry)!,conditions:["bloodied"]};
+    expect(c).toMatchObject({tier:"杂兵",hp:1,maxHp:1,bloodied:1});
+    const row = ()=>playerData([c],[],0,1,initialSelection([c])).rows[0];
+    syncBloodied(c);
+    expect(c.conditions).not.toContain("bloodied");
+    expect(row()).toMatchObject({hurt:false,dead:false,values:{health:"—"}});
+    dealDamage(c,1,{noMod:true});
+    expect(row()).toMatchObject({dead:true,values:{health:"死亡 -1"}});
+  });
+  it("杂兵不触发重伤限定灵气，持有者只造成基础伤害，目标不接受重伤治疗",()=>{
+    const p:AttackOption = {...ghoul.power,effectText:"旧档阶段效果",effectSpecs:[
+      {kind:"auraDamage",trigger:"start",value:2,bloodiedValue:5,raw:"重伤时伤害提高"},
+      {kind:"auraOngoing",trigger:"start",value:3,bloodiedOnly:true,raw:"重伤时持续伤害"},
+      {kind:"auraHeal",trigger:"start",value:4,targetBloodied:true,raw:"恢复重伤目标生命"},
+    ]};
+    const one = {hp:1,maxHp:1,bloodied:1};
+    const h = {...owner(p),...one};
+    const t = {...enemy,...one};
+    const hits = (a:Combatant,b:Combatant)=>phaseTriggerCheck("turnStart",b,[a,b],12,12);
+    expect(hits({...h,tier:"杂兵"},{...t,tier:"杂兵"})).toMatchObject([
+      {kind:"auraDamage",dmg:2,bloodied:false},
+    ]);
+    expect(hits(h,t)).toMatchObject([
+      {kind:"auraDamage",dmg:5,bloodied:true},{kind:"auraOngoing",value:3},{kind:"auraHeal",heal:4},
+    ]);
+  });
   it("进入伤害只给敌人，保留既有目标开始时点，持有者开始不重复扣血",()=>{
     const h = owner(pit.power);
     expect(start(h)).toEqual([]);

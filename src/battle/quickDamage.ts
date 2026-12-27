@@ -7,7 +7,7 @@ import { damageEvents, damagePackets } from "./events"
 import { checkDamageCondition, type DamageCheck } from "./damageCondition"
 import { resolveDamageAmount, type AmountResult } from "./damageAmount"
 import { readResource, reachedFull, type ResourceFull } from "./customResource"
-import { grantTempHp } from "../core/rules/hp"
+import { grantTempHp, isMinion } from "../core/rules/hp"
 
 export type Entry = {kind:"finalDamage"|"hpLoss"|"raw"; amount:number; type:DamageType|"untyped"|null; skippedIds?:string[]; skippedResets?:string[]; skippedResponses?:string[]; rolls?:Record<string,number>}
 type TriggerStep = {
@@ -21,7 +21,7 @@ type TriggerStep = {
   check?:DamageCheck; amount?:AmountResult // 旧回执只有固定值
 }
 type Ready = Extract<LifePreview,{status:"ready"}>
-export const state = (c:Combatant)=>({hp:c.hp,tempHp:c.tempHp,bloodied:c.conditions.includes("bloodied"),dead:isDead(c)})
+export const state = (c:Combatant)=>({hp:c.hp,tempHp:c.tempHp,bloodied:!isMinion(c) && c.conditions.includes("bloodied"),dead:isDead(c)})
 type WorkflowDamage = import("../core/preview/operation").Operation & {
   kind:"workflow"; packets:NonNullable<import("./resolve").HitDamageOutcome["packets"]>
 }

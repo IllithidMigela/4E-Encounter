@@ -1,3 +1,4 @@
+import { isBloodied } from "./core/rules/hp";
 import {evaluateDamage, evaluateNetDamage, applyTempHp} from "./core/rules/damage";
 import { effectLine, coverLines } from "./battle/effectLine";
 // 战斗引擎工具：移动路径、距离、射程解析、生命/状态处理、日志
@@ -111,8 +112,7 @@ export function isRunning(c: Pick<Combatant, "effects">): boolean {
 }
 
 /** MOD-02～04。每项数值独立取高，同名无类型加值和罚值分开比较。
- * 罚值按来源实例分组，同一来源取最低值。显示名相同但持有者不同的灵气分别计算。
- * 旧档无来源的修正仍逐项相加。 */
+ * KEY-06：同一数值的灵气罚值只取最重一项。普通罚值按来源择重，无来源的逐项相加。 */
 export function effectModifier(c: Pick<Combatant, "effects">, key: DefenseKey | "attack" | "damage" | "speed"): number {
   if (!c.effects?.length) return 0;
   let total=0;
@@ -123,9 +123,8 @@ export function effectModifier(c: Pick<Combatant, "effects">, key: DefenseKey | 
     if (!value) continue;
     const type = e.bonusType;
     let group: string | undefined;
-    if (value<0 && e.source) group = e.aura
-      ? "auraPenalty:"+JSON.stringify([e.aura.ownerCid,e.source])
-      : "penalty:"+e.source;
+    if (value<0 && e.aura) group="auraPenalty";
+    else if (value<0 && e.source) group="penalty:"+e.source;
     if (value>0 && (type==="power" || type==="item")) group=type;
     if (value>0 && type==="untyped" && e.source) group="bonus:"+e.source;
     if (!group) total+=value;
@@ -846,7 +845,7 @@ export function rushShift(actor:Combatant,victim:Combatant,to:Point,all:Combatan
 
 /** 根据当前 HP 与重伤线同步「重伤」状态 */
 export function syncBloodied(c: Combatant): void {
-  if (c.hp > 0 && c.hp <= c.bloodied) {
+  if (c.hp > 0 && isBloodied(c)) {
     if (!c.conditions.includes("bloodied")) c.conditions = [...c.conditions,"bloodied"];
   } else {
     c.conditions = c.conditions.filter((x) => x !== "bloodied");

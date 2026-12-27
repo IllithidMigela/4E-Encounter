@@ -87,7 +87,8 @@ it("同名灵气按来源独立进出，离场、死亡、还原及重载均从�
   const before = [unit,owner,other];
   const snapshot = JSON.stringify(before);
   const inside = view(before);
-  expect(renderAC(inside[0])).toContain("15↓");
+  // KEY-06：两个持有者各给 -2 只取一份，旧档独立的 +1 仍有效。
+  expect(renderAC(inside[0])).toContain("17↓");
   expect(view(inside)[0].effects).toHaveLength(3);
   expect(renderAC(view([inside[0],owner])[0])).toContain("17↓");
   expect(view([{...inside[0],pos:{x:8,y:2}},owner,other])[0].effects).toEqual([old]);
@@ -104,6 +105,26 @@ it("同一持有者的同一灵气重复投影只取最低罚值", () => {
   const weaker = {...auraPenalty,defMods:{ac:-1}};
   const c = {...target,effects:[weaker,auraPenalty,{...auraPenalty},weaker]};
   expect(renderAC(c)).toContain("16↓");
+});
+
+it("KEY-06：各数值独立择重，不依赖来源名，普通罚值仍按来源结算", () => {
+  const a = {...auraPenalty,atkMods:-3,dmgMods:-2,speedMod:-2};
+  const b = {...a,source:"乙",aura:{ownerCid:"b",powerKey:"q"},
+    defMods:{ac:-3},atkMods:-2,dmgMods:-3,speedMod:-2};
+  for (const effects of [[a,b],[b,a],[a,{...b,source:undefined}]]) {
+    const c = {...target,effects};
+    expect([defModOf(c,"ac"),attackModOf(c),damageModOf(c),effectiveStatsOf(c).speed.delta])
+      .toEqual([-3,-3,-3,-2]);
+  }
+  const ordinary = {...auraPenalty,aura:undefined,defMods:{ac:-1}};
+  expect(defModOf({effects:[a,b,ordinary,ordinary]},"ac")).toBe(-4);
+  expect(defModOf({effects:[a,b,ordinary,{...ordinary,source:"乙"}]},"ac")).toBe(-5);
+});
+
+it("不同来源的无类型灵气加值仍累加，同来源取高", () => {
+  const bonus = {...auraPenalty, defMods:{ac:2}};
+  const other = {...bonus,source:"乙",aura:{ownerCid:"b",powerKey:"p"}};
+  expect(defModOf({effects:[bonus,other,{...bonus,defMods:{ac:3}}]},"ac")).toBe(5);
 });
 
 it("同一灵气的无类型加值与罚值分别计算", () => {

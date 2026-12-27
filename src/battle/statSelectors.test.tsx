@@ -165,6 +165,9 @@ it("同族、同名、相邻、范围、状态各自独立，范围与状态可�
   const wounded={...fish,hp:fish.bloodied};
   const target={relation:"ally",status:{condition:"bloodied"}} as const;
   expect(speed(target,placed(wounded,10))).toBe(1);
+  const one = {...fish,hp:1,maxHp:1,bloodied:1};
+  expect(speed(target,{...one,tier:"杂兵"})).toBe(0);
+  expect(speed(target,{...one,tier:undefined})).toBe(1);
   expect(speed({...target,distance:2},wounded)).toBe(1);
   expect(speed({...target,distance:2},fish)).toBe(0);
   expect(speed({...target,distance:2},placed(wounded,4))).toBe(0);

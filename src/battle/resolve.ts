@@ -1,3 +1,4 @@
+import { isBloodied, isMinion } from "../core/rules/hp";
 import {damagePackets,sumDamage} from "./damagePackets";
 // 战斗结算纯函数（批 1-11 并行工程：resolve.ts + events.ts）
 // 把可抽的结算逻辑从 App.tsx 抽出为纯函数：App 只做状态装配（undo 快照 + 写回 + 日志），
@@ -423,21 +424,25 @@ export function collectHitReactions<T>(hurt: HitDamageOutcome[], detect: (target
   return out;
 }
 
+export function deathLogText(name: string, c: Combatant): string {
+  const threshold = isMinion(c) ? "" : `（重伤线 -${c.bloodied}）`;
+  return `☠ ${name} 生命降至 ${c.hp}${threshold}，死亡。`;
+}
+
 /** 单目标命中伤害日志文案（纯函数，抽自 App 多目标伤害汇总写回段）：含临时生命吸收注记（>0 时）、掷骰注记，与伤势推导（濒死/重伤）。
  * opts.half：「失手：一半伤害」标注；opts.detail：修正链（裸伤害→类型→抗力/易伤→虚弱/虚体）。 */
 export function hitDamageLogText(
   name: string,
   damageTotal: number,
   absorbed: number,
-  hp: number,
-  maxHp: number,
-  bloodied: number,
+  target: Pick<Combatant, "kind" | "tier" | "hp" | "maxHp" | "bloodied">,
   damageParts: readonly (string | number)[],
   opts?: { half?: boolean; detail?: string },
 ): string {
   const parts = damageParts.length ? `（骰子：${damageParts.join(", ")}）` : "";
   const absorbNote = absorbed > 0 ? `（${absorbed} 点被临时生命吸收）` : "";
-  const wound = hp <= 0 ? "（濒死）" : hp <= bloodied ? "（重伤）" : "";
+  const { hp, maxHp } = target;
+  const wound = hp <= 0 ? (isMinion(target) ? "（死亡）" : "（濒死）") : isBloodied(target) ? "（重伤）" : "";
   const halfNote = opts?.half ? "（失手：一半伤害）" : "";
   const detail = opts?.detail ? `〔${opts.detail}〕` : "";
   return `${name} 受到 ${damageTotal} 点伤害${halfNote}${detail}${absorbNote}${parts}，HP ${hp}/${maxHp}${wound}`;

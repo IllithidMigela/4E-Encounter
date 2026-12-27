@@ -1,3 +1,4 @@
+import { isBloodied, isMinion } from "../core/rules/hp";
 // 全屏详情页：罗列单个棋子的完整数据与当前状态，并提供「动态数据」的快捷操作。
 // 由战斗数据栏（RosterPanel）左列「详情」按钮触发；原右栏「动态数据」表已并入此页（HP/临时/再生/持续伤害）。
 import { useEffect, useRef, useState } from "react";
@@ -88,7 +89,7 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
   const vuln = c.vulnerabilities && Object.keys(c.vulnerabilities).length > 0;
 
   const dead = c.hp <= 0;
-  const bloodied = !dead && c.hp <= c.bloodied;
+  const bloodied = !dead && isBloodied(c);
   const ongoing = c.ongoingDamage ?? [];
   const stats = effectiveStatsOf(c);
   const stance = currentStance(c);
@@ -325,7 +326,7 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
           <section className="es-detail-sec">
             <div className="es-detail-sec-title">生命</div>
             <div className="es-detail-line">
-              生命 <b className={dead ? "es-detail-hp-dead" : bloodied ? "es-detail-hp-low" : undefined}>{c.hp}</b>/{c.maxHp}（重伤线 {c.bloodied}）
+              生命 <b className={dead ? "es-detail-hp-dead" : bloodied ? "es-detail-hp-low" : undefined}>{c.hp}</b>/{c.maxHp}{!isMinion(c) && <>（重伤线 {c.bloodied}）</>}
               {c.tempHp > 0 && <span className="es-detail-tag">临时 +{c.tempHp}</span>}
             </div>
             <div className="es-detail-hpbar">

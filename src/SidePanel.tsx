@@ -1,3 +1,4 @@
+import { isBloodied, isMinion } from "./core/rules/hp";
 // 右侧面板：选中参战者的数据页
 // 怪物：wiki 属性块原样渲染（数据）+ 下方工具区（战斗数据/生命调整/威能操作/移除）
 // 角色：车卡摘要 + 属性行 + 工具区（沿用 estk 样式）
@@ -73,10 +74,10 @@ export default function SidePanel({ c, round, onPatch, onApplyDamage, onApplyHea
     <div className="estk-vitals">
       <div className="estk-vline">
         <span className="estk-lbl">HP</span>
-        <b className={c.hp <= 0 ? "dead" : c.hp <= c.bloodied ? "bloodied" : undefined}>{c.hp}</b>
+        <b className={c.hp <= 0 ? "dead" : isBloodied(c) ? "bloodied" : undefined}>{c.hp}</b>
         <span className="estk-sep">/ {c.maxHp}</span>
         {c.tempHp > 0 && <span className="estk-temp">(+{c.tempHp} 临时)</span>}
-        <span className="estk-bloodied">重伤线 {c.bloodied}</span>
+        {!isMinion(c) && <span className="estk-bloodied">重伤线 {c.bloodied}</span>}
       </div>
       <div className="estk-vline">
         <span className="estk-lbl">AC</span> <b><StatValue stat={stats.ac}/></b>

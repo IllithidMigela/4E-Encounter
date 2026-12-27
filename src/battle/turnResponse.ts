@@ -1,3 +1,4 @@
+import { isBloodied } from "../core/rules/hp";
 import { fmtMod, isDead, sameTeam, tokenDistance } from "../engine";
 import { CONDITION_LABEL, DEFENSE_LABEL, isObjectCid, type ActiveEffect, type AttackOption, type Combatant,
   type ConditionKey, type EffectApplyTarget, type LogEntry, type TurnResponse, type TurnEffect } from "../types";
@@ -69,7 +70,7 @@ function eligible(rule:TurnResponse, holder:Combatant, actor:Combatant, field:Ma
   if (relation!==rule.target) return false;
   const {when={}} = rule;
   if ("bloodied" in when && (!Number.isFinite(actor.bloodied) || !Number.isFinite(actor.hp) ||
-      when.bloodied!==(actor.hp>0 && actor.hp<=actor.bloodied))) return false;
+      when.bloodied!==(actor.hp>0 && isBloodied(actor)))) return false;
   if (when.creature && !matchesCreature({creature:when.creature},actor)) return false;
   if (when.range!=null && (
       !actor.pos || !holder.pos || !(tokenDistance(holder.pos,holder.size,actor.pos,actor.size)<=when.range))) return false;
@@ -157,7 +158,7 @@ function reviewTiming(event:ResponseEvent,holder:Combatant,actor:Combatant,p:Att
   const text=(p.trigger || p.effectText || "").replace(/\s/g,"").replace(/^(?:效果|触发)[:：]/,"");
   const clause=text.split(/[，,。；]/,1)[0];
   if (event.type==="takeDamage" && /首次(?:陷入)?重伤/.test(clause)) {
-    if (event.beforeHp!=null && event.beforeHp>holder.bloodied && holder.hp>0 && holder.hp<=holder.bloodied) return "首次重伤";
+    if (event.beforeHp!=null && event.beforeHp>holder.bloodied && holder.hp>0 && isBloodied(holder)) return "首次重伤";
     return;
   }
   if (event.type!=="hpZero" && isDead(holder)) return;

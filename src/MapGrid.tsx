@@ -1,3 +1,4 @@
+import { isBloodied } from "./core/rules/hp";
 import { MapTextLayer, NOTE_LINK_GUIDE } from "./battle/MapTextLayer";
 import FreeWallLayer from "./battle/FreeWallLayer";
 import { panAxis } from "./battle/mapPan";
@@ -1560,7 +1561,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
                 (c.kind === "pc" ? " es-token-pc" : " es-token-monster") +
                 (c.cid === selectedId ? " selected" : "") +
                 (c.cid === currentCid ? " es-token-current" : "") +
-                (c.hp <= 0 ? " dead" : c.hp <= c.bloodied ? " bloodied" : "") +
+                (c.hp <= 0 ? " dead" : isBloodied(c) ? " bloodied" : "") +
                 (dragCell?.cid === c.cid || editor?.cid === c.cid ? " dragging" : "") +
                 (moveMode === c.cid ? " moving" : "") +
                 (aimMark ? (aimMark.ok.has(c.cid) ? " es-token-aim-ok" : aimMark.no.has(c.cid) ? " es-token-aim-no" : "") : "") +
