@@ -1,24 +1,4 @@
-// 只在统计进程中编译正式 TS 入口，不调用会重建 public/data 的 npm run build。
-import { buildSync } from 'esbuild'
-import { fileURLToPath } from 'node:url'
-
-function loadParsers() {
-  const { outputFiles } = buildSync({
-    stdin: {
-      resolveDir: fileURLToPath(new URL('../', import.meta.url)),
-      contents: `
-        export { encounterPower, itemPowers } from "./src/battle/pcPower.ts"
-        export { classPowerIds, racePowerIds, paragonPowerIds } from "./src/4ebuild/sheet/candidates.ts"
-        export { CATEGORY_LABELS } from "./src/4ebuild/data/labels.ts"
-        export { SKILLS, parseItemPowerSectionsHtml } from "./src/4ebuild/lib/homebrewSchema.ts"
-      `,
-    },
-    bundle: true, write: false, platform: 'node', format: 'cjs',
-  })
-  const mod = { exports: {} }
-  Function('module', 'exports', outputFiles[0].text)(mod, mod.exports)
-  return mod.exports
-}
+import { loadParsers } from './resource-parsers.mjs'
 
 // 与 resource-inventory.mjs 相同的固定速览上下文。不读角色存档，不按卡挑选最佳分支。
 const profile = {
@@ -35,7 +15,12 @@ export function scoringOption(option) {
 
 export function playerResources(read) {
   const { encounterPower, itemPowers, classPowerIds, racePowerIds, paragonPowerIds,
-    CATEGORY_LABELS, SKILLS, parseItemPowerSectionsHtml } = loadParsers()
+    CATEGORY_LABELS, SKILLS, parseItemPowerSectionsHtml } = loadParsers(`
+      export { encounterPower, itemPowers } from "./src/battle/pcPower.ts"
+      export { classPowerIds, racePowerIds, paragonPowerIds } from "./src/4ebuild/sheet/candidates.ts"
+      export { CATEGORY_LABELS } from "./src/4ebuild/data/labels.ts"
+      export { SKILLS, parseItemPowerSectionsHtml } from "./src/4ebuild/lib/homebrewSchema.ts"
+    `)
   const category = key => read('public/data/categories/' + key + '.json')
   const relations = read('public/data/relations.json')
   const powers = category('power')
