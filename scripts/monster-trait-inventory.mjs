@@ -42,6 +42,7 @@ function volumeIds(code) {
 
 const rows = []
 const stats = []
+const allMoves = []
 for (const [code,book] of books) {
   const selected = source.filter(c => c.source === code)
   const ids = compare ? volumeIds(code) : undefined
@@ -55,6 +56,10 @@ for (const [code,book] of books) {
     const card = byId.get(c.id)
     assert.ok(card && card.name === c.name, c.id)
     for (const a of card.attacks) {
+      if (a.selfMove) {
+        assert.equal(powerEntry(a,card.attacks).kind,'selfMove')
+        allMoves.push({book,kind:a.selfMove.kind})
+      }
       if (a.attack != null || a.attackVar || !a.effectText || a.effectSpecs?.some(s => s.kind !== 'manual')) continue
       // 与 auraRunner 使用同一识别函数，检查 auto 确实具备运行入口。
       const reading = readAura(a,card.name)
@@ -117,14 +122,20 @@ for (const r of refs) {
   const check = pureReference(r.a,r.card.attacks,r.header)
   if (check) pure.set(r,check)
 }
-// 反事实检查只在副本上去掉栏目名，不能将结果计入 auto。
-const prefix = rest.filter(r=>r.a.kind==='aura' && readAura({...r.a,effectText:r.raw.replace(/^效果[:：]/,'')},r.owner).mode==='auto')
-
-const steps = rest.filter(r=>r.group==='移动地形' && r.text.startsWith('该'+r.owner) &&
-  /^(快步|瞬移|传送)\d+格。?$/.test(r.text.slice(r.owner.length+1)) &&
-  !r.a.trigger && !r.a.usageReview && !r.a.roundLimit && /^(随意|遭遇|充能 [1-6](,[1-6])*)$/.test(r.a.freq))
-for (const r of steps) assert.equal(powerEntry(r.a,r.card.attacks).kind,'review')
-const regen = rest.filter(r=>r.a.kind==='trait' && r.header==='再生' && /^效果:\d+$/.test(r.text))
+// 保留历史分母。实际接入按正式解析结果及动作入口统计，不从短句推测。
+const prefix = auto.filter(r=>/^效果[:：]/.test(r.raw))
+const steps = rest.filter(r=>r.a.selfMove)
+for (const r of steps) assert.equal(r.group,'移动地形')
+const regen = rest.filter(r=>r.a.passiveRegen)
+for (const r of regen) assert.equal(r.card.regeneration,r.a.passiveRegen)
+function movementReason(r) {
+  if (r.a.selfMove) return r.a.selfMove.kind
+  if (!/快步|瞬移|传送/.test(r.text)) return '其他移动地形'
+  if (!/(快步|瞬移|传送)\d+格/.test(r.text)) return '非直接数字格数'
+  if (r.text.startsWith('该'+r.owner) && /^(快步|瞬移|传送)\d+格。?$/.test(r.text.slice(r.owner.length+1)))
+    return '使用条件'
+  return '非具名自身单句'
+}
 const order = ['范围持续','固定修正','生命恢复','抗力免疫','移动地形','状态关系','公式骰式','条件触发','攻击调用','他人目标','其他裁决']
 assert.equal(order.reduce((sum,k)=>sum+(grouped[k]?.length ?? 0),0),rest.length)
 const audit = order.flatMap(k=>sample(grouped[k] ?? []))
@@ -149,12 +160,17 @@ function report(list) {
     simple:pending.filter(r=>pure.get(r)?.countFirst).length,
     pureReferences:pending.filter(r=>pure.has(r)).length,
     remainingAfterReferences:pending.filter(r=>!pure.has(r)).length,
-    prefix:pending.filter(r=>prefix.includes(r)).length,
+    remainingAfterFixed:pending.filter(r=>!pure.has(r) && !r.a.selfMove && !r.a.passiveRegen).length,
+    auraWithPrefix:list.filter(r=>r.a.kind==='aura' && /^效果[:：]/.test(r.raw)).length,
+    prefix:list.filter(r=>prefix.includes(r)).length,
+    regenerationTitles:list.filter(r=>r.a.kind==='trait' && r.header==='再生').length,
+    movement:counts(pending.filter(r=>r.group==='移动地形'),movementReason),
     steps:pending.filter(r=>steps.includes(r)).length,
     regen:pending.filter(r=>regen.includes(r)).length,
   }
 }
 const summary = {
+  allSelfMoves:counts(allMoves,r=>r.book+' '+r.kind),
   fingerprint:hash(rows.map(r=>[r.id,r.header,r.raw])), cards:stats, source:report(rows),
   volumes:compare ? report(rows.filter(r=>r.matched)) : undefined,
 }

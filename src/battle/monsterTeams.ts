@@ -1,6 +1,7 @@
 // 怪物编队（布置桌面·怪物·怪物编队）：身份键、场上识别、颜色解析与棋子着色同步。
 // 纯函数，供 MonsterPanel 与 App 共用；不触碰界面与存储。
 import type { Combatant, CombatantStats } from "../types";
+import { cardRegeneration } from "../monsterParse";
 import type { MonsterTeam } from "../uiPrefs";
 
 /** 编队内身份键：优先条目 id（同名不同书是不同单位），无 id 时退回名称。 */
@@ -72,6 +73,8 @@ const RUNTIME_KEYS = [
 export function statsFromCombatant(c: Combatant): CombatantStats {
   const out: Record<string, unknown> = { ...c };
   for (const k of RUNTIME_KEYS) delete out[k];
+  const regen = cardRegeneration(c.attacks);
+  if (regen) out.regeneration = regen;
   out.hp = c.maxHp;
   out.tempHp = 0;
   return out as unknown as CombatantStats;

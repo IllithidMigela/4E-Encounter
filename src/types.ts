@@ -339,6 +339,9 @@ export interface AttackOption {
   roundLimit?: number;
   /** 动作或限制不能确认时保留原文，交 DM 判断。 */
   usageReview?: string;
+  /** 怪物整项识别，保留原威能的动作、频率及来源。 */
+  selfMove?: { kind:"shift"|"teleport"; distance:number };
+  passiveRegen?: number;
   powerEffects?: import("./battle/powerEffects").PowerEffects;
   chargeRush?: boolean;
   conditionalBasic?: {advAttack:number;advDamage:number;bloodiedDamage:number};
@@ -485,6 +488,8 @@ export type BattleActionKind = "basic" | "run" | "stand" | "prone" | "defend" | 
 
 /** 与战斗相关的静态属性（怪物/角色通用） */
 export interface CombatantStats {
+  /** 卡片固定再生作为初值，入场后允许 DM 修改（负数表示扣血）。 */
+  regeneration?: number;
   kind: Team;
   name: string;
   /** 英文原名（DDI 导入怪物：name 为中文译名，nameEn 保留英文原名，供检索/查证） */
@@ -624,8 +629,6 @@ export interface Combatant extends CombatantStats {
   initResult: number | null;
   /** 棋子描边颜色；undefined = 默认无描边 */
   color?: string;
-  /** 再生：回合开始时回复的 HP（可为负表示额外扣强制生命） */
-  regeneration?: number;
   /** 持续伤害列表（结构化：类型+数值+豁免时机；不同类型各自豁免，相同类型取最高） */
   ongoingDamage?: OngoingDamage[];
   /** 行动点（数据模型预留；批 3 接入使用/重置） */

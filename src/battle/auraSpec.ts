@@ -191,7 +191,7 @@ function readClause(text: string, ownerName: string, raw: string): AuraRule[] | 
 /** 整项匹配。不得从一个可识别的数字或旧的描述性 buff 推测余下的限制。 */
 export function readAura(power: AttackOption, ownerName: string): AuraReading {
   const raw = power.effectText?.trim() ?? "";
-  const text = raw.replace(/\s/g,"").replace(/[。.]$/,"");
+  const text = raw.replace(/^效果[:：]/,"").replace(/\s/g,"").replace(/[。.]$/,"");
   const manual = {mode:"manual", event:/进入/.test(text + (power.trigger ?? "")) ? "enter" : "ownerStart", raw} as const;
   if (!/^灵气\s*[1-9]\d*$/.test(power.range) || (power.freq && power.freq !== power.range) ||
       power.usageReview || power.roundLimit || power.triggerAction || power.trigger || power.attack != null ||

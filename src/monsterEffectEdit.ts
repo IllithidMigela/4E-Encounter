@@ -1,4 +1,4 @@
-import { parseCreature, stripTags } from "./monsterParse";
+import { cardRegeneration, parseCreature, stripTags } from "./monsterParse";
 import type { CombatantStats } from "./types";
 
 export function descriptionText(html: string) {
@@ -27,5 +27,6 @@ export function editMonsterEffect(c: CombatantStats, start: number, source: stri
     // Keep encounter identity (usage, recharge) and leave unrelated attacks untouched.
     attacks[slot] = {...a, key:attacks[slot].key};
   }
-  return {rawText, attacks};
+  const regeneration = cardRegeneration(after);
+  return {rawText, attacks, ...(regeneration !== cardRegeneration(before) ? {regeneration} : {})};
 }

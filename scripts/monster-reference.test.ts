@@ -49,10 +49,19 @@ it.each([
   expect(undo).toHaveBeenCalledOnce();
 });
 
+it("幼年赤铜龙攻击后还需快步，正式入口与清单均整项交 DM",()=>{
+  const entries=library.filter(c=>c.source==="MM2" && c.name==="幼年赤铜龙");
+  expect(entries).toHaveLength(1);
+  const [{attacks}]=parseMonsterLibrary(entries,classes);
+  const a=attacks.find(p=>p.multiRefs && p.effectText.includes("快步"))!;
+  expect(powerEntry(a,attacks).kind).toBe("review");
+  expect(pureReference(a,attacks,a.name+"✦"+a.freq)).toBeUndefined();
+});
+
 it.each([
   ["MM","黑根树人","持续伤害和标记"], ["MM","崖壁树绳妖","擒抱"],
   ["MM","巴尔古拉","重伤条件"], ["MM3","特尔塔伦镜面人","推动"],
-  ["MM","枭熊","全中后擒抱"], ["MM2","幼年赤铜龙","攻击后快步"],
+  ["MM","枭熊","全中后擒抱"],
   ["MM3","蛛妖斥候","二选一"],
 ] as const)("%s %s 有%s，整项留在待核清单",(book,owner,_reason)=>{
   expect(sample(book,owner).check).toBeUndefined();

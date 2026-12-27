@@ -104,7 +104,7 @@ export function applyCard(c: CombatantStats, fields:Field[], values:string[]) {
   });
   for (const key of ["level","tier","tierTags","role","xp","origin","category","species","size","sizeClass",
     "maxHp","bloodied","init","ac","fort","ref","will","speed","movementModes","vision","immunities",
-    "resistances","vulnerabilities","insubstantial"] as const) {
+    "resistances","vulnerabilities","insubstantial","regeneration"] as const) {
     if (JSON.stringify(prev[key])!==JSON.stringify(next[key])) Object.assign(patch,{[key]:next[key]});
   }
   for (const f of changes.filter(f=>f.numeric)) Object.assign(patch,{[stats[f.label as keyof typeof stats]]:+f.next});

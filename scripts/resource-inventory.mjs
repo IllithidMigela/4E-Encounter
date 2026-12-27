@@ -87,6 +87,8 @@ for (const [book, source] of Object.entries(books)) {
       if (a.effectText && a.attack == null && !a.attackVar && !a.effectSpecs?.some(s => s.kind !== 'manual')) {
         const ref = pureReference(a,card.attacks,title)
         if (ref) row.pureReference = {key:ref.child.key,count:a.multiRefs[0].count}
+        else if (a.selfMove) row.selfMove = a.selfMove
+        else if (a.passiveRegen) row.passiveRegen = a.passiveRegen
         else gap(row,'怪物无攻值且未见结构化附效')
       }
     }

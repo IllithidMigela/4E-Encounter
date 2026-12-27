@@ -8,7 +8,14 @@ import { actionSlotOf, freshActionBudget, spendAction } from "./resolve";
 /** 保留原威能的身份和费用。内部 segRefs 只由结算面板按最终目标数生成。 */
 export function powerEntry(attack: AttackOption, attacks: AttackOption[]) {
   if (attack.attack !== null || attack.attackVar) return {kind:"attack", attack} as const;
+  if (attack.selfMove && !attack.usageReview && !attack.trigger && !attack.triggerAction &&
+      !attack.roundLimit && !attack.multiRefs && (attack.kind==="minor" || attack.kind==="move"))
+    return {kind:"selfMove", move:attack.selfMove} as const;
   if (attack.multiRefs !== undefined) {
+    // 只执行引用攻击会丢掉移动。触发栏中提到他人移动不等于攻击者也要移动。
+    const body = attack.effectText?.split(/效果(?:[（(][^）)]*[）)])?[:：]/).at(-1);
+    if (attack.monsterSource && /快步|瞬移|传送/.test(body ?? ""))
+      return {kind:"review", reason:"引用攻击还包含移动，请按原文整项裁决。"} as const;
     const plan = planAttack(attack, attacks, 1);
     if (typeof plan === "string") return {kind:"review", reason:plan} as const;
     if (!plan.segRefs?.length || parseRange(plan.range).type === "none")

@@ -1221,6 +1221,37 @@ export function monsterBlocks(raw: string): MonsterBlock[] {
   return blocks;
 }
 
+/** 只读完整标题和正文。不能从某个分句的距离反推使用者、动作或触发条件。 */
+function readFixedTrait(opt: AttackOption, header: string, owner: string) {
+  if (opt.trigger || opt.triggerAction || opt.usageReview || opt.roundLimit ||
+      opt.attack !== null || opt.attackVar || opt.multiRefs) return;
+  const text = opt.effectText.trim();
+  if (opt.kind === "trait" && header === "再生" && !opt.freq) {
+    const amount = /^(?:效果[:：]\s*)?([1-9]\d*)$/.exec(text);
+    if (!amount || !Number.isSafeInteger(+amount[1])) return;
+    opt.passiveRegen = +amount[1];
+  } else {
+    if ((opt.kind !== "move" && opt.kind !== "minor") || !owner ||
+        /重伤|触发|每回合|每轮|限次|仅限|只能|要求|前提/.test(header) ||
+        !/^(随意|遭遇|充能\s*[1-6](?:,[1-6])*)$/.test(opt.freq ?? "") ||
+        !/^[^（(✦]+(?:（(?:瞬移|传送)）)?\s*✦\s*(?:随意|遭遇|充能\s*[1-6](?:,[1-6])*)$/.test(header)) return;
+    const body = text.replace(/^效果[:：]\s*/, "");
+    const subject = body.startsWith("该" + owner) ? "该" + owner : owner;
+    if (!body.startsWith(subject)) return;
+    const move = /^(?:可以)?(快步|瞬移|传送)\s*([1-9]\d*)\s*格。?$/.exec(body.slice(subject.length).trim());
+    if (!move || !Number.isSafeInteger(+move[2])) return;
+    opt.selfMove = {kind:move[1] === "快步" ? "shift" : "teleport", distance:+move[2]};
+    opt.target = "自身";
+  }
+  opt.coverage = "fully";
+  opt.unparsed = undefined;
+  if (opt.effectSpecs?.every(s=>s.kind==="manual")) opt.effectSpecs = undefined;
+}
+
+export function cardRegeneration(attacks: AttackOption[]) {
+  return Math.max(0, ...attacks.map(a => a.passiveRegen ?? 0)) || undefined;
+}
+
 /** 从单条怪物正文解析出 CombatantStats；返回 null 表示非属性块怪物（召唤生物/模板） */
 export function parseCreature(entry: Entry): CombatantStats | null {
   const html = entry.sourceText;
@@ -1700,6 +1731,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         halfDamageOnMiss: halfDamageOnMiss || undefined,
         critExpr: critExpr || undefined,
       };
+      readFixedTrait(opt, stripTags(headerHtml).replace(/^(?:\{\{[^}]*\}\}\s*)+/, ""), entry.name);
       if (opt.kind === "aura") {
         const reading = readAura(opt,entry.name);
         if (reading.mode === "manual") {
@@ -1713,6 +1745,8 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       stats.attacks.push(opt);
   }
 
+  const regen = cardRegeneration(stats.attacks);
+  if (regen) stats.regeneration = regen;
   fixCreatureXP(stats);
   return stats;
 }

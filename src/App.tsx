@@ -10,6 +10,7 @@ import {BranchHistory} from "./battle/BranchHistory";
 import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
 import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
+import { planSelfMove } from "./battle/selfMove";
 import { beginPowerUse, powerAction, powerEntry, triggeredCost } from "./battle/powerEntry";
 import {forkTimeline,readBranches,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
@@ -426,6 +427,7 @@ function objectAsTarget(o: ObjectTarget): Combatant {
 
 /** 移动结算参数（批 2-3：点击/拖拽/快步共用 finishMove） */
 interface MoveOpts {
+  power?: AttackOption;
   dist: number;
   limited: boolean;
   shift?: boolean;
@@ -486,7 +488,7 @@ export default function App() {
   const [aim, setAim] = useState<{ attackerId: string; attack: AttackOption } | null>(null);
   // 近程爆发的起始格（大型生物可点自身占用格选择；null=默认左上格）
   const [aimOrigin, setAimOrigin] = useState<Point | null>(null);
-  /** P1-4：通用传送落点模式（范围内空格、不引发借机、不走路径） */
+  /** 复用落点选择及取消操作。快步在提交前另行寻路。 */
   const [teleportMode, setTeleportMode] = useState<{ cid: string; range: number;
     power?: {attack:AttackOption; round:number; origin:Point} } | null>(null);
   // 多目标威能（如 一个或两个生物）已点选的目标 cid 列表
@@ -2927,6 +2929,52 @@ export default function App() {
   },[manual,phase,combatants,obstacles,turnOrder,turnIndex,settings.auto.turn.actionBudget,round,
     pushLog,beginUndo,snapBefore,patchCombatant,writeEconomy,setCombatantPos,applyEnterSideEffects,pushTurnLog,commitUndo]);
 
+  const moveSessionRef = useRef<MoveSession | null>(null);
+  const runMoveSessionRef = useRef<() => void>(() => {});
+
+  const placeSelfMove = useCallback((intent:NonNullable<typeof teleportMode>, actor:Combatant, dest:Point)=>{
+    const power = intent.power;
+    const from = actor.pos;
+    const attack = actor.attacks.find(a=>a.key===power?.attack.key);
+    if (!power || !from || !attack || attack!==power.attack || round!==power.round ||
+        from.x!==power.origin.x || from.y!==power.origin.y || actor.cid!==turnOrder[turnIndex] ||
+        phase!=="action" || manual || pendingAttack || pendingOA || moveSessionRef.current || undoRef.current) {
+      pushLog("施放条件已变化，请取消后重新选择威能。","warn");
+      return;
+    }
+    const checked = checkCombatants.find(c=>c.cid===actor.cid) ?? actor;
+    const plan = planSelfMove(checked,attack,dest,{cols:mapCols,rows:mapRows,combatants,obstacles,chasm,traps,difficult,water,fog});
+    if (typeof plan==="string") { pushLog(plan,"warn"); return; }
+    const title = tokenName(actor,combatants)+" · 【"+attack.name+"】";
+    const payment = beginPowerUse(declarations.current,intent,actor,attack,round,true,()=>{
+      beginUndo(round,actor.cid,title);
+      snapBefore(actor.cid);
+    });
+    if (payment.status!=="accepted") { pushLog("威能已使用或次数不足。","warn"); return; }
+    const powerUses = paidUses(actor.powerUses,payment);
+    if (payment.count!==undefined) patchCombatant(actor.cid,c=>({...c,powerUses}));
+    writeEconomy(actor.cid,{actionBudget:plan.budget});
+    const mover = {...actor,powerUses,actionBudget:plan.budget};
+    setTeleportMode(null);
+    setAimArea(null);
+    setSelectedId(actor.cid);
+    battleBus.emit({type:"usePower",cid:actor.cid,power:attack,targetIds:[actor.cid]});
+    if (plan.kind==="shift") {
+      moveSessionRef.current = {mover,remaining:plan.path,traveled:[],startPos:from,
+        opts:{dist:plan.dist,limited:false,shift:true,power:attack}};
+      runMoveSessionRef.current();
+    } else {
+      setCombatantPos(actor.cid,dest,actor.size);
+      const enter = applyEnterSideEffects(actor,from,dest,{...mover,pos:dest});
+      if (enter.notices.length) enqueueNotices(enter.notices);
+      pushTurnLog(title+" 瞬移 "+plan.distance+" 格至 ("+(dest.x+1)+","+(dest.y+1)+")。",
+        "normal","action",actor.cid,{act:attack.kind,power:attack.name,targetIds:[actor.cid]});
+      commitUndo();
+    }
+  },[round,turnOrder,turnIndex,phase,manual,pendingAttack,pendingOA,pushLog,checkCombatants,mapCols,mapRows,
+    combatants,obstacles,chasm,traps,difficult,water,fog,beginUndo,snapBefore,patchCombatant,writeEconomy,
+    setCombatantPos,applyEnterSideEffects,enqueueNotices,pushTurnLog,commitUndo]);
+
   const onCellClick = useCallback(
     (x: number, y: number, apply?: boolean, axis?: "L" | "LV") => {
       // 0) 场景绘制模式（墙体/困难/遮蔽）：apply=true 为画笔拖动涂抹（只上色），否则单击切换
@@ -3046,6 +3094,10 @@ export default function App() {
           return;
         }
         const dest = { x, y };
+        if (teleportMode.power?.attack.selfMove) {
+          placeSelfMove(teleportMode,mover,dest);
+          return;
+        }
         if (tokenDistance(mover.pos, mover.size, dest, 1) > teleportMode.range) {
           pushLog(`落点超出传送距离 ${teleportMode.range} 格。`, "warn");
           return;
@@ -3172,14 +3224,11 @@ export default function App() {
         setMovePreview(null);
       }
     },
-    [combatants, mapCombatants, occupantAt, patchCombatant, pendingPlace, pushLog, selected, sceneTool, paintTerrain, obstacles, mapCols, mapRows, aim, handleAimPick, effectMove, applyForcedMoveStraight, beginUndo, snapBefore, commitUndo, round, pushTurnLog, applyEnterSideEffects, zoneBuild, handleZoneBuildClick, bindTarget, bindMaster, teleportMode, setCombatantPos,applyPowerEffects,pendingAttack],
+    [combatants, mapCombatants, occupantAt, patchCombatant, pendingPlace, pushLog, selected, sceneTool, paintTerrain, obstacles, mapCols, mapRows, aim, handleAimPick, effectMove, applyForcedMoveStraight, beginUndo, snapBefore, commitUndo, round, pushTurnLog, applyEnterSideEffects, zoneBuild, handleZoneBuildClick, bindTarget, bindMaster, teleportMode, setCombatantPos,applyPowerEffects,pendingAttack,placeSelfMove],
   );
 
   // ---------- 逐格移动（D-053：触发点暂停 + 弹窗裁决后继续剩余路径） ----------
-  // 一次移动 = 一个撤回单元 + 一次移动动作；逐格推进，遇借机/含裁决项的区域或灵气即暂停。
-  const moveSessionRef = useRef<MoveSession | null>(null);
-  const runMoveSessionRef = useRef<() => void>(() => {});
-
+  // 一次移动只开一个撤回单元，按原动作付费。逐格推进，遇借机/含裁决项的区域或灵气即暂停。
   /** 收尾：写移动日志/事件、提交撤回单元、清理预览与弹窗。stopped=被借机命中停住；aborted=DM 取消剩余路径。 */
   const finalizeMoveSession = useCallback(
     (stopped: boolean, aborted = false) => {
@@ -3196,7 +3245,12 @@ export default function App() {
           stopped && s.traveled.length === 0
             ? `${mover.name} 被借机拦截，未能移动。`
             : `${mover.name} 移动 ${s.traveled.length} 格${!stopped && s.opts.costText !== undefined ? `（${s.opts.costText} 点移动力）` : ""}至 (${finalPos.x + 1}, ${finalPos.y + 1})${stopped ? "，被借机拦截" : aborted ? "（DM 取消剩余移动）" : s.opts.limited ? "（超出速度，停在最远可达点）" : ""}。`;
-        pushTurnLog(text, "normal", "action", mover.cid, { act: "move" });
+        const power = s.opts.power;
+        if (power) {
+          const path = s.traveled.map(p=>"("+(p.x+1)+","+(p.y+1)+")").join(" → ");
+          pushTurnLog(mover.name+" · 【"+power.name+"】快步 "+s.traveled.length+" 格至 "+path+(aborted?"（中止）":"。"),
+            "normal","action",mover.cid,{act:power.kind,power:power.name,targetIds:[mover.cid]});
+        } else pushTurnLog(text, "normal", "action", mover.cid, { act: "move" });
       }
       commitUndo();
       if(s.charge && !stopped && !aborted && !s.remaining.length && mover.hp>0 && canAct(mover).ok){
@@ -5030,7 +5084,7 @@ export default function App() {
         review(entry.reason);
         return;
       }
-      if(teleportMode?.power){pushLog("请先选择传送落点，或右键取消。","warn");return;}
+      if(teleportMode?.power){pushLog("请先选择移动落点，或右键取消。","warn");return;}
       const slot = actionSlotOf(attack.kind);
       // P0-6：状态约束动作入口（震慑/无助/失去意识/石化/支配不能行动）
       if (slot && !settings.manualMode) {
@@ -5123,6 +5177,21 @@ export default function App() {
         setPendingPlace(null);
         setSceneToolState(null);
         setSelectedId(attackerId);
+        if (entry.kind==="selfMove") {
+          if (manual || phase!=="action" || attackerId!==turnOrder[turnIndex] || pendingOA ||
+              moveSessionRef.current || undoRef.current) {
+            review("仅在自身回合的自动结算行动阶段可选格。");
+            return;
+          }
+          const {distance,kind} = entry.move;
+          const label = "【"+attack.name+"】"+(kind==="shift"?"快步":"瞬移")+"落点（"+distance+" 格内，右键取消）";
+          setAuraView(null);
+          setTeleportMode({cid:attackerId,range:distance,power:{attack,round,origin:attacker.pos}});
+          const cells = burstCells(attacker.pos,Math.min(distance,Math.max(mapCols,mapRows)),mapCols,mapRows);
+          setAimArea({cells,label,teleport:true});
+          pushLog(label,"normal");
+          return;
+        }
         const r = auraRadius(attack.range);
         if (r !== null) {
           // 再次点击同一灵气 → 关闭高亮
@@ -5161,6 +5230,8 @@ export default function App() {
           }
           // P1-4：通用传送落点模式（范围内空格、不引发借机、不走路径）
           const tpSpec = (attack.effectSpecs ?? []).find((s) => s.kind === "teleport");
+          // 怪物描述中的局部传送标注不能授权使用者自行选格。
+          if (tpSpec && attack.monsterSource) { review("请核对传送对象、条件和附加效果。"); return; }
           if (tpSpec) {
             startTeleport(attacker, tpSpec.value && tpSpec.value > 0 ? tpSpec.value : 5);
             setPendingEffect(null);
@@ -5193,7 +5264,7 @@ export default function App() {
         pushLog(`选中威能【${attack.name}】：在地图上点击目标（点击攻击者自身可取消瞄准）。`, "normal");
       }
     },
-    [pendingAttack, pendingEffect, effectMove, combatants, pushLog, turnOrder, turnIndex, round, settings, autoMasterTeleport, startTeleport,teleportMode],
+    [pendingAttack, pendingEffect, effectMove, combatants, pushLog, turnOrder, turnIndex, round, settings, autoMasterTeleport, startTeleport,teleportMode,manual,phase,pendingOA,mapCols,mapRows],
   );
 
   // ---------- 批 3-3b：基础动作（移动动作/标准动作快捷入口，顶栏动作槽旁按钮组触发） ----------
@@ -6465,7 +6536,7 @@ export default function App() {
   // 遭遇流整页视图的数据投影：地图/待决点读当前状态；节点读持久化记录（不再每次从日志临时投影）
   const undoBusy=!!(pendingAttack || pendingOA || pendingEffect || aim || zoneBuild || effectMove || startOrderPrompt || desk || initReview);
   const requestUndo=(run:()=>void)=>{
-    if(undoBusy || undoRef.current || moveSessionRef.current){
+    if(undoBusy || teleportMode?.power || undoRef.current || moveSessionRef.current){
       pushLog("请先完成或取消当前操作。","warn");
       return;
     }
