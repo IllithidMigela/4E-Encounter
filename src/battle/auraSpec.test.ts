@@ -170,7 +170,7 @@ describe("预留原文：进出、开始与结束、重载及一步撤回",()=>{
 describe("新增的单时点原文",()=>{
   it.each([
     [card("MM","炽焰骷髅 Blazing Skeleton","任何在该灵气内结束回合的生物受到 5 点火焰伤害。"),"turnEnd",5,"fire",true],
-    [card("MM3","凯斯之先驱 Herald of Kyuss","任何在该灵气内开始回合的敌人受到 10 点黯蚀伤害。"),"turnStart",10,"necrotic",false],
+    [card("MM3","凯沃斯之先驱 Herald of Kyuss","任何在该灵气内开始回合的敌人受到 10 点黯蚀伤害。"),"turnStart",10,"necrotic",false],
     [card("MM3","蛇人毒咒祝福者 Yuan-ti Malison Blessed","任何在该灵气内开始回合的敌人受到 15 点毒素伤害。"),"turnStart",15,"poison",false],
     [card("MM3","火山崽龙 Volcanic Dragon Wyrmling","任何在该灵气内结束回合的敌人受到 3 点毒素伤害。"),"turnEnd",3,"poison",false],
     [card("MM3","幼年火山龙 Young Volcanic Dragon","任何在该灵气内结束回合的敌人受到 5 点毒素伤害。"),"turnEnd",5,"poison",false],
@@ -352,8 +352,8 @@ describe("限定目标 · 冻结实现后按分册核源的灵气与目标卡",(
     }
   });
   it.each([
-    card("MM3","凯斯之子 Son of Kyuss","在该灵气内的活体生物对该凯斯之子的攻击骰受到-2减值。"),
-    card("MM3","被遗忘者恐惧骸 Forsaken Fearwrack","在该灵气内的敌人对抗恐惧攻击的所有防御受到-2减值。"),
+    card("MM3","凯沃斯之子 Son of Kyuss","在该灵气内的活体生物对该凯斯之子的攻击骰受到-2减值。"),
+    card("MM3","遗忘者恐惧骸 Forsaken Fearwrack","在该灵气内的敌人对抗恐惧攻击的所有防御受到-2减值。"),
   ])("$name 特定攻击限制不能简化为目标筛选",({power,name})=>{
     expect(readAura(power,name).mode).toBe("manual");
     expect(view(owner(power),living)).toEqual(living);

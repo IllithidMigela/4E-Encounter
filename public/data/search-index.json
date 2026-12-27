@@ -44853,15 +44853,15 @@
     "text": "践踏专家 Expert Trample 专长 Dragon 英雄 你的坐骑在对抗使用「践踏」威能或能力而引发的借机攻击的AC上获得+4加值"
   },
   {
-    "id": "僵尸克星 Zombie Veteran",
-    "name": "僵尸克星",
+    "id": "丧尸克星 Zombie Veteran",
+    "name": "丧尸克星",
     "nameEn": "Zombie Veteran",
     "category": "feat",
     "tags": [
       "专长"
     ],
     "source": "Dragon",
-    "text": "僵尸克星 Zombie Veteran 专长 Dragon 英雄 你在用于逃脱擒拿的运动检定上获得+2加值。<br>另外，你获得一个与任意你已知的下列威能相关联的增益<br>[[稳定打击 Sure Strike]]：如果你使用此威能对一个不死敌人在攻击骰上掷出15或更高，则你的攻击造成等同于你力量调整值的额外伤害。<br>[[英勇打击 Valiant Strike]]：每有一个不死敌人邻近你，你就在你的伤害骰上获得+1加值。<br>[[双重攻击 Twin Strike]]：如果你对一个不死生物使用此威能，且你装备了两把近战武器，如果你的两次攻击都命中，则你造成等同于你感知调整值的额外伤害。<br>[[狼群战策 Wolf Pack Tactics]]：如果你的目标是不死生物且你命中了它，则一个邻近你的盟友能以一个自由动作快步1格 力量15"
+    "text": "丧尸克星 Zombie Veteran 专长 Dragon 英雄 你在用于逃脱擒拿的运动检定上获得+2加值。<br>另外，你获得一个与任意你已知的下列威能相关联的增益<br>[[稳定打击 Sure Strike]]：如果你使用此威能对一个不死敌人在攻击骰上掷出15或更高，则你的攻击造成等同于你力量调整值的额外伤害。<br>[[英勇打击 Valiant Strike]]：每有一个不死敌人邻近你，你就在你的伤害骰上获得+1加值。<br>[[双重攻击 Twin Strike]]：如果你对一个不死生物使用此威能，且你装备了两把近战武器，如果你的两次攻击都命中，则你造成等同于你感知调整值的额外伤害。<br>[[狼群战策 Wolf Pack Tactics]]：如果你的目标是不死生物且你命中了它，则一个邻近你的盟友能以一个自由动作快步1格 力量15"
   },
   {
     "id": "交换能量 Exchange Power",
@@ -110841,8 +110841,8 @@
     "text": "僵化诅祝 Malediction of Rigidity 威能 神导士 DP 每日 次要动作 神术，恐惧，法器 攻击 神导士"
   },
   {
-    "id": "僵尸王之歌谣 Ballad of the Zombie King",
-    "name": "僵尸王之歌谣",
+    "id": "丧尸王之歌谣 Ballad of the Zombie King",
+    "name": "丧尸王之歌谣",
     "nameEn": "Ballad of the Zombie King",
     "category": "power",
     "tags": [
@@ -110850,7 +110850,7 @@
       "诗人"
     ],
     "source": "DSH",
-    "text": "僵尸王之歌谣 Ballad of the Zombie King 威能 诗人 DSH 遭遇 标准动作 奥术，恐惧，法器，心灵 攻击 诗人"
+    "text": "丧尸王之歌谣 Ballad of the Zombie King 威能 诗人 DSH 遭遇 标准动作 奥术，恐惧，法器，心灵 攻击 诗人"
   },
   {
     "id": "降龙之怒 Wrath upon Dragons",

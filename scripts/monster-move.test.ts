@@ -38,7 +38,7 @@ it.each([["大烈焰颅骨",10],["戴盔恐怪",5],["神佣兵剑术大师",20],
   });
 
 it("条件再生保留给 DM，原卡的数字改为条件后不再自动恢复",()=>{
-  for (const name of ["巨魔","腐朽僵尸","战斗巨魔"]) expect(card("MM",name).regeneration).toBeUndefined();
+  for (const name of ["巨魔","腐朽丧尸","战斗巨魔"]) expect(card("MM",name).regeneration).toBeUndefined();
   const c = card("MM","大烈焰颅骨");
   const raw = c.rawText!, n = raw.indexOf("10",c.attacks[0].monsterSource!.start);
   const patch = editMonsterEffect(c,n,"10","10（仅在灵气内）");
