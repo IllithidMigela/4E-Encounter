@@ -39,6 +39,8 @@ const PORTAL_COMPONENTS = [
   "FeatChoiceDialog.tsx", "PowerReplacementDialog.tsx", "RitualPicker.tsx", "SmartHover.tsx",
   // 0.4.x 新增弹窗
   "CombatPanel.tsx", "CompanionBeastPicker.tsx",
+  // 0.5.x 新增弹窗：抗力与豁免编辑（createPortal + SheetDialog，rs-* 样式在 styles.extra.css）
+  "ResistSavePanel.tsx",
   // SheetDialog（MD3 对话框壳）：OverviewView（速览）把其弹窗 createPortal 到 document.body，
   // .sheet-dialog* 系列选择器必须保持全局才能命中 body 下的弹窗
   "SheetDialog.tsx",

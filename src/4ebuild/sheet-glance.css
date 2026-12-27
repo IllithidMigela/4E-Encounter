@@ -478,6 +478,33 @@
 .gl-surge-num b{
  font-weight: var(--fw-heading); color: var(--md-sys-color-primary); 
 }
+.gl-rs{
+ display: flex; flex-direction: column; gap: 6px; margin-top: 4px; padding-top: 9px; border-top: 1px solid var(--md-sys-color-outline-variant); 
+}
+.gl-rs-tags{
+ display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; 
+}
+.gl-rs-pill{
+
+  display: inline-flex; align-items: center; gap: 4px;
+  box-sizing: border-box; height: 26px; padding: 0 9px;
+  border-radius: var(--md-sys-shape-corner-full);
+  background: var(--md-sys-color-surface-container-high);
+  font-size: 12px; line-height: 18px; white-space: nowrap;
+
+}
+.gl-rs-k{
+ min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--md-sys-color-on-surface-variant); 
+}
+.gl-rs-pill b{
+ font-weight: var(--fw-subheading); color: var(--md-sys-color-primary); font-variant-numeric: tabular-nums; 
+}
+.gl-rs-pill.save b{
+ color: var(--md-sys-color-tertiary); 
+}
+.gl-rs-none{
+ font-size: 12px; line-height: 26px; color: var(--md-sys-color-outline); 
+}
 .gl-pips{
  display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap; 
 }

@@ -104,7 +104,7 @@
 .label{
  font-size: 14px; 
 }
-.content{
+.es-4e .content{
  padding: 20px; max-width: 960px; width: 100%; margin: 0 auto; box-sizing: border-box; 
 }
 .es-4e .search md-filled-text-field{
@@ -823,7 +823,7 @@
 .es-4e .rail-version{
  flex: none; margin-top: 4px; font-size: 10px; color: var(--md-sys-color-on-surface-variant); font-weight: var(--fw-label); 
 }
-.content{
+.es-4e .content{
  max-width: 1600px; 
 }
 .es-4e .app{
@@ -1442,6 +1442,9 @@
 }
 .es-4e .resource-panel{
  display: inline-flex; align-items: center; gap: 24px; flex-basis: 100%; 
+}
+.es-4e .resource-panel-inner{
+ display: contents; 
 }
 .es-4e .resource-item{
  display: inline-flex; align-items: center; gap: 6px; 
@@ -2127,6 +2130,48 @@
 .es-4e .settings{
  max-width: 640px; 
 }
+.es-4e .app-update{
+ display: flex; flex-direction: column; gap: 12px; 
+}
+.es-4e .app-update .block-title{
+ margin-bottom: 0; 
+}
+.es-4e .app-update-versions{
+ display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--md-sys-shape-corner-medium); background: var(--md-sys-color-surface-container); 
+}
+.es-4e .app-update-version{
+ display: flex; flex-direction: column; gap: 2px; min-width: 0; 
+}
+.es-4e .app-update-version-label{
+ font-size: 11px; line-height: 16px; letter-spacing: 0.4px; color: var(--md-sys-color-on-surface-variant); 
+}
+.es-4e .app-update-version-value{
+ font-size: 22px; line-height: 28px; font-weight: 600; color: var(--md-sys-color-on-surface); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; 
+}
+.es-4e .app-update-version.has-update .app-update-version-value{
+ color: var(--md-sys-color-primary); 
+}
+.es-4e .app-update-flow{
+ color: var(--md-sys-color-outline); 
+}
+.es-4e .app-update-status{
+ display: flex; align-items: center; gap: 6px; min-height: 20px; font-size: 13px; line-height: 20px; color: var(--md-sys-color-on-surface-variant); 
+}
+.es-4e .app-update-status .material-symbols-outlined{
+ flex: none; font-size: 18px; 
+}
+.es-4e .app-update-status.is-available, .es-4e .app-update-status.is-ok{
+ color: var(--md-sys-color-primary); 
+}
+.es-4e .app-update-status.is-error{
+ color: var(--md-sys-color-error); 
+}
+.es-4e .app-update-progress{
+ width: 100%; 
+}
+.es-4e .app-update-actions{
+ display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: auto; 
+}
 .es-4e .settings-row{
  display: flex; align-items: center; gap: 12px; margin-bottom: 14px; flex-wrap: wrap; 
 }
@@ -2153,7 +2198,7 @@
   pointer-events: none; z-index: 0;
 
 }
-.content{
+.es-4e .content{
  position: relative; z-index: 1; 
 }
 .es-4e .topbar-flex{
@@ -2589,9 +2634,6 @@
 }
 .es-4e .result-list > .empty-hint{
  flex: 1 1 auto; 
-}
-.es-4e .empty-hint-detail{
- height: 100%; 
 }
 .es-4e .result-item{
  display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: none; border-radius: var(--md-sys-shape-corner-small); background: transparent; cursor: pointer; text-align: left; color: var(--md-sys-color-on-surface); 
@@ -4384,16 +4426,34 @@ md-dialog.sheet-dialog-xw .picker-cards{
 }
 .es-4e .lt-cell .topbar .portrait-col > .resource-panel{
 
+  position: relative;
   flex: 1 1 auto;
-  /* 分隔线的位置由 JS 实测后写进 margin-top：要落在右侧「体重 / 视觉」那一行的底边上。
-     两栏是各自独立的排版流，行高随模式 / 宽度 / 内容变化，固定值对不准（见 CharacterSheet 的对齐 effect）。 */
+  /* 外层只保留原来的 flex 占位，不直接放可见内容。对齐由内层的 top/height 做视觉位移：
+     外层的布局尺寸不变，卡片和右侧信息行就不会被对齐值反向推动。 */
   margin-top: 0;
-  padding: 12px 0 0;
+  padding: 0;
   border: 0;
+  background: none;
+  justify-content: normal;
+  gap: 0;
+
+}
+.es-4e .lt-cell .topbar .portrait-col > .resource-panel > .resource-panel-inner{
+
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  top: var(--align-resource-top, 0px);
+  height: calc(100% - max(0px, var(--align-resource-top, 0px)));
+  width: 100%;
+  align-items: center;
+  margin: 0;
+  padding: 12px 0 0;
   border-top: 1px solid var(--md-sys-color-outline-variant);
   background: none;
   justify-content: space-evenly;
   gap: 0;
+  box-sizing: border-box;
 
 }
 .es-4e .stats-block{
@@ -5280,7 +5340,7 @@ md-dialog.sheet-dialog-xw .picker-cards{
  font-size: 9px; 
 }
 
-.content{
+.es-4e .content{
  padding: 12px 10px 24px; 
 }
 
