@@ -5,7 +5,7 @@ import type {AutoSettings} from "../uiPrefs"
 import type {OAProvoker,OAResult} from "./triggers"
 import {moveLimit,validTravel} from "./movingAttack"
 import {powerAction} from "./powerEntry"
-import {paymentIntact,powerPayment} from "./declaration"
+import {paymentIntact,powerPayment,type PowerCharge} from "./declaration"
 import {recoverAttack} from "../rollBranches"
 import {matchesSavedReaction,planReactions} from "./reactionOrder"
 import {assertJson,snapshotData} from "./actionStack"
@@ -96,7 +96,7 @@ export function attackEvents(unit:UndoUnit,parent:AttackResolution) {
 
 function readExtra(p:ExtraPause,snapshot:unknown,history:UndoUnit[],auto:AutoSettings) {
   const s=snapshot as {version:number;map:{cols:number;rows:number};combatants:Combatant[];round:number;
-    turnIndex:number;turnOrder:string[];phase:string;obstacles:string[];difficult?:string[];water?:string[]}
+    turnIndex:number;turnOrder:string[];phase:string;obstacles:string[];difficult?:string[];water?:string[];chasm?:string[]}
   const {unit,action,draft}=p
   assertJson(action)
   const {parent,events}=action.input
@@ -110,9 +110,16 @@ function readExtra(p:ExtraPause,snapshot:unknown,history:UndoUnit[],auto:AutoSet
   const units=new Map(s.combatants.map(c=>[c.cid,c]))
   const actor=units.get(record.actor)
   const ids=record.targets.filter(id=>!record.invalidTargets?.includes(id))
-  if(!actor?.pos || units.size!==s.combatants.length ||
-    record.charges.some(c=>!unit.before[c.actor] || (unit.before[c.actor].powerUses?.[c.key]??0)!==c.before ||
-      c.after!==c.before+1 || c.after>c.limit || units.get(c.actor)?.powerUses?.[c.key]!==c.after))return null
+  if(!actor?.pos || units.size!==s.combatants.length)return null
+  // 同一段移动可多次支付同一引用。逐笔接续，最后一次才与当前余量对照。
+  const charges=new Map<string,PowerCharge>()
+  for(const c of record.charges){
+    const key=JSON.stringify([c.actor,c.key]),prior=charges.get(key)
+    if(!unit.before[c.actor] || (prior?.after??unit.before[c.actor].powerUses?.[c.key]??0)!==c.before ||
+       c.after!==c.before+1 || c.after>c.limit || (prior && prior.limit!==c.limit))return null
+    charges.set(key,c)
+  }
+  for(const c of charges.values())if(units.get(c.actor)?.powerUses?.[c.key]!==c.after)return null
   const scene={units:s.combatants,cols:s.map.cols,rows:s.map.rows,walls:new Set(s.obstacles),
     facts:{auras:auto.trigger.aura,terrain:{水域:new Set(s.water),困难地形:new Set(s.difficult)}},
     enforce:auto.turn.actionBudget,noMod:!auto.life.damageMods,manual:false,inputDice:!auto.trigger.oppResolve}
@@ -123,8 +130,9 @@ function readExtra(p:ExtraPause,snapshot:unknown,history:UndoUnit[],auto:AutoSet
       record.moment.active!==actor.cid || s.phase!=="action" || !same(before.pos,stop.start) ||
       !same(before.attacks.find(a=>a.key===power.key),power) || !same(stop.path.at(-1)??stop.start,actor.pos) ||
       moveLimit(before,power.movingAttack)!==stop.journey.limit ||
-      !validTravel(stop,power.movingAttack,s.map,s.difficult,s.water,before) ||
-      !same(ids,stop.journey.target?[stop.journey.target]:[]) ||
+      !validTravel(stop,power.movingAttack,before,s,scene.walls) ||
+      (stop.journey.entries?ids.some(id=>!stop.journey.entries!.slice(0,-1).some(e=>e.cid===id)):
+        !same(ids,stop.journey.target?[stop.journey.target]:[])) ||
       stop.journey.attempts.some(id=>!units.has(id) || id===actor.cid))return null
     const payment=powerPayment(power,before.powerUses,s.round)
     const cost=powerAction(before,power,true)

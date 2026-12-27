@@ -386,10 +386,12 @@ export interface AttackOption {
   usageReview?: string;
   /** 怪物整项识别，保留原威能的动作、频率及来源。 */
   selfMove?: { kind:"shift"|"teleport"; distance:number };
-  /** 自愿移动中一次引用检定。距离按移动力，目标豁免仅排除宣告的目标。 */
+  /** 自愿移动中的引用检定。进入空间按生物而非棋子占用的格数计。 */
   movingAttack?: {
     mode:"walk"|"shift"|"fly"|"teleport"; distance:number|"speed";
-    timing:"during"|"after"; attacks:AttackEffect[];
+    timing:"during"|"after"|"firstEntry"|"eachEntry";
+    attacks:(AttackEffect & {effectSpecs?:EffectSpec[]})[];
+    review?:string;
     avoidOA?:"all"|"target"; safeRanged?:boolean; throughEnemies?:boolean;
     damage?:{per:"opportunity"|"square"|"flat"; value:number};
   };

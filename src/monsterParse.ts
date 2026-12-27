@@ -1895,7 +1895,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       a.unparsed=[a.effectText];
     }
   }
-  bindMovingAttacks(stats.attacks,entry.name,entry.sourceText);
+  bindMovingAttacks(stats.attacks,entry.name,entry.sourceText,CONDITION_ZH);
   bindAttackResponses(stats.attacks,entry.name,html);
   const regen = cardRegeneration(stats.attacks);
   if (regen) stats.regeneration = regen;

@@ -80,7 +80,8 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
         const hit=offers().find(h=>h.holderId===holderId && h.power===power);
         if (!hit) continue;
         const holder=field.get(holderId)!, actor=field.get(event.cid)!;
-        const step="extra-"+(++serial);
+        const entry=stop?.journey.entries?.length;
+        const step=(entry?"entry-"+entry+"-":"")+"extra-"+(++serial);
         const source="source" in event && event.source ? field.get(event.source) : undefined;
         const participants=[...new Set([holder,actor,...(source?[source]:[])])];
         const hidden=participants.some(c=>c.rosterHidden);
@@ -112,7 +113,7 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
         if (!answerAtStep) return false;
         const {known,decision,answer}=answerAtStep;
         if (decision==="decline") {
-          if (atStop) logs.push({text:"放弃停点攻击 · "+hit.basis,tone:"normal"});
+          if (atStop) logs.push({text:(entry?"放弃进入空间攻击":"放弃停点攻击")+" · "+hit.basis,tone:"normal"});
           action=cancelStep(action,step);
           continue;
         }
@@ -162,7 +163,7 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
           }
           const count="第 "+occurrenceCount+" 次"+(hit.attack.maxAttacks?" · 第 "+(i+1)+" 击":"");
           const label=masked?"【隐藏特性】":holder.name+"【"+power.name+"】→ "+target.name+"【"+ref.name+"】";
-          logs.push({text:label+(atStop?" 停点攻击 · "+hit.basis:" 额外攻击"+count)+" · "+r.text+(masked?"":"。原文「"+power.effectText+"」"),
+          logs.push({text:label+(atStop?(entry?" 进入空间攻击 · ":" 停点攻击 · ")+hit.basis:" 额外攻击"+count)+" · "+r.text+(masked?"":"。原文「"+power.effectText+"」"),
             tone:r.hit?"hit":"miss",...(masked?{}:{actorId:holderId,power:ref.name,targetIds:[target.cid],dice:r.rolls})});
           for (const e of r.events) {
             emitted.push(e);

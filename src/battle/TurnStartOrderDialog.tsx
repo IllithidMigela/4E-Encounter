@@ -22,11 +22,11 @@ export function AttackDecisionPanel({action,draft,edit,decide,discard,pause,paus
   const [error,setError]=useState("");
   const prompt=extraPrompt(action)!;
   const atStop=action.steps.at(-1)?.kind==="moveAttack";
-  const label=atStop?"停点攻击":"额外攻击";
+  const label=atStop?(action.input.stop?.journey.entries?"进入空间攻击":"停点攻击"):"额外攻击";
   const target=draft.target??(prompt.targets.length===1?prompt.targets[0].id:undefined);
   const dice=prompt.inputDice;
   const valid=!dice || (/^([1-9]|1[0-9]|20)$/.test(draft.d20) && (!draft.damage || /^\d{1,6}$/.test(draft.damage)));
-  return <ResponseFrame title={atStop?"移动裁决 · 停点攻击":"触发裁决 · 额外攻击"} sub={prompt.title}>
+  return <ResponseFrame title={atStop?"移动裁决 · "+label:"触发裁决 · 额外攻击"} sub={prompt.title}>
     <div style={{overflowY:"auto",padding:"0 18px",overflowWrap:"anywhere"}}>
       <p>{prompt.source}</p>
       {prompt.basis && <p><strong>{prompt.basis}</strong>（手填基础伤害，自动计入加值）</p>}

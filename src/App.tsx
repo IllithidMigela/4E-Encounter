@@ -11,7 +11,7 @@ import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
 import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
 import MoveStopDialog,{type Waypoint} from "./battle/MoveStopDialog";
-import {countAttempts,leavingOA,left,modeName,moveLimit,skipReason,type Journey,type MoveStop} from "./battle/movingAttack";
+import {countAttempts,leavingOA,left,modeName,moveLimit,nextEntry,onEntry,skipReason,type Journey,type MoveStop} from "./battle/movingAttack";
 import { planSegment,planSelfMove } from "./battle/selfMove";
 import { beginPowerUse, powerAction, powerEntry, triggeredCost } from "./battle/powerEntry";
 import {forkTimeline,readBranches,replayableAttack,type RollBranch} from "./rollBranches";
@@ -3439,6 +3439,16 @@ export default function App() {
       const mover = s.mover;
       const from = mover.pos;
       if (!from || mover.hp <= 0) break;
+      // 当前格的区域和灵气已落地，先处理进入事件，再检查离开该格的借机。
+      const move=s.opts.power?.movingAttack;
+      if (move && onEntry(move) && s.journey && s.traveled.length) {
+        const journey=s.stopKey?s.journey:nextEntry(move,s.journey,mover,s.traveled.at(-2)??s.startPos,s.traveled.length,combatants);
+        if (journey) {
+          moveSessionRef.current={...s,journey,stopKey:move.attacks[0].key};
+          setAtStop(moveSessionRef.current);
+          return;
+        }
+      }
       if (!settings.manualMode && checked && checked.effects?.some(e=>e.aura?.status) &&
           (!canMove(checked).ok || (checked.conditions.includes("slowed") && s.traveled.length>=effectiveMoveLimit(checked)))) {
         pushLog(checked.name+" 受灵气影响，停止后续移动。","warn");
@@ -3480,7 +3490,7 @@ export default function App() {
     if (s?.journey && s.opts.power?.movingAttack) {
       const power=s.opts.power;
       if (s.stopKey) setAtStop(s);
-      else if (!s.journey.attacked || left(power.movingAttack!,s.journey)>0)
+      else if ((!onEntry(power.movingAttack!) && !s.journey.attacked) || left(power.movingAttack!,s.journey)>0)
         setWaypoint({cid:s.mover.cid,power,journey:s.journey});
       else finalizeMoveSession(false);
     } else if (s) finalizeMoveSession(false);
@@ -3559,7 +3569,7 @@ export default function App() {
     const checked=checkCombatants.find(c=>c.cid===routeActor.cid)??routeActor;
     const plan=dest && planSegment(checked,move.mode,left(move,journey),dest,routeField,move.throughEnemies);
     if (typeof plan==="string") {window.alert(plan);return}
-    if (!plan && (!key || journey.attacked || !move.attacks.some(a=>a.key===key))) return;
+    if (!plan && (onEntry(move) || !key || journey.attacked || !move.attacks.some(a=>a.key===key))) return;
     let s=moveSessionRef.current;
     if (s && (s.journey!==journey || s.remaining.length || s.stopKey)) return;
     if (!s) {
@@ -4682,8 +4692,8 @@ export default function App() {
       const record=undoRef.current!.powerRecord!;
       record.charges=batch.action.paid.slice();
       const choice=batch.action.input.answers[0].choice;
-      if (typeof choice==="object") record.targets=[choice.target];
-      moveSessionRef.current={...s,journey:{...s.journey,attacked:true},stopKey:undefined,
+      if (typeof choice==="object" && !record.targets.includes(choice.target)) record.targets.push(choice.target);
+      moveSessionRef.current={...s,journey:s.journey.entries?s.journey:{...s.journey,attacked:true},stopKey:undefined,
         rangedChoice:undefined,needsResync:true,oaChecked:false};
       return;
     }
@@ -4694,6 +4704,7 @@ export default function App() {
     const s=atStop,record=undoRef.current?.powerRecord;
     if (!s?.journey || !s.stopKey || !record || moveSessionRef.current!==s || pendingOA || notices.length || startOrderPrompt) return;
     const stop:MoveStop={journey:s.journey,key:s.stopKey,start:s.startPos,path:s.traveled,
+      ...(s.journey.entries?{remaining:s.remaining}:{}),
       zones:[...s.zonesFired??[]],auras:[...s.aurasFired??[]]};
     setAtStop(null);
     const scene=extraScene();
@@ -6711,7 +6722,7 @@ export default function App() {
         if (continuation.kind==="moveStop") {
           const {action,draft,mover,power,stop}=continuation;
           undoRef.current=unit;
-          moveSessionRef.current={mover,remaining:[],traveled:stop.path,startPos:stop.start,
+          moveSessionRef.current={mover,remaining:stop.remaining??[],traveled:stop.path,startPos:stop.start,
             stopKey:stop.key,journey:stop.journey,zonesFired:new Set(stop.zones),aurasFired:new Set(stop.auras),
             opts:{power,dist:stop.journey.limit,limited:false,shift:power.movingAttack?.mode==="shift"}};
           setPendingExtra({action,draft});
@@ -6985,7 +6996,7 @@ export default function App() {
     return ()=>{liveMoment.current=null};
   });
   if(paused)return <div className="es-overlay"><section className="es-dialog" style={{padding:24,maxWidth:420}} role="status">
-    <strong>{pendingExtra?.action.input.stop?"停点攻击":pendingExtra?"额外攻击":pendingOA?.kind==="reaction"?"被命中反应":"借机裁决"}已保存，可以关闭窗口</strong>
+    <strong>{pendingExtra?.action.input.stop?.journey.entries?"进入空间攻击":pendingExtra?.action.input.stop?"停点攻击":pendingExtra?"额外攻击":pendingOA?.kind==="reaction"?"被命中反应":"借机裁决"}已保存，可以关闭窗口</strong>
     <p>下次在本机同一应用或浏览器打开时，自动恢复这次裁决。请只在一个窗口继续。</p>
     <button className="md-btn" onClick={()=>window.location.reload()}>现在继续</button>
   </section></div>;

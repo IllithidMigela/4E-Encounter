@@ -1,14 +1,23 @@
-import type {AttackOption,AttackEffect} from "../types.ts";
+import type {AttackOption,AttackEffect,ConditionKey,EffectSpec} from "../types.ts";
 
 const modes={移动:"walk",飞行:"fly",快步:"shift",瞬移:"teleport",传送:"teleport"} as const;
 const compact=(s:string)=>s.replace(/\s/g,"");
 
 /** 整句核准。基本攻击只认原卡图标；名称引用去掉关键字后仍须唯一。 */
-export function bindMovingAttacks(powers:AttackOption[],name:string,raw:string) {
+export function bindMovingAttacks(powers:AttackOption[],name:string,raw:string,conditions:Record<string,ConditionKey>) {
   const subject="该"+compact(name);
   for (const p of powers) {
     if (!name || p.attack!=null || p.attackVar || p.trigger || p.triggerAction || p.usageReview) continue;
     const text=compact(p.effectText).replace(/^效果[:：]/,"");
+    const entry=readEntry(text,compact(name),powers,conditions);
+    if (entry) {
+      if (entry.free) p.kind="free";
+      p.movingAttack=entry.move;
+      delete p.multiRefs;
+      p.coverage="partial";
+      p.unparsed=entry.move.review?[entry.move.review]:undefined;
+      continue;
+    }
     if (!text.startsWith(subject)) continue;
     const body=text.split(subject).join("");
     const parts=/^(移动|快步|飞行|瞬移|传送)([1-9]\d*格|其速度的格数)(且可以在该移动中移动穿过敌人的空间)?[。，,]?(?:并|然后)?(在该移动中(?:的)?任一时点|在该移动结束后)[，,]?(?:可以)?进行一次([^。]+)攻击(?:。|$)(.*)$/.exec(body);
@@ -40,4 +49,29 @@ export function bindMovingAttacks(powers:AttackOption[],name:string,raw:string) 
     delete p.multiRefs;
     p.coverage="partial";
   }
+}
+
+/** 自由动作的先攻条款只交 DM 核准，不据此自动插入回合。主语可为卡名中的类名。 */
+function readEntry(text:string,name:string,powers:AttackOption[],conditions:Record<string,ConditionKey>):
+  {free:boolean;move:NonNullable<AttackOption["movingAttack"]>}|undefined {
+  const trigger=/^(.+。)每当该([^，。]+?)在该移动中(首次|每次)?进入一个敌人的空间时[，,]它可以对该敌人使用([^，。]+)。(?:如果该攻击命中[，,]则目标([^，。]+)。)?(.*)$/.exec(text);
+  if (!trigger) return;
+  const [,prefix,subject,frequency,ref,result,tail]=trigger;
+  if (!name.includes(subject)) return;
+  const actor="该"+subject;
+  const route=prefix.replaceAll(actor,"它");
+  const free=/^(重伤后激活此威能[，,])?在(\d+)\+它先攻检定值的先攻序位[，,]它可以以一个自由动作移动最多其速度。它在该移动中可以移动穿过敌人的空间(?:且获得([1-9]\d*)点全伤害抗力)?。$/.exec(route);
+  if (!free && route!=="它移动最多其速度且在该移动中可以移动穿过敌人的空间。") return;
+  if (tail && (!free || tail!=="如果"+actor+"因被支配或震慑效果无法使用一个自由动作来进行该移动，则作为"+actor+"进行该移动的代替，那效果终止。")) return;
+  const refs=powers.filter(a=>a.kind==="standard" && a.attack!=null && !a.trigger && !a.triggerAction &&
+    compact(a.name).split(/[（(]/)[0]===ref);
+  if (refs.length!==1 || (result && !Object.hasOwn(conditions,result))) return;
+  // 附效只装到这一次引用上。单独使用同一攻击时不受影响。
+  const effectSpecs:EffectSpec[]|undefined=result?
+    [{kind:"condition",condition:conditions[result],when:"hit",raw:"目标"+result}]:undefined;
+  const review=free?["请 DM 核准"+(free[1]?"重伤激活及":"")+"先攻序位（先攻检定值 +"+free[2]+"）",
+    free[3] && "手动处理移动中全伤害抗力 "+free[3],tail && "无法行动时按原文裁决替代效果"].filter(Boolean).join("，"):undefined;
+  return {free:!!free,move:{mode:"walk",distance:"speed",throughEnemies:true,review,
+    timing:frequency==="首次"?"firstEntry":"eachEntry",
+    attacks:[{op:"attack",target:"enemy",key:refs[0].key,effectSpecs}]}};
 }

@@ -78,6 +78,7 @@ export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,act
   const targets=[...field.values()].filter(t=>{
     if (isObjectCid(t.cid) || isDead(t) || t.hp<=0 || !t.pos || recheckAttack(ref.range,holder,t,scene.walls)) return false;
     if ("stop" in match && match.stop.journey.target && t.cid!==match.stop.journey.target) return false;
+    if ("stop" in match && match.stop.journey.entries && t.cid!==event.cid) return false;
     const relation=relationOf(holder,t,field);
     if (/敌人/.test(ref.target) && relation!=="enemy" || /盟友/.test(ref.target) && relation!=="ally") return false;
     if (attack.target==="source") return t.cid===source;
@@ -85,7 +86,9 @@ export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,act
     return relation===attack.target;
   });
   if (!targets.length) return;
-  return {ref,cost,targets,prelude};
+  // 先核准原招的完整性，避免引用附效掩盖原攻击未解析的效果栏。
+  const added="stop" in match?match.attack.effectSpecs:undefined;
+  return {ref:added?.length?{...ref,effectSpecs:[...specs,...added]}:ref,cost,targets,prelude};
 }
 
 export function rollIdentity(parent:PowerRecord,match:StrikeMatch,target:string,step:string,index:number) {

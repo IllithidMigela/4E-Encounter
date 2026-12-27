@@ -6,7 +6,7 @@ import {defaultAuto} from "../uiPrefs";
 import {snapshotBefore,restoreCombatants} from "./combatantUndo";
 import {paidUses,powerPayment,type PowerRecord} from "./declaration";
 import {answerExtra,extraPrompt,startExtra} from "./extraAttack";
-import {countAttempts,leavingOA,left,moveLimit,type MoveStop} from "./movingAttack";
+import {countAttempts,leavingOA,left,moveLimit,nextEntry,type Journey,type MoveStop} from "./movingAttack";
 import {powerAction,powerEntry} from "./powerEntry";
 import {readPowerPause,type PowerPause} from "./powerPause";
 import {freshActionBudget} from "./resolve";
@@ -14,7 +14,7 @@ import {planSegment} from "./selfMove";
 import {settleOABatch} from "./triggers";
 
 const books:Record<string,string>={"费尔伯格猎人":"MM2","老年赤铜龙":"MM2","半魔兽人掠夺者":"MM3",
-  "人类守卫":"MM","牛头人战士":"MM","幼年白龙":"MM"};
+  "人类守卫":"MM","牛头人战士":"MM","幼年白龙":"MM","树人森林守护者":"MM"};
 const entries:Entry[]=JSON.parse(readFileSync("public/data/creature.json","utf8")).filter((e:Entry)=>
   Object.hasOwn(books,e.name) && e.source===books[e.name] && (!e.ddiId || Array.isArray(e.books) && e.books.includes(e.source)));
 function card(name:string,cid="a",x=1,y=3):Combatant {
@@ -39,7 +39,84 @@ it("原卡整句：两种武器、离开目标豁免与远程豁免分别绑定�
   expect(fly.move).toMatchObject({distance:14,mode:"fly",avoidOA:"target"});
   expect(fly.move.attacks.map(a=>fly.actor.attacks.find(p=>p.key===a.key)?.name)).toEqual(["啮咬（强酸）","爪击"]);
   expect(fly.actor.attacks.find(p=>p.name==="啮咬（强酸）")?.effectSpecs).toContainEqual(expect.objectContaining({kind:"move",value:2}));
-  expect(card("幼年白龙").attacks.some(p=>p.movingAttack)).toBe(false);
+});
+it("MM1 完整进入句才绑定：特性的自由动作与标准动作都不能主动停下攻击",()=>{
+  const {actor,power,move}=route("幼年白龙");
+  expect(power).toMatchObject({kind:"free",coverage:"partial",name:"本能狂暴"});
+  expect(move).toMatchObject({mode:"walk",timing:"firstEntry",throughEnemies:true,distance:"speed"});
+  expect(move.review).toContain("全伤害抗力 5");
+  expect(actor.attacks.some(p=>p.movingAttack?.timing==="during")).toBe(false);
+  const ref=actor.attacks.find(a=>a.key===move.attacks[0].key)!;
+  expect(ref.name).toBe("爪击");
+  expect(ref.effectSpecs).toBeUndefined();
+  expect(move.attacks[0].effectSpecs).toMatchObject([{condition:"prone",when:"hit"}]);
+  const tree=route("树人森林守护者");
+  expect(tree.power.kind).toBe("standard");
+  expect(tree.move.timing).toBe("firstEntry");
+  expect(tree.move.attacks[0].effectSpecs).toBeUndefined();
+  const entry=entries.find(c=>c.name==="幼年白龙")!;
+  const read=(a:string,b:string)=>parseCreature({...entry,sourceText:entry.sourceText.replace(a,b)})!
+    .attacks.find(p=>p.name===power.name)?.movingAttack;
+  expect(read("首次进入","每次进入")?.timing).toBe("eachEntry");
+  expect(read("那效果终止。","那效果终止。另有条件。")).toBeUndefined();
+  expect(read("目标倒地","目标倒地或迟缓")).toBeUndefined();
+  expect(read("使用爪击。如果","使用未知攻击。如果")).toBeUndefined();
+  expect(read("首次进入","第二次进入")).toBeUndefined();
+  move.throughEnemies=false;
+  expect(powerEntry(power,actor.attacks).kind).toBe("review");
+});
+it("大型棋子同时进入两个敌人空间，按目标去重；保持重叠不触发，每次模式离开后可再进入",()=>{
+  const {actor,move}=route("幼年白龙");
+  const mover={...actor,pos:{x:2,y:3}};
+  const b=card("人类守卫","b",3),c=card("人类守卫","c",3,4);
+  const units=[mover,{...b,cid:"ally",team:actor.team},{...b,cid:"dead",hp:0},b,c];
+  const start:Journey={limit:6,spent:3,attempts:[],attacked:false};
+  const first=nextEntry(move,start,mover,actor.pos!,1,units)!;
+  const second=nextEntry(move,first,mover,actor.pos!,1,units)!;
+  expect(second.entries).toEqual([{step:1,cid:"b"},{step:1,cid:"c"}]);
+  expect(nextEntry(move,second,mover,actor.pos!,5,units)).toBeUndefined();
+  move.timing="eachEntry";
+  expect(nextEntry(move,second,mover,actor.pos!,1,units)).toBeUndefined();
+  expect(nextEntry(move,second,{...actor,pos:{x:3,y:3}},mover.pos,2,units)).toBeUndefined();
+  expect(nextEntry(move,second,mover,actor.pos!,5,units)?.entries.at(-1)).toEqual({step:5,cid:"b"});
+});
+it("进入途中只可攻击该敌人，放弃或未命中不倒地；版本 5 恢复剩余路段、扣次与同骰结果",()=>{
+  const {actor,power,move}=route("幼年白龙");
+  const b=card("人类守卫","b",3),c=card("人类守卫","c",4,4);
+  const start=actor.pos!,pos={x:2,y:3};
+  const mover={...actor,pos,actionBudget:powerAction(actor,power,true)!.budget!};
+  const units=[mover,b,c];
+  const remaining=[3,4,5].map(x=>({x,y:3}));
+  const journey=nextEntry(move,{limit:6,spent:4,attempts:[],attacked:false},mover,start,1,units)!;
+  const stop:MoveStop={journey,start,path:[pos],remaining,key:move.attacks[0].key,zones:[],auras:[]};
+  const record:PowerRecord={id:"run",key:power.key,actor:"a",outcome:"declared",targets:[],charges:[],
+    moment:{encounter:"e",branch:"b",version:1,round:1,phase:"action",active:"a"}};
+  const unit:UndoUnit={id:1,round:1,label:"移动",before:{a:actor,b},powerRecord:record};
+  const scene={units,cols:18,rows:10,walls:new Set<string>(),enforce:true,noMod:false,manual:false,inputDice:true};
+  const {action}=startExtra({record,events:[],stop},scene);
+  expect(action.steps.at(-1)?.kind).toBe("moveAttack");
+  expect(extraPrompt(action)?.targets.map(t=>t.id)).toEqual(["b"]);
+  expect(answerExtra(action,scene,"decline").changes).toEqual([]);
+  expect(answerExtra(action,scene,{target:"b",input:{d20:1}}).changes.find(x=>x.cid==="b")?.conditions??[]).toEqual([]);
+  const auto=defaultAuto();
+  auto.trigger.oppResolve=false;
+  const saved:PowerPause={version:5,unit,action,auto,draft:{target:"b",d20:"15",damage:"10"},frame:{rangeText:"",forced:false}};
+  const snapshot={version:1,round:1,turnIndex:0,turnOrder:["a"],phase:"action",combatants:units,map:{cols:18,rows:10},obstacles:[] as string[]};
+  const read=()=>readPowerPause(JSON.parse(JSON.stringify(saved)),snapshot,[],auto);
+  const loaded=read();
+  if(loaded?.kind!=="moveStop") throw Error("进入攻击未恢复");
+  expect(loaded.stop.remaining).toEqual(remaining);
+  expect(left(move,loaded.stop.journey)).toBe(2);
+  const play=(a:typeof action)=>answerExtra(a,scene,{target:"b",input:{d20:15,damage:10}}).changes;
+  expect(play(loaded.action)).toEqual(play(action));
+  const hit=play(action).find(x=>x.cid==="b")!;
+  expect(hit).toMatchObject({hp:b.hp-10,conditions:["prone"]});
+  expect(restoreCombatants([{...mover,pos:remaining.at(-1)!},hit],new Map(Object.entries(unit.before)),new Map())).toEqual([actor,b]);
+  snapshot.obstacles.push("4,3");
+  expect(read()).toBeNull();
+  snapshot.obstacles.pop();
+  action.input.stop!.remaining!.pop();
+  expect(read()).toBeNull();
 });
 it("只绑定完整句，改为移动结束后触发时不得续走，含未知条件或坏引用交 DM",()=>{
   const entry=entries.find(c=>c.name==="费尔伯格猎人")!;
