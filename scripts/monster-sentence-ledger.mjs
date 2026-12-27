@@ -17,7 +17,7 @@ const read = path => JSON.parse(dataRef ? git('show', dataRef + ':' + path) : fs
 const BOOKS = new Set(['MM', 'MM2', 'MM3'])
 
 function row(meta, power) {
-  return { ...meta, power: power.name, ...scoreResource(power), coverage: power.coverage ?? 'undefined',
+  return { ...meta, power: power.name, ...scoreResource(power, meta.card), coverage: power.coverage ?? 'undefined',
     key: power.key, specs: (power.effectSpecs ?? []).map(s => s.kind), unparsed: power.unparsed?.length ?? 0 }
 }
 

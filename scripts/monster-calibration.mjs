@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import assert from 'node:assert/strict'
 import { loadParsers } from './resource-parsers.mjs'
-import { scoreResource } from './monster-resource-score.mjs'
+import { scoreAtCalibration, scoreResource } from './monster-resource-score.mjs'
 
 const sources = new Set(['MM', 'MM2', 'MM3'])
 const cards = JSON.parse(fs.readFileSync('public/data/creature.json', 'utf8')).filter(c => sources.has(c.source))
@@ -50,7 +50,7 @@ for (const c of cards) {
     const key = JSON.stringify([c.id, p.key])
     assert(p.key && !keys.has(key), key)
     keys.add(key)
-    const s = scoreResource(p)
+    const s = scoreAtCalibration(p)
     groups[stratum(p, s)].pool.push({ c, p, s, attacks })
   }
 }
@@ -170,4 +170,7 @@ if (mode === '--json') {
       r.s.ratio - (r.actual === '部分' ? fraction : Number(r.actual === '完整'))))
   }
   console.log('所有部分按中点', estimate(r => r.s.ratio - tiers.indexOf(r.actual) / 2))
+  // 原权重只适用于补证前的分层。固定原样本对照现分，不将旧估计套用到新总体。
+  const changed = sample.filter(r => scoreResource(r.p, cards.find(c => c.id === r.card).name).ratio !== r.s.ratio)
+  console.log('以上为首次抽验。按现口径同批变分', changed.length, changed.map(r => r.id).join(' '))
 }

@@ -20,6 +20,19 @@ it('十条各完成十分之一合计一条',()=>{
   const s=score({coverage:'partial',attack:5,effectSpecs:Array(9).fill(manual)})
   expect(s.ratio*10).toBe(1)
 })
+it('灵气标记、默认目标和人工提示都不计本体，任一分句未识别则整项不补分',()=>{
+  const aura={kind:'aura',aura:true,coverage:'fully',range:'灵气1',target:'一个生物'}
+  for(const effectText of [undefined,'进入该灵气。','在该灵气内的敌人虚弱并受到未知效果。']) {
+    expect(score({...aura,effectText})).toMatchObject({ratio:0,unverified:true,
+      auraEvidence:{mode:'manual',missing:['触发时点','目标关系','效果']}})
+  }
+  expect(score({aura:true})).toMatchObject({ratio:0,auraEvidence:{mode:'inactive'}})
+  expect(score({...aura,effectText:'在该灵气内的生物虚弱。'})).toMatchObject({
+    ratio:0,auraEvidence:{mode:'auto',missing:['目标关系']}})
+  const power={...aura,effectText:'在该灵气内的敌人虚弱。'}
+  expect(score({...power,coverage:'partial',unparsed:['待裁决']})).toMatchObject({okParts:1,parts:2})
+  expect(score({...power,usageReview:true})).toMatchObject({ratio:0,review:'使用限制'})
+})
 it('MM1 幼年白龙的本能狂暴以 movingAttack 计本体，保留待裁决部分',()=>{
   const cards=JSON.parse(readFileSync(new URL('../public/data/creature.json',import.meta.url),'utf8'))
   const card=cards.find(c=>c.source==='MM' && c.name==='幼年白龙')
@@ -34,7 +47,7 @@ it('只核对三册资源，逐条验证计分、分档及真实卡案例',()=>{
   const powers=read('powers').monsters
   const results=new Map()
   for(const c of cards) for(const p of powers[c.id]?.attacks??[]){
-    const s=score(p)
+    const s=score(p,c.name)
     if(s.parts<1 || s.okParts<0 || s.okParts>s.parts ||
        (s.ratio===1 && p.coverage!=='fully') ||
        s.tier!==(s.ratio===0?'人工':s.ratio===1?'完整':'部分')) throw Error(p.key)
