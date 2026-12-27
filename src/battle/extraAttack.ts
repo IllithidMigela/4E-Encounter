@@ -8,13 +8,14 @@ import type {PowerCharge,PowerRecord} from "./declaration";
 import {attackOptions,rollIdentity,strike,type DiceInput,type ExtraScene} from "./extraStrike";
 import type {DamageReceipt} from "./quickDamage";
 import {applyResponses,attackResponses,resolveTurnResponse,responseName,reviewResponse,type ResponseEvent} from "./turnResponse";
+import {stopMatch,type MoveStop} from "./movingAttack";
 
-export type ExtraRoot={record:PowerRecord; events:ResponseEvent[]; parent?:AttackResolution};
+export type ExtraRoot={record:PowerRecord; stop?:MoveStop; events:ResponseEvent[]; parent?:AttackResolution};
 export type ExtraChoice = "decline" | "review" | {target:string; input?:DiceInput};
 type Answer={step:string; choice:ExtraChoice; rolls:RollEvent[][]};
 type Decision={
   holder:string; key:string; title:string; source:string; targets:{id:string;name:string}[];
-  reason?:string; inputDice:boolean;
+  reason?:string; inputDice:boolean; basis?:string;
 };
 type Result={events:ResponseEvent[]} | {target:string; attacks:{hit:boolean;damage:number}[]} | {finished:true};
 export type ExtraAction=Action<ExtraRoot & {answers:Answer[]},Decision,PowerCharge,Result>;
@@ -45,15 +46,15 @@ function replayDice(branches:RollBranch[],parent:AttackResolution|undefined,key:
  * 恢复或回答时先用已确认的答案重走到同一暂停点，核对父子编号和选项。重走绝不掷新骰。
  */
 function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:ExtraChoice;branches:RollBranch[]}) {
-  const {record,events,parent}=root;
+  const {record,events,parent,stop}=root;
   const {adjustments:_draft,...settled}=parent??{};
-  const input=snapshotData<ExtraAction["input"]>({record,events,parent:parent?settled as AttackResolution:undefined,answers:[]});
+  const input=snapshotData<ExtraAction["input"]>({record,events,stop,parent:parent?settled as AttackResolution:undefined,answers:[]});
   let action=startAction<ExtraAction["input"],Decision,PowerCharge,Result>({
-    id:record.id,rootKind:"attack",actor:record.actor,targets:[...record.targets],
-    rule:{id:record.key,revision:JSON.stringify(parent?.attack??record.key)},inputVersion:record.moment.version,
+    id:record.id,rootKind:stop?"move":"attack",actor:record.actor,targets:[...record.targets],
+    rule:{id:record.key,revision:JSON.stringify(stop??parent?.attack??record.key)},inputVersion:record.moment.version,
     paid:snapshotData(record.charges),reserved:[],eligible:[],diceRefs:parent?.dice?.map(d=>d.id)??[],input,
   });
-  action=completeStep(pushStep(action,"damage","damage"),"damage",{status:"success",value:{events:input.events}});
+  if (!stop) action=completeStep(pushStep(action,"damage","damage"),"damage",{status:"success",value:{events:input.events}});
   const field=new Map(scene.units.map(c=>[c.cid,c]));
   const logs:ExtraLog[]=[],receipts:DamageReceipt[]=[],emitted:ResponseEvent[]=[];
   let serial=0,choice=resume?.choice;
@@ -67,21 +68,25 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
     action.input.answers.push(answer);
     return {known,decision,answer};
   }
-  function visit(batch:ResponseEvent[]):boolean {
+  const moving=stop && stopMatch(record,field.get(record.actor)!,stop);
+  function visit(batch:(ResponseEvent|{type:"moveStop";cid:string})[]):boolean {
     for (const [index,event] of batch.entries()) {
       const occurrence=JSON.stringify([record.id,currentStep(action).id,index]);
-      const options=attackResponses(event,field,occurrence);
+      const offers=()=>event.type==="moveStop"?[moving!]:attackResponses(event,field,occurrence);
+      const options=offers();
       for (const option of options) {
         const {holderId,power}=option;
         // 同一事件的前项可能已经用掉额度、消灭目标或改变条件。
-        const hit=attackResponses(event,field,occurrence).find(h=>h.holderId===holderId && h.power===power);
+        const hit=offers().find(h=>h.holderId===holderId && h.power===power);
         if (!hit) continue;
         const holder=field.get(holderId)!, actor=field.get(event.cid)!;
         const step="extra-"+(++serial);
         const source="source" in event && event.source ? field.get(event.source) : undefined;
         const participants=[...new Set([holder,actor,...(source?[source]:[])])];
         const hidden=participants.some(c=>c.rosterHidden);
-        const offer="reason" in hit ? {reason:hit.reason} : attackOptions(hit,field,scene,record.moment.active);
+        const atStop="stop" in hit;
+        const offer="reason" in hit ? {reason:hit.reason} : attackOptions(hit,field,scene,record.moment.active)
+          ?? (atStop?{reason:"没有合法目标或引用攻击可用次数不足"}:undefined);
         if (!offer) {
           action=completeStep(pushStep(action,step,"extraAttack"),step,{status:"noOptions"});
           continue;
@@ -97,16 +102,17 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
           title:mask?"【隐藏特性】":holder.name+"【"+power.name+"】"+(offer.ref?" → "+offer.ref.name:""),
           source:mask?"请 DM 核对隐藏条目":power.effectText+(offer.prelude?" "+offer.ref?.effectText:""),
           targets:targets.map(t=>({id:t.cid,name:responseName(t)})),
-          reason,inputDice:!!scene.inputDice,
+          reason,inputDice:!!scene.inputDice,...(atStop?{basis:hit.basis}:{}),
         });
         action.eligible.push({actor:holderId,key:power.key});
-        action=pushStep(action,step,"extraAttack",prompt);
-        const ask=!!reason || targets.length!==1 || scene.manual || scene.inputDice || (offer.ref?.attack!=null &&
+        action=pushStep(action,step,atStop?"moveAttack":"extraAttack",prompt);
+        const ask=atStop || !!reason || targets.length!==1 || scene.manual || scene.inputDice || (offer.ref?.attack!=null &&
           "rule" in hit && hit.rule.action==="immediate");
         const answerAtStep=readDecision(step,ask?undefined:targets[0].cid);
         if (!answerAtStep) return false;
         const {known,decision,answer}=answerAtStep;
         if (decision==="decline") {
+          if (atStop) logs.push({text:"放弃停点攻击 · "+hit.basis,tone:"normal"});
           action=cancelStep(action,step);
           continue;
         }
@@ -118,19 +124,23 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
           continue;
         }
         const target=targets.find(c=>c.cid===decision.target);
-        if (!target || blocked || !offer.ref || !offer.cost || !("rule" in hit)) throw Error("额外攻击目标无效");
+        if (!target || blocked || !offer.ref || !offer.cost || "reason" in hit) throw Error("额外攻击目标无效");
         const {ref,cost}=offer;
         const dice=decision.input;
         if (dice && (!Number.isSafeInteger(dice.d20) || dice.d20<1 || dice.d20>20 ||
             (dice.damage!=null && (!Number.isSafeInteger(dice.damage)||dice.damage<0)))) throw Error("手填骰值无效");
-        const triggered=resolveTurnResponse(hit,field,hit.attack);
-        if (!triggered) throw Error("额外攻击资格已失效");
-        for (const c of triggered.writes) field.set(c.cid,c);
-        const owner=field.get(holderId)!;
-        const history=owner.turnResponseHistory![power.key];
         const masked=hidden || !!target.rosterHidden;
-        history.participants=[...new Set([...participants.map(c=>c.cid),target.cid])];
-        history.hidden=masked;
+        let occurrenceCount=1;
+        if (!atStop) {
+          const triggered=resolveTurnResponse(hit,field,hit.attack);
+          if (!triggered) throw Error("额外攻击资格已失效");
+          for (const c of triggered.writes) field.set(c.cid,c);
+          const history=field.get(holderId)!.turnResponseHistory![power.key];
+          history.participants=[...new Set([...participants.map(c=>c.cid),target.cid])];
+          history.hidden=masked;
+          occurrenceCount=history.count;
+        }
+        const owner=field.get(holderId)!;
         field.set(holderId,{...owner,powerUses:cost.uses,actionBudget:cost.budget});
         action.paid.push(...cost.charges);
         const attacks:{hit:boolean;damage:number}[]=[];
@@ -150,9 +160,9 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
               r.reviews.map(review=>review.text).join("；");
             reviews.push(detail+" · 受伤响应待 DM 裁决，仅结算本次攻击，未写入附加响应");
           }
-          const count="第 "+history.count+" 次"+(hit.attack.maxAttacks?" · 第 "+(i+1)+" 击":"");
+          const count="第 "+occurrenceCount+" 次"+(hit.attack.maxAttacks?" · 第 "+(i+1)+" 击":"");
           const label=masked?"【隐藏特性】":holder.name+"【"+power.name+"】→ "+target.name+"【"+ref.name+"】";
-          logs.push({text:label+" 额外攻击"+count+" · "+r.text+(masked?"":"。原文「"+power.effectText+"」"),
+          logs.push({text:label+(atStop?" 停点攻击 · "+hit.basis:" 额外攻击"+count)+" · "+r.text+(masked?"":"。原文「"+power.effectText+"」"),
             tone:r.hit?"hit":"miss",...(masked?{}:{actorId:holderId,power:ref.name,targetIds:[target.cid],dice:r.rolls})});
           for (const e of r.events) {
             emitted.push(e);
@@ -183,7 +193,7 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
     }
     return true;
   }
-  const finished=visit(input.events);
+  const finished=visit(moving?[moving.event]:input.events);
   if (choice || answers.length>action.input.answers.length) throw Error("额外攻击回答已过期");
   if (finished) action=completeStep(action,action.id,{status:"success",value:{finished:true}});
   return {action,changes:scene.units.flatMap(c=>field.get(c.cid)===c?[]:[field.get(c.cid)!]),logs,receipts,events:emitted};

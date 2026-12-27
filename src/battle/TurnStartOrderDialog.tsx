@@ -14,21 +14,25 @@ function ResponseFrame({title,sub,children}:{title:string;sub:string;children:Re
   </div>;
 }
 
-export function ExtraAttackPanel({action,draft,edit,decide,discard,pause,pauseBlocked}:{
+/** 触发攻击、移动停点及其嵌套响应共享目标、骰值、暂停与放弃操作。 */
+export function AttackDecisionPanel({action,draft,edit,decide,discard,pause,pauseBlocked}:{
   action:ExtraAction; draft:ExtraDraft; edit:(next:ExtraDraft)=>void; decide:(choice:ExtraChoice)=>void;
   discard?:()=>void; pause?:()=>Promise<boolean>; pauseBlocked?:string;
 }){
   const [error,setError]=useState("");
   const prompt=extraPrompt(action)!;
+  const atStop=action.steps.at(-1)?.kind==="moveAttack";
+  const label=atStop?"停点攻击":"额外攻击";
   const target=draft.target??(prompt.targets.length===1?prompt.targets[0].id:undefined);
   const dice=prompt.inputDice;
   const valid=!dice || (/^([1-9]|1[0-9]|20)$/.test(draft.d20) && (!draft.damage || /^\d{1,6}$/.test(draft.damage)));
-  return <ResponseFrame title="触发裁决 · 额外攻击" sub={prompt.title}>
+  return <ResponseFrame title={atStop?"移动裁决 · 停点攻击":"触发裁决 · 额外攻击"} sub={prompt.title}>
     <div style={{overflowY:"auto",padding:"0 18px",overflowWrap:"anywhere"}}>
       <p>{prompt.source}</p>
+      {prompt.basis && <p><strong>{prompt.basis}</strong>（手填基础伤害，自动计入加值）</p>}
       {prompt.reason && <p role="status">待 DM 裁决 · {prompt.reason}</p>}
       {!!prompt.targets.length && <>
-        <strong>这次额外攻击打谁？</strong>
+        <strong>这次{label}打谁？</strong>
         {prompt.targets.map((t,i)=><label key={t.id} style={{display:"flex",gap:8,padding:"10px 0",alignItems:"center"}}>
           <input type="radio" name="extra-target" checked={t.id===target} onChange={()=>edit({...draft,target:t.id})}/>
           {t.name==="隐藏单位"?"隐藏单位 "+(i+1):t.name}
@@ -47,14 +51,16 @@ export function ExtraAttackPanel({action,draft,edit,decide,discard,pause,pauseBl
       {pause && <button className="es-btn-cancel" onClick={async()=>{if (!await pause()) setError("未能保存，请在当前窗口继续。")}}>保存并暂停</button>}
       {discard && <button className="es-btn-cancel" onClick={discard}>整笔放弃</button>}
       <button className="es-btn-cancel" onClick={()=>decide("decline")}>
-        {action.steps.at(-1)?.kind==="review"?"放弃此项响应":"放弃这次额外攻击"}</button>
+        {action.steps.at(-1)?.kind==="review"?"放弃此项响应":"放弃这次"+label}</button>
       {prompt.targets.length ? <button className="es-btn-apply" disabled={!target || !valid}
         onClick={()=>decide({target:target!,input:dice?{d20:+draft.d20,damage:draft.damage?+draft.damage:undefined}:undefined})}>
-        {prompt.reason?"已裁决，结算攻击":"结算额外攻击"}</button> :
+        {prompt.reason?"已裁决，结算攻击":"结算"+label}</button> :
         <button className="es-btn-apply" onClick={()=>decide("review")}>交由 DM 处理</button>}
     </div>
   </ResponseFrame>;
 }
+
+export {AttackDecisionPanel as ExtraAttackPanel};
 
 export default function TurnStartOrderDialog({prompt,onChoose}:{
   prompt: PhasePrompt; onChoose: (choice:PhaseChoice)=>void;

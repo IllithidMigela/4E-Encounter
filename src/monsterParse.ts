@@ -7,6 +7,7 @@ import { DAMAGE_TYPE_ZH } from "./types.ts";
 import { readAura } from "./battle/auraSpec.ts";
 import { completeAuraRange, readStatRule, type AuraReference } from "./battle/statRules.ts";
 import { plainReference } from "./monsterReference.ts";
+import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
 import { bindAttackResponses } from "./battle/readAttackResponse.ts";
 
 export interface Entry {
@@ -1894,6 +1895,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       a.unparsed=[a.effectText];
     }
   }
+  bindMovingAttacks(stats.attacks,entry.name,entry.sourceText);
   bindAttackResponses(stats.attacks,entry.name,html);
   const regen = cardRegeneration(stats.attacks);
   if (regen) stats.regeneration = regen;

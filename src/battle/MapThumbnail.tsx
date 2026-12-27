@@ -22,6 +22,7 @@ interface Props {
   height: number;
   /** 点击缩略图（通常进入进行阶段） */
   onClick?: () => void;
+  route?: {path:{x:number;y:number}[]; pick:(x:number,y:number)=>void};
 }
 
 /** 一组 "x,y" 格渲染为指定 class 的覆盖层（复用主地图地形样式，均为绝对定位） */
@@ -33,7 +34,7 @@ function overlays(set: Set<string>, cls: string, prefix: string) {
   });
 }
 
-export default function MapThumbnail({ cols, rows, combatants, obstacles, difficult, fog, water, chasm, traps, width, height, onClick }: Props) {
+export default function MapThumbnail({ cols, rows, combatants, obstacles, difficult, fog, water, chasm, traps, width, height, onClick, route }: Props) {
   // 在固定容器内等比缩放（仅缩小，不放大），transform-origin 居中
   const scale = Math.min(1, width / (cols * CELL), height / (rows * CELL));
   const w = cols * CELL;
@@ -54,7 +55,7 @@ export default function MapThumbnail({ cols, rows, combatants, obstacles, diffic
       <div
         className="es-tn-grid"
         style={{
-          width: w,
+          flexShrink:route?0:undefined,width: w,
           height: h,
           transform: `scale(${scale})`,
           transformOrigin: "center",
@@ -63,6 +64,8 @@ export default function MapThumbnail({ cols, rows, combatants, obstacles, diffic
         }}
       >
         {cells}
+        {route?.path.map(({x,y},i)=><div key={i} style={{position:"absolute",left:x*CELL,top:y*CELL,
+          width:CELL,height:CELL,background:"#256775",color:"white",textAlign:"center",zIndex:4}}>{i+1}</div>)}
         {overlays(obstacles, "es-obstacle", "o")}
         {overlays(difficult, "es-difficult", "d")}
         {fogCells}
@@ -90,6 +93,10 @@ export default function MapThumbnail({ cols, rows, combatants, obstacles, diffic
             </div>
           ) : null,
         )}
+        {route && <div style={{position:"absolute",inset:0,zIndex:5,cursor:"crosshair"}} onClick={e=>{
+          const rect=e.currentTarget.getBoundingClientRect();
+          route.pick(Math.floor((e.clientX-rect.left)*cols/rect.width),Math.floor((e.clientY-rect.top)*rows/rect.height));
+        }}/>}
       </div>
     </div>
   );

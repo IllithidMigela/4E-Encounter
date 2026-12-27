@@ -1,0 +1,62 @@
+import {useState} from "react";
+import {isDead,type Point} from "../engine";
+import type {AttackOption,Combatant} from "../types";
+import MapThumbnail from "./MapThumbnail";
+import {left,modeName,skipReason,type Journey} from "./movingAttack";
+import {planSegment,type MoveField} from "./selfMove";
+import {relationOf,responseName} from "./turnResponse";
+
+export type Waypoint={dest?:Point; key?:string; target?:string};
+export default function MoveStopDialog({actor,power,journey,field,started,submit,close}:{
+  actor:Combatant;power:AttackOption;journey:Journey;field:MoveField;started:boolean;
+  submit:(choice:Waypoint)=>void;close:()=>void;
+}) {
+  const move=power.movingAttack!;
+  const remaining=left(move,journey);
+  const [dest,setDest]=useState<Point>();
+  const [key,setKey]=useState(journey.preferred??move.attacks[0].key);
+  const units=new Map(field.combatants.map(c=>[c.cid,c]));
+  const targets=field.combatants.filter(c=>c.pos && !isDead(c) && move.attacks.some(a=>a.target===relationOf(actor,c,units)));
+  const [target,setTarget]=useState(journey.target??targets[0]?.cid);
+  const scoped=move.avoidOA==="target";
+  const plan=dest && planSegment(actor,move.mode,remaining,dest,field,move.throughEnemies);
+  const ref=actor.attacks.find(a=>a.key===key);
+  const pos=actor.pos!;
+  const distance=journey.limit;
+  const width=field.cols*20+6,height=field.rows*20+6;
+  return <div className="es-overlay" style={{zIndex:390}}>
+    <section role="dialog" aria-modal="true" aria-label="分段移动" className="es-dialog"
+      style={{width:"min(94vw,760px)",maxHeight:"94vh",overflow:"auto",padding:18}}>
+      <strong className="es-dialog-title">{responseName(actor)} · {actor.rosterHidden?"隐藏威能":power.name}</strong>
+      <p>{modeName[move.mode]} · 当前位置 ({pos.x+1},{pos.y+1}) · 剩余 {remaining}/{distance} 格 · 已被借机 {journey.attempts.length} 次</p>
+      {scoped && <label>宣告目标 <select disabled={started} value={target} onChange={e=>setTarget(e.target.value)}>
+        {targets.map(c=><option value={c.cid} key={c.cid}>{responseName(c)} ({c.pos!.x+1},{c.pos!.y+1})</option>)}
+      </select> </label>}
+      <span>{[skipReason(move),move.throughEnemies?"可穿过敌人空间":""].filter(Boolean).join(" · ")}</span>
+      {remaining>0 && <>
+        <p>点选本段落点（大型棋子以左上格定位），确认后逐格移动。{journey.attacked?"可提前结束。":"到位后可再选下一段或在此停下攻击。"}</p>
+        <div style={{maxHeight:"42vh",overflow:"auto"}}>
+          <div style={{width,margin:"auto"}}>
+            <MapThumbnail {...field} width={width} height={height}
+              route={{pick:(x,y)=>setDest({x,y}),path:plan && typeof plan!=="string"?plan.path:[]}}/>
+          </div>
+        </div>
+        <div role="status" style={{marginBlock:12}}>
+          {dest && "落点 ("+(dest.x+1)+","+(dest.y+1)+") · "}
+          {typeof plan==="string"?plan:plan?"消耗 "+plan.cost+" 格":"请选择落点"}
+        </div>
+      </>}
+      {!journey.attacked && <label>攻击方式 <select value={key} onChange={e=>setKey(e.target.value)}>
+        {move.attacks.map(a=><option key={a.key} value={a.key}>{actor.rosterHidden?"隐藏攻击":actor.attacks.find(p=>p.key===a.key)?.name}</option>)}
+      </select> {ref?.range}</label>}
+      <div className="es-dialog-actions" style={{flexWrap:"wrap",marginTop:12}}>
+        <button className="es-btn-cancel" onClick={close}>{started?(journey.attacked?"结束移动":"结束并放弃攻击"):"取消"}</button>
+        {!journey.attacked && <button className="es-btn-apply" disabled={scoped && !target}
+          onClick={()=>submit({key,target:scoped?target:undefined})}>
+          {move.timing==="after"?"结束移动并攻击":"在此停下攻击"}</button>}
+        {remaining>0 && <button className="es-btn-apply" disabled={!plan || typeof plan==="string" || (scoped && !target)}
+          onClick={()=>submit({dest,key,target:scoped?target:undefined})}>{journey.attacked?"继续移动":"移动到此"}</button>}
+      </div>
+    </section>
+  </div>;
+}

@@ -1,6 +1,7 @@
 import { planAttack } from "../attackPlan";
 import { parseRange } from "../engine";
 import type { AttackOption, Combatant } from "../types";
+import {validMovingAttack} from "./movingAttack";
 import { maxActionsPerTurn } from "./conditionRules";
 import type { PowerDeclarations } from "./declaration";
 import { actionSlotOf, freshActionBudget, spendAction } from "./resolve";
@@ -8,6 +9,12 @@ import { actionSlotOf, freshActionBudget, spendAction } from "./resolve";
 /** 保留原威能的身份和费用。内部 segRefs 只由结算面板按最终目标数生成。 */
 export function powerEntry(attack: AttackOption, attacks: AttackOption[]) {
   if (attack.attack !== null || attack.attackVar) return {kind:"attack", attack} as const;
+  if (attack.movingAttack) {
+    if (!attack.usageReview && !attack.trigger && !attack.triggerAction &&
+        ["standard","minor","move","free"].includes(attack.kind) && validMovingAttack(attack,attacks))
+      return {kind:"movingAttack",move:attack.movingAttack} as const;
+    return {kind:"review",reason:"请核对移动条件和引用攻击。"} as const;
+  }
   if (attack.selfMove && !attack.usageReview && !attack.trigger && !attack.triggerAction &&
       !attack.roundLimit && !attack.multiRefs && (attack.kind==="minor" || attack.kind==="move"))
     return {kind:"selfMove", move:attack.selfMove} as const;

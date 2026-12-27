@@ -10,7 +10,9 @@ import {BranchHistory} from "./battle/BranchHistory";
 import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
 import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
-import { planSelfMove } from "./battle/selfMove";
+import MoveStopDialog,{type Waypoint} from "./battle/MoveStopDialog";
+import {countAttempts,leavingOA,left,modeName,moveLimit,skipReason,type Journey,type MoveStop} from "./battle/movingAttack";
+import { planSegment,planSelfMove } from "./battle/selfMove";
 import { beginPowerUse, powerAction, powerEntry, triggeredCost } from "./battle/powerEntry";
 import {forkTimeline,readBranches,replayableAttack,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
@@ -112,14 +114,14 @@ import { applyResponses, damageResponseEvents, isAttackResponse, responseName, r
 import { undoKey } from "./battle/undoKey";
 import { restoreCombatants, snapshotBefore } from "./battle/combatantUndo";
 import { diagnosticSnapshot, restoreDiagnostics, logEvt, resetDiagLog } from "./diagLog";
-import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, hitReactionDetect, applyOaDamage, opportunityLabel } from "./battle/triggers";
+import { specsToApplyTarget, detectPowerOA, zoneEnterDetect, hitReactionDetect, applyOaDamage, opportunityLabel } from "./battle/triggers";
 import { applyAuraHit, planAuraEntry, auraEnterDetect, auraCheckView, masterAuraDamage, withoutExpiredAuras } from "./battle/auraRunner";
 import { applyBoundary, planBoundary, resolveDeathSave } from "./app/turnBoundary";
 import { effectText } from "./battle/effectiveStats";
 import SurpriseDialog from "./battle/SurpriseDialog";
 import ManualInitiativeDialog from "./battle/ManualInitiativeDialog";
 import type { ManualInitValue } from "./battle/ManualInitiativeDialog";
-import TurnStartOrderDialog, {ExtraAttackPanel} from "./battle/TurnStartOrderDialog";
+import TurnStartOrderDialog, {AttackDecisionPanel} from "./battle/TurnStartOrderDialog";
 import { arrange, type PhaseChoice, type PhasePrompt } from "./battle/phaseOrder";
 import EncounterTitle from "./battle/EncounterTitle";
 import AppShell from "./main-shell/AppShell";
@@ -453,6 +455,9 @@ interface PendingNotice {
 
 /** 逐格移动会话：移动被触发点（借机/区域/灵气裁决）暂停时保存剩余路径。 */
 interface MoveSession {
+  journey?:Journey;
+  stopKey?:string;
+  rangedChoice?:ExtraChoice;
   charge?:{targetId:string;attack:AttackOption};
   mover: Combatant;
   remaining: Point[];
@@ -3030,6 +3035,8 @@ export default function App() {
     pushLog,beginUndo,snapBefore,patchCombatant,writeEconomy,setCombatantPos,applyEnterSideEffects,pushTurnLog,commitUndo]);
 
   const moveSessionRef = useRef<MoveSession | null>(null);
+  const [waypoint,setWaypoint]=useState<{cid:string;power:AttackOption;journey:Journey}|null>(null);
+  const [atStop,setAtStop]=useState<MoveSession|null>(null);
   const runMoveSessionRef = useRef<() => void>(() => {});
 
   const placeSelfMove = useCallback((intent:NonNullable<typeof teleportMode>, actor:Combatant, dest:Point)=>{
@@ -3339,6 +3346,11 @@ export default function App() {
       moveSessionRef.current = null;
       setPendingOA(null);
       setMovePreview(null);
+      if (s.journey && undoRef.current?.powerRecord) {
+        undoRef.current.powerRecord.outcome=stopped || aborted?"interrupted":"resolved";
+        setWaypoint(null);
+        setAtStop(null);
+      }
       if (finalPos && (s.traveled.length > 0 || stopped)) {
         battleBus.emit({ type: "move", cid: mover.cid, from: s.startPos, to: finalPos, forced: false, path: s.traveled, shift: s.opts.shift ?? false });
         const text =
@@ -3348,7 +3360,10 @@ export default function App() {
         const power = s.opts.power;
         if (power) {
           const path = s.traveled.map(p=>"("+(p.x+1)+","+(p.y+1)+")").join(" → ");
-          pushTurnLog(mover.name+" · 【"+power.name+"】快步 "+s.traveled.length+" 格至 "+path+(aborted?"（中止）":"。"),
+          const mode=power.movingAttack?.mode??"shift";
+          const dist=mode==="teleport"?s.journey?.spent:s.traveled.length;
+          pushTurnLog(responseName(mover)+" · 【"+(mover.rosterHidden?"隐藏威能":power.name)+"】"+modeName[mode]+" "+dist+
+            " 格"+(path?"至 "+path:"")+(stopped || aborted?"（中止）":"。"),
             "normal","action",mover.cid,{act:power.kind,power:power.name,targetIds:[mover.cid]});
         } else pushTurnLog(text, "normal", "action", mover.cid, { act: "move" });
       }
@@ -3404,7 +3419,8 @@ export default function App() {
           { actorId: r.provoker.enemyCid, targetIds: [next.cid], dice:r.rolls },
         );
       }
-      moveSessionRef.current = { ...s, mover: next, oaChecked: true, needsResync: true };
+      moveSessionRef.current = { ...s, mover: next, oaChecked: true, needsResync: true,
+        journey:s.journey && !s.rangedChoice?countAttempts(s.journey,results):s.journey };
       finishResponses(notes,()=>{
         writeResponses(changed);
         if (next.hp <= 0) finalizeMoveSession(true);
@@ -3431,7 +3447,7 @@ export default function App() {
       }
       const to = s.remaining[0];
       if (!s.oaChecked && settings.auto.trigger.oppDetect && !s.opts.shift) {
-        const plan = filterTriggersByEconomy(detectMoveOA(mover, [to], ctx), "opportunity");
+        const plan = filterTriggersByEconomy(leavingOA(mover,to,ctx,s.opts.power?.movingAttack,s.journey?.target), "opportunity");
         if (plan.length) {
           logEvt("op",mover.name+" 离开 "+(from.x+1)+","+(from.y+1)+"，借机候选 "+plan.map(p=>{
             const c=combatants.find(t=>t.cid===p.enemyCid);
@@ -3461,7 +3477,13 @@ export default function App() {
         return;
       }
     }
-    if (s) finalizeMoveSession(false);
+    if (s?.journey && s.opts.power?.movingAttack) {
+      const power=s.opts.power;
+      if (s.stopKey) setAtStop(s);
+      else if (!s.journey.attacked || left(power.movingAttack!,s.journey)>0)
+        setWaypoint({cid:s.mover.cid,power,journey:s.journey});
+      else finalizeMoveSession(false);
+    } else if (s) finalizeMoveSession(false);
   }, [combatants, checkCombatants, mapCols, mapRows, obstacles, settings.manualMode, settings.auto.trigger.oppDetect, filterTriggersByEconomy, resumeMoveAfterOA, setCombatantPos, applyEnterSideEffects, enqueueNotices, finalizeMoveSession,pushLog]);
 
   useEffect(() => {
@@ -3474,6 +3496,10 @@ export default function App() {
     if (!s?.needsResync) return;
     if (pendingOA || startOrderPrompt || notices.length > 0) return;
     const latest = combatants.find((c) => c.cid === s.mover.cid);
+    if(s.journey && (!latest?.pos || latest.hp<=0 || !canAct(latest).ok ||
+       (s.remaining.length && s.opts.power?.movingAttack?.mode!=="teleport" && !canMove(latest).ok))){
+      finalizeMoveSession(true);return;
+    }
     if(s.charge && (!latest?.pos || latest.hp<=0 || !canAct(latest).ok || (s.remaining.length && !canMove(latest).ok))){
       finalizeMoveSession(true);return;
     }
@@ -3483,7 +3509,7 @@ export default function App() {
     }
     moveSessionRef.current = { ...s, mover: latest, needsResync: false };
     runMoveSessionRef.current();
-  }, [combatants, pendingOA, notices,startOrderPrompt,finalizeMoveSession]);
+  }, [combatants, pendingOA, pendingExtra, notices,startOrderPrompt,finalizeMoveSession]);
 
   /** 开始一次自愿移动：整个移动只扣一次移动动作、只开一个撤回单元，随后逐格推进。 */
   const beginMove = useCallback(
@@ -3522,6 +3548,51 @@ export default function App() {
     },
     [pendingOA, turnOrder, turnIndex, settings.manualMode, settings.auto.turn.actionBudget, writeEconomy, beginUndo, snapBefore, round, pushLog,mapCols,mapRows,obstacles,checkCombatants],
   );
+
+  const routeField={cols:mapCols,rows:mapRows,combatants,obstacles,chasm,traps,difficult,water,fog};
+  const routeActor=waypoint && combatants.find(c=>c.cid===waypoint.cid);
+  function chooseWaypoint({dest,key,target}:Waypoint) {
+    if (!waypoint || !routeActor?.pos || pendingOA || pendingExtra || manual || phase!=="action" ||
+        routeActor.cid!==turnOrder[turnIndex]) return;
+    const {power,journey}=waypoint;
+    const move=power.movingAttack!;
+    const checked=checkCombatants.find(c=>c.cid===routeActor.cid)??routeActor;
+    const plan=dest && planSegment(checked,move.mode,left(move,journey),dest,routeField,move.throughEnemies);
+    if (typeof plan==="string") {window.alert(plan);return}
+    if (!plan && (!key || journey.attacked || !move.attacks.some(a=>a.key===key))) return;
+    let s=moveSessionRef.current;
+    if (s && (s.journey!==journey || s.remaining.length || s.stopKey)) return;
+    if (!s) {
+      if (undoRef.current || !liveMoment.current || !canAct(checked).ok) return;
+      const cost=powerAction(checked,power,true);
+      if (!cost?.budget && settings.auto.turn.actionBudget) {window.alert("没有可用动作。");return}
+      const title=responseName(routeActor)+" · 【"+(routeActor.rosterHidden?"隐藏威能":power.name)+"】";
+      const payment=beginPowerUse(declarations.current,waypoint,routeActor,power,round,true,()=>{
+        beginUndo(round,routeActor.cid,title);
+        snapBefore(routeActor.cid);
+      });
+      if (payment.status!=="accepted") {window.alert("该威能已使用。");return}
+      const powerUses=paidUses(routeActor.powerUses,payment);
+      if (payment.charges.length) patchCombatant(routeActor.cid,c=>({...c,powerUses}));
+      const actionBudget=cost?.budget??routeActor.actionBudget;
+      if (actionBudget) writeEconomy(routeActor.cid,{actionBudget});
+      const unit=undoRef.current as UndoUnit|null;
+      if (!unit) throw Error("缺少移动撤回单元");
+      unit.powerRecord={id:crypto.randomUUID(),moment:liveMoment.current,actor:routeActor.cid,key:power.key,
+        targets:target?[target]:[],outcome:"declared",charges:payment.charges.map(({key,count,limit})=>
+          ({role:"original",actor:routeActor.cid,key,before:count-1,after:count,limit}))};
+      s={mover:{...routeActor,powerUses,actionBudget},startPos:routeActor.pos,traveled:[],remaining:[],
+        opts:{power,dist:journey.limit,shift:move.mode==="shift",limited:false}};
+      pushTurnLog(title+" 宣告 · "+modeName[move.mode]+" "+journey.limit+" 格"+
+        (skipReason(move)?" · "+skipReason(move):"")+(payment.count?" · 已用 "+payment.count+"/"+payment.limit:""),
+        "normal","action",routeActor.cid,{act:power.kind,power:power.name,targetIds:unit.powerRecord.targets});
+      battleBus.emit({type:"usePower",cid:routeActor.cid,power,targetIds:unit.powerRecord.targets});
+    } else s={...s,mover:routeActor};
+    setWaypoint(null);
+    moveSessionRef.current={...s,remaining:plan?.path??[],stopKey:plan?undefined:key,oaChecked:false,
+      journey:{...journey,target,preferred:key,spent:journey.spent+(plan?.cost??0)}};
+    runMoveSessionRef.current();
+  }
 
   /** 关闭一条待裁决弹窗；若有暂停中的逐格移动，由副作用同步 effect 负责继续。 */
   const closeNotice = useCallback(() => {
@@ -4605,8 +4676,35 @@ export default function App() {
     const actor=combatants.find(c=>c.cid===batch.action.actor);
     if (!actor || undoRef.current?.powerRecord?.id!==batch.action.id) return;
     writeExtra(batch);
+    if (batch.action.input.stop) {
+      const s=moveSessionRef.current;
+      if (!s?.journey) return;
+      const record=undoRef.current!.powerRecord!;
+      record.charges=batch.action.paid.slice();
+      const choice=batch.action.input.answers[0].choice;
+      if (typeof choice==="object") record.targets=[choice.target];
+      moveSessionRef.current={...s,journey:{...s.journey,attacked:true},stopKey:undefined,
+        rangedChoice:undefined,needsResync:true,oaChecked:false};
+      return;
+    }
     completeAttack(actor,batch.action.input.parent!);
   }
+  // 先让逐格位置、借机与费用落地，再用同一个场景建立停点步骤，避免读取旧位置。
+  useLayoutEffect(()=>{
+    const s=atStop,record=undoRef.current?.powerRecord;
+    if (!s?.journey || !s.stopKey || !record || moveSessionRef.current!==s || pendingOA || notices.length || startOrderPrompt) return;
+    const stop:MoveStop={journey:s.journey,key:s.stopKey,start:s.startPos,path:s.traveled,
+      zones:[...s.zonesFired??[]],auras:[...s.aurasFired??[]]};
+    setAtStop(null);
+    const scene=extraScene();
+    const batch=startExtra({record,events:[],stop},scene);
+    if (!s.rangedChoice) return continueExtra(batch);
+    const choice=s.rangedChoice;
+    const valid=typeof choice==="object" && extraPrompt(batch.action)?.targets.some(t=>t.id===choice.target);
+    if (!valid) pushLog("借机后停点攻击已失效，跳过攻击。","warn");
+    continueExtra(answerExtra(batch.action,scene,valid?choice:"decline",branches));
+  },[atStop,pendingOA,notices,startOrderPrompt]);
+
   function decideExtra(choice:ExtraChoice) {
     if (!pendingExtra || liveExtra.current!==pendingExtra || pausing.current) return;
     const {action,manualParent}=pendingExtra;
@@ -4615,6 +4713,24 @@ export default function App() {
       return;
     }
     liveExtra.current=null;
+    const s=moveSessionRef.current;
+    if (s?.journey && action.steps.at(-1)?.kind==="moveAttack" && typeof choice==="object") {
+      const ref=s.mover.attacks.find(a=>a.key===s.stopKey);
+      if (ref && parseRange(ref.range).type==="ranged") {
+        if (s.opts.power?.movingAttack?.safeRanged)
+          pushTurnLog("威能规定本次远程攻击不引发借机攻击。","normal","action",s.mover.cid);
+        else if (settings.auto.trigger.oppDetect) {
+          const plan=filterTriggersByEconomy(detectPowerOA(s.mover,ref,{combatants,cols:mapCols,rows:mapRows,obstacles}),"opportunity");
+          if (plan.length) {
+            moveSessionRef.current={...s,rangedChoice:choice};
+            oaDeferredRef.current=resumeMoveAfterOA;
+            setPendingExtra(null);
+            setPendingOA({kind:"move",mover:s.mover,provokers:plan});
+            return;
+          }
+        }
+      }
+    }
     try {
       continueExtra(answerExtra(action,extraScene(manualParent?.units),choice,branches),manualParent);
     } catch {
@@ -5307,7 +5423,7 @@ export default function App() {
       const review = (reason:string) => window.alert(attacker.rosterHidden
         ? "请 DM 核对隐藏卡片原文并裁决，未消耗动作或次数。"
         : ["【"+attack.name+"】",attack.effectText,reason,"请 DM 按原文裁决，未消耗动作或次数。"].filter(Boolean).join("\n"));
-      if (entry.kind === "review" && attack.multiRefs !== undefined) {
+      if (entry.kind === "review" && (attack.multiRefs !== undefined || attack.movingAttack)) {
         review(entry.reason);
         return;
       }
@@ -5387,7 +5503,7 @@ export default function App() {
       }
       // 效果型（特性/灵气等无攻击动作，attack=null 且非召唤兽加成）：
       // 不进入「地图点目标」瞄准流；灵气带上半径并在地图高亮，其余仅展示描述。
-      if(isEffectLike && attack.key.startsWith("pcp-")){
+      if(isEffectLike && entry.kind!=="movingAttack" && attack.key.startsWith("pcp-")){
         setAim(null);setAimOrigin(null);setAimSel([]);setAimArea(null);
         setMovePreview(null);setPendingPlace(null);setSceneToolState(null);setSelectedId(attackerId);
         if(parseRange(attack.range).type==="none" || attack.range==="自身"){
@@ -5408,6 +5524,16 @@ export default function App() {
         setPendingPlace(null);
         setSceneToolState(null);
         setSelectedId(attackerId);
+        if (entry.kind==="movingAttack") {
+          const limit=moveLimit(attacker,entry.move);
+          if (manual || phase!=="action" || attackerId!==turnOrder[turnIndex] || pendingOA ||
+              moveSessionRef.current || undoRef.current || !Number.isSafeInteger(limit) || limit<1 || !entry.move.attacks.length) {
+            review("请在自身回合的自动结算行动阶段使用，并核对移动力和攻击方式。");return;
+          }
+          setAuraView(null);
+          setWaypoint({cid:attackerId,power:attack,journey:{limit,spent:0,attempts:[],attacked:false}});
+          return;
+        }
         if (entry.kind==="selfMove") {
           if (manual || phase!=="action" || attackerId!==turnOrder[turnIndex] || pendingOA ||
               moveSessionRef.current || undoRef.current) {
@@ -6480,7 +6606,8 @@ export default function App() {
   const hotSaveRef = useRef<(pause?:PowerPause) => Promise<boolean>>(async () => false);
   useLayoutEffect(() => {
     hotSaveRef.current = async (pause) => {
-      if (initReview || libraryBusy.current || moveSessionRef.current || resumePower.current ||
+      if (initReview || libraryBusy.current || waypoint ||
+          (moveSessionRef.current && !(pause?.version===5 && pause.action.input.stop)) || resumePower.current ||
           pendingEffect || effectMove || zoneBuild || startOrderPrompt || notices.length) return false;
       if(!pause && (oaDeferredRef.current || undoRef.current || pendingOA || pendingAttack))return false;
       const snapshot=buildSnapshot();
@@ -6494,7 +6621,7 @@ export default function App() {
         log,
       });
     };
-  }, [settings.auto,undoStack,flowNodes,initReview, buildSnapshot, currentEnc, stage, log, pendingOA, pendingAttack, pendingEffect, effectMove, zoneBuild, startOrderPrompt, notices]);
+  }, [waypoint,settings.auto,undoStack,flowNodes,initReview, buildSnapshot, currentEnc, stage, log, pendingOA, pendingAttack, pendingEffect, effectMove, zoneBuild, startOrderPrompt, notices]);
 
   useLayoutEffect(() => {
     window.__FIGHTFLOW_HOT__ = { save: () => pendingExtra ? pauseExtra() : pendingOA?.kind==="reaction"
@@ -6506,11 +6633,12 @@ export default function App() {
 
   async function pauseExtra(){
     const unit=undoRef.current;
-    if (!pendingAttack || !pendingExtra || pendingExtra.manualParent || manual || stage!=="run" ||
-        liveExtra.current!==pendingExtra || pausing.current || !unit || pendingAttack.footprint ||
+    const stop=pendingExtra?.action.input.stop;
+    if ((!pendingAttack && !stop) || !pendingExtra || pendingExtra.manualParent || manual || stage!=="run" ||
+        liveExtra.current!==pendingExtra || pausing.current || !unit || pendingAttack?.footprint ||
         unit.powerRecord?.id!==pendingExtra.action.id) return false;
     pausing.current=true;
-    const {anchor,rangeText,forced,coverByTarget,flankByTarget,concealByTarget}=pendingAttack;
+    const {anchor,rangeText,forced,coverByTarget,flankByTarget,concealByTarget}=pendingAttack??{rangeText:"",forced:false};
     try {
       const saved=await hotSaveRef.current({version:5,action:pendingExtra.action,draft:pendingExtra.draft,
         unit,auto:settings.auto,frame:{anchor,rangeText,forced,coverByTarget,flankByTarget,concealByTarget}});
@@ -6580,6 +6708,15 @@ export default function App() {
       if (Array.isArray(saved.log)) setLog((saved.log as LogEntry[]).map(e=>({...e,id:makeLog("").id,undo:e.undo && ids.has(e.undo)?e.undo:undefined})));
       if(pause && continuation){
         const {unit,frame,protectedOnce}=pause;
+        if (continuation.kind==="moveStop") {
+          const {action,draft,mover,power,stop}=continuation;
+          undoRef.current=unit;
+          moveSessionRef.current={mover,remaining:[],traveled:stop.path,startPos:stop.start,
+            stopKey:stop.key,journey:stop.journey,zonesFired:new Set(stop.zones),aurasFired:new Set(stop.auras),
+            opts:{power,dist:stop.journey.limit,limited:false,shift:power.movingAttack?.mode==="shift"}};
+          setPendingExtra({action,draft});
+          return;
+        }
         if (continuation.kind==="extra") {
           const {action,parent,draft}=continuation;
           undoRef.current=unit;
@@ -6848,7 +6985,7 @@ export default function App() {
     return ()=>{liveMoment.current=null};
   });
   if(paused)return <div className="es-overlay"><section className="es-dialog" style={{padding:24,maxWidth:420}} role="status">
-    <strong>{pendingExtra?"额外攻击":pendingOA?.kind==="reaction"?"被命中反应":"借机裁决"}已保存，可以关闭窗口</strong>
+    <strong>{pendingExtra?.action.input.stop?"停点攻击":pendingExtra?"额外攻击":pendingOA?.kind==="reaction"?"被命中反应":"借机裁决"}已保存，可以关闭窗口</strong>
     <p>下次在本机同一应用或浏览器打开时，自动恢复这次裁决。请只在一个窗口继续。</p>
     <button className="md-btn" onClick={()=>window.location.reload()}>现在继续</button>
   </section></div>;
@@ -7343,7 +7480,11 @@ export default function App() {
         }}/>}
 
       {/* 攻击结算条（底部固定、非模态；瞄准点选目标后出现）。借机结算条弹出时隐藏，避免双条重叠 */}
-      {pendingExtra && <ExtraAttackPanel action={pendingExtra.action} draft={pendingExtra.draft}
+      {waypoint && routeActor?.pos && <MoveStopDialog key={waypoint.journey.spent+"-"+waypoint.journey.attacked}
+        actor={routeActor} power={waypoint.power} journey={waypoint.journey} started={!!moveSessionRef.current}
+        field={routeField} submit={chooseWaypoint}
+        close={()=>moveSessionRef.current?finalizeMoveSession(false):setWaypoint(null)}/>}
+      {pendingExtra && <AttackDecisionPanel action={pendingExtra.action} draft={pendingExtra.draft}
         edit={draft=>{if(liveExtra.current===pendingExtra && !pausing.current)setPendingExtra({...pendingExtra,draft})}}
         decide={decideExtra} pause={!pendingExtra.manualParent && !manual && !pendingAttack?.footprint ? pauseExtra : undefined}
         pauseBlocked={pendingExtra.manualParent || manual

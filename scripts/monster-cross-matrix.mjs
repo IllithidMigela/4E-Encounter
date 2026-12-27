@@ -129,6 +129,7 @@ export function survey(file='public/data/creature.json') {
     const aura=p.kind==='aura' && auraRadius(p.range)!=null && readAura(p,card.name).mode==='auto'
     if (aura || pureReference(p,card.attacks,header) ||
         (p.selfMove && powerEntry(p,card.attacks).kind==='selfMove') ||
+        (p.movingAttack && powerEntry(p,card.attacks).kind==='movingAttack') ||
         (p.passiveRegen && p.passiveRegen===card.regeneration) ||
         p.statRule || p.effectSpecs?.some(e=>e.kind!=='manual') || p.turnResponse) {known++;continue}
     const names=card.attacks.filter(a=>a!==p).map(a=>a.name.split(/[（(]/)[0].trim()).filter(Boolean)

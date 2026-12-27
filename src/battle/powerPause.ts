@@ -3,7 +3,9 @@ import {parseRange,type CoverLevel,type Point} from "../engine"
 import type {Combatant,UndoUnit} from "../types"
 import type {AutoSettings} from "../uiPrefs"
 import type {OAProvoker,OAResult} from "./triggers"
-import {paymentIntact} from "./declaration"
+import {moveLimit,validTravel} from "./movingAttack"
+import {powerAction} from "./powerEntry"
+import {paymentIntact,powerPayment} from "./declaration"
 import {recoverAttack} from "../rollBranches"
 import {matchesSavedReaction,planReactions} from "./reactionOrder"
 import {assertJson,snapshotData} from "./actionStack"
@@ -100,20 +102,43 @@ function readExtra(p:ExtraPause,snapshot:unknown,history:UndoUnit[],auto:AutoSet
   const {parent,events}=action.input
   const record=unit.powerRecord, prompt=extraPrompt(action)
   const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b)
-  if(!record || !prompt || !parent?.dice?.length || !p.frame || !draft || typeof draft.d20!=="string" ||
+  if(!record || !prompt || !p.frame || !draft || typeof draft.d20!=="string" ||
     typeof draft.damage!=="string" || (draft.target!=null && !prompt.targets.some(t=>t.id===draft.target)) ||
     s.version!==1 || !Number.isSafeInteger(unit.id) || history.some(u=>u.id>=unit.id) ||
-    !same(p.auto,auto) || record.outcome!=="resolved" || !same(snapshotData(record),action.input.record) ||
-    !same(snapshotData(attackEvents(unit,parent)),events) || record.moment.round!==s.round ||
-    record.moment.active!==s.turnOrder[s.turnIndex] || record.moment.phase!==s.phase ||
-    record.key!==parent.attack.key || parent.dice[0].actor!==record.actor || parent.dice[0].power!==record.key)return null
+    !same(p.auto,auto) || !same(snapshotData(record),action.input.record) || record.moment.round!==s.round ||
+    record.moment.active!==s.turnOrder[s.turnIndex] || record.moment.phase!==s.phase)return null
   const units=new Map(s.combatants.map(c=>[c.cid,c]))
   const actor=units.get(record.actor)
   const ids=record.targets.filter(id=>!record.invalidTargets?.includes(id))
-  if(!actor?.pos || units.size!==s.combatants.length || !ids.length || new Set(ids).size!==ids.length ||
-    !same(ids,parent.targets.map(t=>t.cid)) || !actor.attacks.some(a=>a.key===record.key) ||
+  if(!actor?.pos || units.size!==s.combatants.length ||
     record.charges.some(c=>!unit.before[c.actor] || (unit.before[c.actor].powerUses?.[c.key]??0)!==c.before ||
       c.after!==c.before+1 || c.after>c.limit || units.get(c.actor)?.powerUses?.[c.key]!==c.after))return null
+  const scene={units:s.combatants,cols:s.map.cols,rows:s.map.rows,walls:new Set(s.obstacles),
+    facts:{auras:auto.trigger.aura,terrain:{水域:new Set(s.water),困难地形:new Set(s.difficult)}},
+    enforce:auto.turn.actionBudget,noMod:!auto.life.damageMods,manual:false,inputDice:!auto.trigger.oppResolve}
+  const stop=action.input.stop
+  if(stop){
+    const power=actor.attacks.find(a=>a.key===record.key),before=unit.before[actor.cid]
+    if(!power?.movingAttack || !before?.pos || parent || events.length || record.outcome!=="declared" ||
+      record.moment.active!==actor.cid || s.phase!=="action" || !same(before.pos,stop.start) ||
+      !same(before.attacks.find(a=>a.key===power.key),power) || !same(stop.path.at(-1)??stop.start,actor.pos) ||
+      moveLimit(before,power.movingAttack)!==stop.journey.limit ||
+      !validTravel(stop,power.movingAttack,s.map,s.difficult,s.water,before) ||
+      !same(ids,stop.journey.target?[stop.journey.target]:[]) ||
+      stop.journey.attempts.some(id=>!units.has(id) || id===actor.cid))return null
+    const payment=powerPayment(power,before.powerUses,s.round)
+    const cost=powerAction(before,power,true)
+    if(payment.status!=="accepted" || (auto.turn.actionBudget && !cost?.budget) ||
+      !same(cost?.budget??before.actionBudget,actor.actionBudget) ||
+      !same(payment.charges.map(c=>[c.key,c.count,c.limit]),
+        record.charges.filter(c=>c.role==="original" && c.actor===actor.cid).map(c=>[c.key,c.after,c.limit])))return null
+    restoreExtra(action,scene)
+    return {kind:"moveStop" as const,action,draft,mover:actor,power,stop}
+  }
+  if(!parent?.dice?.length || !ids.length || new Set(ids).size!==ids.length ||
+    !same(ids,parent.targets.map(t=>t.cid)) || !actor.attacks.some(a=>a.key===record.key) ||
+    record.outcome!=="resolved" || !same(snapshotData(attackEvents(unit,parent)),events) ||
+    record.key!==parent.attack.key || parent.dice[0].actor!==record.actor || parent.dice[0].power!==record.key)return null
   const dice=recoverAttack(parent.dice)
   for(const t of parent.targets){
     const c=units.get(t.cid),before=unit.before[t.cid]
@@ -125,9 +150,7 @@ function readExtra(p:ExtraPause,snapshot:unknown,history:UndoUnit[],auto:AutoSet
        ((t.hit || t.half) && t.damageTotal>0) || loss.hpLoss || loss.absorbed)return null
     if(events.some(e=>e.type==="firstBloodied" && e.cid===c.cid) && !c.bloodiedThisEncounter)return null
   }
-  restoreExtra(action,{units:s.combatants,cols:s.map.cols,rows:s.map.rows,walls:new Set(s.obstacles),
-    facts:{auras:auto.trigger.aura,terrain:{水域:new Set(s.water),困难地形:new Set(s.difficult)}},
-    enforce:auto.turn.actionBudget,noMod:!auto.life.damageMods,manual:false,inputDice:!auto.trigger.oppResolve})
+  restoreExtra(action,scene)
   return {kind:"extra" as const,action,draft,parent}
 }
 

@@ -6,6 +6,7 @@ import {originalAttackDamage,prepareAttackDamage} from "./attackDamage";
 import {auraCheckView,masterAuraDamage} from "./auraRunner";
 import {canAct} from "./conditionRules";
 import {paidUses,powerPayment,type PowerCharge,type PowerRecord} from "./declaration";
+import type {StopMatch} from "./movingAttack";
 import type {Bindings} from "./damageResponse";
 import {recheckAttack} from "./recheckAttack";
 import {applyEffectToCombatant,freshActionBudget,resolveCombatantHitDamagesWithFlow,spendAction,splitAttackSpecs} from "./resolve";
@@ -18,6 +19,7 @@ export type ExtraScene = {
   enforce:boolean; noMod:boolean; manual:boolean; inputDice?:boolean;
 };
 export type DiceInput={d20:number; damage?:number};
+type StrikeMatch=AttackMatch|StopMatch;
 type Field=Map<string,Combatant>;
 
 export function hitEvent(cid:string,source:string,round:number,range:string):ResponseEvent {
@@ -25,9 +27,9 @@ export function hitEvent(cid:string,source:string,round:number,range:string):Res
   return {type:"hit",cid,source,round,...(type==="melee"||type==="ranged"?{attackType:type}:{})};
 }
 
-export function attackPayment(match:AttackMatch,ref:AttackOption,holder:Combatant,scene:ExtraScene,active?:string) {
-  const {rule,power,round}=match;
-  const slot=rule.action;
+export function attackPayment(match:StrikeMatch,ref:AttackOption,holder:Combatant,scene:ExtraScene,active?:string) {
+  const {power,round}=match;
+  const slot="rule" in match?match.rule.action:undefined;
   if (slot==="immediate" && (holder.cid===active || holder.conditions.includes("dazed"))) return;
   const budget=scene.enforce && slot && slot!=="none"
     ? spendAction(holder.actionBudget??freshActionBudget(),slot) : holder.actionBudget;
@@ -35,7 +37,7 @@ export function attackPayment(match:AttackMatch,ref:AttackOption,holder:Combatan
   let uses=holder.powerUses;
   const charges:PowerCharge[]=[];
   // 本次响应与被引用攻击各自有独立的频率，绝不重复支付父攻击或引用攻击的标准动作。
-  for (const p of [power,ref]) {
+  for (const p of ("stop" in match?[ref]:[power,ref])) {
     const payment=powerPayment(p,uses,round);
     if (payment.status!=="accepted") return;
     if (payment.charges.length) uses=paidUses(uses,payment);
@@ -45,8 +47,8 @@ export function attackPayment(match:AttackMatch,ref:AttackOption,holder:Combatan
   return {charges,budget,uses};
 }
 
-export function attackOptions(match:AttackMatch,field:Field,scene:ExtraScene,active?:string) {
-  const {holderId,power,event,attack,rule}=match;
+export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,active?:string) {
+  const {holderId,power,event,attack}=match;
   const holder=field.get(holderId)!;
   const refs=holder.attacks.filter(a=>a.key===attack.key);
   const ref=refs[0];
@@ -54,7 +56,7 @@ export function attackOptions(match:AttackMatch,field:Field,scene:ExtraScene,act
   if (holder.attacks.filter(a=>a.key===power.key).length!==1 || refs.length!==1 ||
       ref===power || ref.attack==null || !Number.isSafeInteger(ref.attack) || ref.attackVar)
     return {reason:"同卡攻击缺失、重名或攻值不确定"};
-  if (rule.limit==="recharge" || [ref,power].some(p=>freqKindOf(p.freq)==="recharge"))
+  if (("rule" in match && match.rule.limit==="recharge") || ("stop" in match?[ref]:[ref,power]).some(p=>freqKindOf(p.freq)==="recharge"))
     return {reason:"缺少可靠的充能骰值"};
   const type=parseRange(ref.range).type;
   if (power.usageReview || ref.usageReview || ref.multiHits || ref.multiRefs || ref.primary || ref.secondaryOf ||
@@ -75,6 +77,7 @@ export function attackOptions(match:AttackMatch,field:Field,scene:ExtraScene,act
   if (attack.target==="source" && (!source || !field.has(source))) return {reason:"无法确认致伤者"};
   const targets=[...field.values()].filter(t=>{
     if (isObjectCid(t.cid) || isDead(t) || t.hp<=0 || !t.pos || recheckAttack(ref.range,holder,t,scene.walls)) return false;
+    if ("stop" in match && match.stop.journey.target && t.cid!==match.stop.journey.target) return false;
     const relation=relationOf(holder,t,field);
     if (/敌人/.test(ref.target) && relation!=="enemy" || /盟友/.test(ref.target) && relation!=="ally") return false;
     if (attack.target==="source") return t.cid===source;
@@ -85,14 +88,14 @@ export function attackOptions(match:AttackMatch,field:Field,scene:ExtraScene,act
   return {ref,cost,targets,prelude};
 }
 
-export function rollIdentity(parent:PowerRecord,match:AttackMatch,target:string,step:string,index:number) {
+export function rollIdentity(parent:PowerRecord,match:StrikeMatch,target:string,step:string,index:number) {
   const {event}=match;
   return JSON.stringify(["extra",parent.actor,parent.key,match.holderId,match.power.key,match.attack.key,
     event.type,event.cid,"source" in event?event.source:null,target,step,index]);
 }
 
 /** 与响应面板共用攻击检定，与主动攻击共用伤害管线。恢复只读核验过的原骰。 */
-export function strike(scene:ExtraScene,field:Field,parent:PowerRecord,match:AttackMatch,ref:AttackOption,
+export function strike(scene:ExtraScene,field:Field,parent:PowerRecord,match:StrikeMatch,ref:AttackOption,
   target:string,step:string,index:number,saved?:RollEvent[],input?:DiceInput) {
   const holder=field.get(match.holderId)!, before=field.get(target)!;
   const units=[...field.values()];
@@ -117,8 +120,9 @@ export function strike(scene:ExtraScene,field:Field,parent:PowerRecord,match:Att
   const rolls=saved??book.history().map(e=>({...e,reactionKey:key}));
   if (rolls.length!==(r.hit&&!r.crit?2:1) || rolls[0].key!=="攻击" || (rolls[1] && rolls[1].key!=="伤害"))
     throw Error("额外攻击骰值与检定不一致");
+  const damageTotal=r.hit?Math.max(0,r.rawDamage!+("stop" in match?match.bonus:0)):0;
   const t:TargetResolution={cid:target,name:before.name,hit:r.hit,crit:r.crit,fumble:r.fumble,roll:r.d20,
-    attackBonus:r.attackBonus,modTotal:0,total:r.total,damageTotal:r.rawDamage!,defense:r.defense,defenseLabel:r.defenseLabel};
+    attackBonus:r.attackBonus,modTotal:0,total:r.total,damageTotal,defense:r.defense,defenseLabel:r.defenseLabel};
   const {outcomes}=resolveCombatantHitDamagesWithFlow([t],cid=>field.get(cid),
     (c,raw)=>masterAuraDamage(c,raw,{combatants:units,cols,rows,blocked:obstacles}),holder,
     {type:ref.damageType,weakened:r.weakened,noMod:scene.noMod});
