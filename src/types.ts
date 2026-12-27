@@ -459,6 +459,12 @@ export interface AttackOption {
   /** 效果型引用多重攻击（「使用两次冬爪」/「进行三次爪击攻击」）：引用攻击者攻击列表中同名威能 N 次。
    * 结算时按引用解析出实际攻击数据（攻加/防御/伤害），逐段独立掷骰；解析失败回退 DM 裁决。 */
   multiRefs?: { name: string; count: number }[];
+  /** 引用解析、选段后可达到的覆盖率。无独立检定的父项仍按整项原文记录。 */
+  segmentCoverage?: "fully" | "partial";
+  /** 编号选项。缺少 stats 的条目仅提供原文，不能自动结算。 */
+  segmentOptions?: {label:string;raw:string;stats?:import("./attackPlan").SegStats}[];
+  requiresBloodied?: boolean;
+  noOpportunity?: boolean;
   /** 分目标多重攻击（批 5）：「对一个目标做一次X攻击，且对另一个目标做一次Y攻击」。
    * 结算时每个引用段分配给不同目标（第 i 段打第 i 个目标），而非对同一目标连掷。 */
   multiSplit?: boolean;

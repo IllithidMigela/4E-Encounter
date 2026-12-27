@@ -192,12 +192,44 @@ function FaceInput({value,commit}:{value?:number;commit:(v:number)=>void}){
 
 export default function AttackDialog(props:Props) {
   const [replay,setReplay]=useState(false);
-  const plan = useMemo(()=>planAttack(props.attack, props.attacker.attacks, props.targets.length),
-    [props.attack, props.attacker.attacks, props.targets.length]);
+  const options=props.attack.segmentOptions;
+  const [picks,setPicks]=useState<number[]>(()=>props.targets.map(()=>-1));
+  const [chosen,setChosen]=useState<number[]|undefined>(props.review?.dice?.[0]?.selectedSegments);
+  const plan = useMemo(()=>planAttack(props.attack, props.attacker.attacks, props.targets.length,chosen),
+    [props.attack, props.attacker.attacks, props.targets.length,chosen]);
+  if (options && !chosen) {
+    const valid=picks.length===props.attack.multiHits && new Set(picks).size===picks.length &&
+      picks.every(i=>options[i]?.stats);
+    return <div className="es-settlebar" style={{bottom:props.rosterOpen?"var(--es-roster-h, 176px)":0}}>
+      <div className="es-settlebar-main">
+        <div className="es-settle-head"><strong>{props.attack.name} · 每个目标选择不同的攻击</strong>
+          {props.attack.noOpportunity && <span>不引发借机攻击</span>}</div>
+        <div className="es-settle-rows">
+          {props.targets.map((t,n)=><label key={t.cid} style={{display:"flex",alignItems:"center",gap:12,padding:6}}>
+            第 {n+1} 段 · {t.name}
+            <select aria-label={"第"+(n+1)+"段攻击"} value={picks[n]}
+              onChange={e=>setPicks(picks.map((p,i)=>i===n?Number(e.target.value):p))}>
+              <option value={-1}>选择攻击</option>
+              {options.map((o,i)=><option key={i} value={i} disabled={!o.stats || (picks.includes(i) && picks[n]!==i)}>
+                {i+1} · {o.label}{!o.stats?"（交 DM）":""}</option>)}
+            </select>
+            {!props.attacker.rosterHidden && options[picks[n]]?.raw}
+          </label>)}
+        </div>
+        <div className="es-settle-actions">
+          <span>标有「交 DM」的选项请取消后按原文裁决，尚未扣费。</span>
+          <button className="es-settle-cancel" onClick={props.onClose}>取消</button>
+          <button className="es-settle-apply" disabled={!valid} onClick={()=>setChosen(picks)}>确认选招并掷骰</button>
+        </div>
+      </div>
+    </div>;
+  }
+  const prior=JSON.stringify(props.prior?.dice[0]?.selectedSegments)===JSON.stringify(chosen)?props.prior:undefined;
   if(typeof plan==="string")return <div role="alert" style={{position:"fixed",bottom:20,left:"10%",right:"10%",zIndex:9999,background:"#202638",color:"white",padding:18}}>
     <strong>无法结算多段攻击</strong> {plan} <button onClick={props.onClose}>取消</button>
   </div>;
-  return <AttackPanel key={replay?props.prior?.id:"new"} {...props} attack={plan} originalAttack={props.attack}
+  return <AttackPanel key={replay?props.prior?.id:"new"} {...props} prior={prior} attack={plan} originalAttack={props.attack}
+    onResolve={r=>props.onResolve(chosen?{...r,dice:r.dice?.map(e=>({...e,selectedSegments:chosen}))}:r)}
     replay={replay?props.prior:undefined} switchReplay={()=>setReplay(v=>!v)}/>;
 }
 
@@ -479,6 +511,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
         for (const sg of t.segments) {
           if (!sg.hit && !halfOnMiss) continue;
           const expr = segPlan[sg.n - 1]?.damageExpr ?? text;
+          if (!expr) continue;
           byT[t.cid][sg.n-1] = sg.crit ? { total: critDamageOf(expr, segPlan[sg.n - 1]?.critExpr), parts: [] } :
             book.read(damageKey(t.cid,sg.n),expr) ?? {total:0,parts:[]};
         }
@@ -585,7 +618,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
         continue;
       }
       const r=sumDamage(packets
-        .map(packet=>computeDamage(target,packet.damageTotal,{type:packet.damageType ?? type,weakened,noMod,halfAfterMods:packet.halfAfterMods})));
+        .map(packet=>computeDamage(target,packet.damageTotal,{type:packet.damageType ?? workingAttack.damageType,weakened,noMod,halfAfterMods:packet.halfAfterMods})));
       const adj: string[] = [];
       if (r.immune) adj.push("免疫");
       if (r.resisted > 0) adj.push(`抗性-${r.resisted}`);
@@ -661,7 +694,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
   if(!isEffect && text && (!A.damage || !parseDiceExpr(text))){
     for(const t of damageTargets){
       if(t.segments){
-        for(const sg of t.segments)if(sg.hit||halfOnMiss)
+        for(const sg of t.segments)if((sg.hit||halfOnMiss) && segPlan?.[sg.n-1]?.damageExpr)
           amounts.set(damageKey(t.cid,sg.n),segDmgManual[t.cid]?.[sg.n-1]??"");
       }else if(independentDmg)amounts.set(damageKey(t.cid),dmgManual[t.cid]??"");
       else amounts.set(sharedKey,sharedManual);
@@ -1007,7 +1040,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
                                 </select>
                               </label>
                             )}
-                            {(sg.hit || halfOnMiss) && (!A.damage || dmgInvalid) && (
+                            {(sg.hit || halfOnMiss) && segPlan?.[sg.n-1]?.damageExpr && (!A.damage || dmgInvalid) && (
                               <label>
                                 伤害
                                 <input
@@ -1174,11 +1207,11 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
               <div className="es-settle-drawer-col">
                 <div className="es-settle-drawer-title">
                   伤害表达式
-                  {segPlan ? "（逐段独立，修改将覆盖各段基础表达式）" : independentDmg ? "" : `（近程/区域：共享伤害${hitTargets.length} 个目标）`}
+                  {attack.segmentOptions ? "（各段按所选攻击单独计算）" : segPlan ? "（逐段独立，修改将覆盖各段基础表达式）" : independentDmg ? "" : `（近程/区域：共享伤害${hitTargets.length} 个目标）`}
                 </div>
                 {halfOnMiss && text && !autoDamage && <span>手填减半前的伤害值，失手时自动向下取半。</span>}
                 <div className="es-settle-drawer-dmg">
-                  <input type={attacker.rosterHidden?"password":"text"} autoComplete="off" value={dmgText} onChange={(e) => setDmgText(e.target.value)} placeholder="如 2d6+4，留空则仅命中" />
+                  <input readOnly={!!attack.segmentOptions} type={attacker.rosterHidden?"password":"text"} autoComplete="off" value={dmgText} onChange={(e) => setDmgText(e.target.value)} placeholder="如 2d6+4，留空则仅命中" />
                   {!attacker.rosterHidden && text && !!effectDmgMod && <StatValue stat={stats.damage} signed/>}
                   {dmgInvalid && <span className="es-crit-hint">无法自动解析该表达式，请直接在下方为每个命中目标填写伤害</span>}
                   {anyCrit && dmgText.trim() && <span className="es-crit-hint">重击目标默认最大伤害</span>}

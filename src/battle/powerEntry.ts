@@ -18,6 +18,14 @@ export function powerEntry(attack: AttackOption, attacks: AttackOption[]) {
   if (attack.selfMove && !attack.usageReview && !attack.trigger && !attack.triggerAction &&
       !attack.roundLimit && !attack.multiRefs && (attack.kind==="minor" || attack.kind==="move"))
     return {kind:"selfMove", move:attack.selfMove} as const;
+  if (attack.segmentOptions) {
+    const options=attack.segmentOptions;
+    const sample=Array.isArray(options) ? options.flatMap((o,i)=>o?.stats?[i]:[]).slice(0,attack.multiHits) : [];
+    const plan=planAttack(attack,attacks,attack.multiHits??0,sample);
+    if (typeof plan==="string" || parseRange(attack.range).type!=="ranged")
+      return {kind:"review",reason:typeof plan==="string"?plan:"选段射程无效。"} as const;
+    return {kind:"reference",attack:{...attack,coverage:attack.segmentCoverage??attack.coverage}} as const;
+  }
   if (attack.multiRefs !== undefined) {
     // 只执行引用攻击会丢掉移动。触发栏中提到他人移动不等于攻击者也要移动。
     const body = attack.effectText?.split(/效果(?:[（(][^）)]*[）)])?[:：]/).at(-1);
@@ -27,7 +35,8 @@ export function powerEntry(attack: AttackOption, attacks: AttackOption[]) {
     if (typeof plan === "string") return {kind:"review", reason:plan} as const;
     if (!plan.segRefs?.length || parseRange(plan.range).type === "none")
       return {kind:"review", reason:"引用攻击缺少可用的共同射程。"} as const;
-    return {kind:"reference", attack:{...attack, range:plan.range, multiHits:plan.multiHits}} as const;
+    return {kind:"reference", attack:{...attack, range:plan.range, multiHits:plan.multiHits,
+      ...(attack.segmentCoverage ? {coverage:attack.segmentCoverage,unparsed:undefined,effectSpecs:undefined} : {})}} as const;
   }
   if (attack.effectSpecs?.some(s => s.kind === "push" || s.kind === "pull" || s.kind === "slide"))
     return {kind:"move"} as const;

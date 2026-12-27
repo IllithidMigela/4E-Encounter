@@ -2,6 +2,7 @@ import { parseDiceExpr, drawFace } from "./dice";
 
 export type Take = "new" | "higher" | "lower";
 export interface RollEvent {
+  selectedSegments?: number[];
   reactionKey?:string;
   actor?:string;
   power?:string;

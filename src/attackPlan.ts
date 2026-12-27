@@ -18,12 +18,35 @@ const maxChecks = 10000;
 export function validCount(n:number) {
   return Number.isSafeInteger(n) && n >= 1 && n <= maxSegments;
 }
-export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:number):PlannedAttack | string {
+export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:number, selected?:readonly number[]):PlannedAttack | string {
   if ("segRefs" in attack) return "资源不能直接指定内部段数据，请使用 multiRefs。";
   const {multiHits, multiRefs} = attack;
   if (multiHits !== undefined && !validCount(multiHits)) return "攻击段数须为 1–1000 的整数。";
   if (multiRefs !== undefined && (!Array.isArray(multiRefs) || multiRefs.length > maxSegments))
     return "引用攻击列表无效或超过 1000 项。";
+  if (attack.segmentOptions) {
+    const options=attack.segmentOptions;
+    if (!Array.isArray(options) || !multiHits || multiHits<2 || multiRefs || multiHits>options.length ||
+        options.length>maxSegments || !attack.multiSplit || multiHits*targets>maxChecks)
+      return "候选攻击数量或目标限制无效。";
+    if (!selected || selected.length!==multiHits || new Set(selected).size!==multiHits)
+      return "请为各段选择不同的攻击。";
+    if (targets!==multiHits) return "请为每一段选择不同目标。";
+    const segRefs:SegStats[]=[];
+    for (const i of selected) {
+      const s=Number.isSafeInteger(i) && options[i]?.stats;
+      if (!s || !Number.isSafeInteger(s.attackBonus) || !["ac","ref","fort","will"].includes(s.defense)
+          || typeof s.damageExpr!=="string" || (s.damageExpr ? !parseDiceExpr(s.damageExpr) : !s.effectSpecs?.length)
+          || s.effectSpecs?.some(e=>!["condition","ongoing","slide"].includes(e.kind)))
+        return "该选项需要 DM 按原文裁决。";
+      segRefs.push(s);
+    }
+    if (segRefs.flatMap(s=>s.effectSpecs??[]).filter(e=>e.kind==="slide").length>1)
+      return "多次滑移需要 DM 按顺序裁决。";
+    const first=segRefs[0];
+    return {...attack,segRefs,attack:first.attackBonus,defense:first.defense,
+      damageExpr:segRefs.find(s=>s.damageExpr)?.damageExpr??"",damageType:undefined};
+  }
   const refs = multiRefs ?? [];
   let count = 0;
   for (const ref of refs) {
@@ -64,7 +87,7 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
   }
   if (!first) return "引用攻击为空。";
   return {...attack, range:attack.range || (sameRange ? first.range : ""), attack:first.attack, defense:first.defense, damageExpr:first.damageExpr,
-    critExpr:first.critExpr, damageType:first.damageType, multiCond:false, multiHits:count, segRefs};
+    critExpr:first.critExpr, damageType:segRefs.every(s=>s.damageType===first.damageType)?first.damageType:undefined, multiCond:false, multiHits:count, segRefs};
 }
 
 /** 给每个目标分配原始段下标。复核只删失效目标，不把空出的段转给他人。 */

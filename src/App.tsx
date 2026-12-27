@@ -9,6 +9,7 @@ import {inspectDestination,retainedOpportunities,planProtection,type ProtectionC
 import {BranchHistory} from "./battle/BranchHistory";
 import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
 import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
+import { isBloodied } from "./core/rules/hp";
 import { applySegmentEffects } from "./battle/segmentEffects";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
 import MoveStopDialog,{type Waypoint} from "./battle/MoveStopDialog";
@@ -539,6 +540,8 @@ export default function App() {
     mover: string | null;
     /** 限定可移动目标（攻击+推拉滑命中后才进入）：只允许列出的目标被移动 */
     hitOnly?: string[];
+    /** 命中段的可选位移预览，共用原攻击的撤回单元。 */
+    segmentMove?: boolean;
     /** 独立强制移动仅预览，确认后才写入战场和触发入格效果。 */
     steps?: {cid:string; from:Point; to:Point; dist:number}[];
     /** 各被移目标在本轮强制移动开始时的原位置（取消时按此还原） */
@@ -2141,6 +2144,7 @@ export default function App() {
       if (pr.type === "melee" || pr.type === "ranged") {
         const target = occupantAt(x, y);
         if (!target) {
+          if (aim.attack.segmentOptions) {pushLog("请为该段选择生物目标。","warn");return;}
           if(aim.attack.key==="es-act-charge"){pushLog("冲锋需选择生物。","warn");return;}
           // 批 4-4a-3：无生物但该格是墙/陷阱 → 物体目标（点墙/陷阱即可攻击）
           const k = x + "," + y;
@@ -2936,8 +2940,16 @@ export default function App() {
     (mover: Combatant, to: Point, dist: number, keepSelected = false) => {
       if (!effectMove || dist <= 0) return;
       const from = mover.pos!;
-      if (effectMove.hitOnly === undefined) {
+      if (effectMove.segmentMove || effectMove.hitOnly === undefined) {
         const cid = mover.cid;
+        if (effectMove.segmentMove) {
+          const used=effectMove.steps?.reduce((n,s)=>n+s.dist,0)??0;
+          const left=(forcedMoveMaxDist(effectMove.attack)??0)-used;
+          if (dist>left || !effectMove.hitOnly?.includes(cid)) {
+            pushLog("该段最多还可滑移 "+left+" 格。","warn");
+            return;
+          }
+        }
         setEffectMove(m => m && {...m, mover:keepSelected ? cid : null,
           moved:m.moved.includes(cid) ? m.moved : [...m.moved,cid],
           steps:[...(m.steps ?? []), {cid,from,to,dist}]});
@@ -4071,7 +4083,7 @@ export default function App() {
         pushLog("该方向无法移动（界外 / 障碍 / 棋子占据 / 来源无效果线）。", "warn");
         return;
       }
-      if(effectMove.attack.chargeRush || effectMove.hitOnly === undefined){
+      if(effectMove.segmentMove || effectMove.attack.chargeRush || effectMove.hitOnly === undefined){
         applyForcedMoveStraight(mover,to,1,true);return;
       }
       beginUndo(round, cid, `${mover.name} 被【${effectMove.attack.name}】强制移动`);
@@ -4102,6 +4114,11 @@ export default function App() {
   // 取消强制移动：把已移动的目标全部还原到本轮开始前的原位置，再退出模式
   const cancelForcedMove = useCallback(() => {
     if (!effectMove) return;
+    if (effectMove.segmentMove) {
+      commitUndo();
+      setEffectMove(null);
+      return;
+    }
     for (const [cid, p] of Object.entries(effectMove.origPts)) {
       const c = combatants.find((x) => x.cid === cid);
       if (!c || !c.pos || (c.pos.x === p.x && c.pos.y === p.y)) continue;
@@ -4150,6 +4167,8 @@ export default function App() {
       if (payment.count !== undefined)
         patchCombatant(attackerId,c=>({...c,powerUses:paidUses(c.powerUses,payment)}));
       if (action?.budget) writeEconomy(attackerId,{actionBudget:action.budget});
+    }
+    if ((independent || effectMove.segmentMove) && attacker) {
       for (const {cid,from,to,dist} of steps) {
         const mover = movedTargets.find(c => c.cid === cid)!;
         snapBefore(cid);
@@ -4163,7 +4182,7 @@ export default function App() {
     const specs = attack.effectSpecs ?? [];
     const mountable = hasMountableEffect(movedTargets,specs,c=>specsToApplyTarget(c,specs));
     if (mountable) setPendingEffect({attackerId,attack,defaultTargets:moved,finishMove:independent});
-    else if (independent) commitUndo();
+    else if (independent || effectMove.segmentMove) commitUndo();
     setEffectMove(null);
   }, [effectMove, combatants, mapCombatants, turnOrder, turnIndex, snapBefore, patchCombatant, writeEconomy, round, beginUndo, commitUndo,
     settings.auto.turn.actionBudget, pushLog, setCombatantPos, applyEnterSideEffects, markChasmFall, pushTurnLog]);
@@ -4279,8 +4298,15 @@ export default function App() {
 
   // Both live and restored hit reactions continue here, after damage and action costs.
   const completeAttack=useCallback((attacker:Combatant,r:AttackResolution)=>{
-    commitUndo();
     setPendingAttack(null);
+    for (const t of r.targets) for (const s of t.segments??[]) {
+      const slide=s.hit && s.effectSpecs?.find(e=>e.kind==="slide");
+      if (!slide || isObjectCid(t.cid)) continue;
+      setEffectMove({attackerId:attacker.cid,attack:{...r.attack,name:s.label??r.attack.name,effectSpecs:[slide]},
+        moved:[],mover:t.cid,hitOnly:[t.cid],origPts:{},segmentMove:true});
+      return;
+    }
+    commitUndo();
     // 攻击命中 + 含推拉滑 → 进入强制移动方向模式（仅命中目标，批 1-8）；无推拉滑 → 直接语义化挂载效果
     // 批 4-4a-3：物体不参与强制移动/状态挂载（墙/陷阱不可被推拉、不受状态影响）
     const hitCids = r.targets.filter((t) => t.hit && !isObjectCid(t.cid)).map((t) => t.cid);
@@ -4894,6 +4920,11 @@ export default function App() {
         setPendingAttack(null);
         return;
       }
+      if (r.attack.requiresBloodied && !isBloodied(attacker) && !pendingAttack.review) {
+        pushLog("重伤前提已不满足，未扣费。","warn");
+        setPendingAttack(null);
+        return;
+      }
       if (pendingAttack.segmentTargets && !pendingAttack.review) {
         const reason = checkSegments(pendingAttack.attack,pendingAttack.segmentTargets);
         if (reason) {
@@ -5440,8 +5471,12 @@ export default function App() {
       const review = (reason:string) => window.alert(attacker.rosterHidden
         ? "请 DM 核对隐藏卡片原文并裁决，未消耗动作或次数。"
         : ["【"+attack.name+"】",attack.effectText,reason,"请 DM 按原文裁决，未消耗动作或次数。"].filter(Boolean).join("\n"));
-      if (entry.kind === "review" && (attack.multiRefs !== undefined || attack.movingAttack)) {
+      if (entry.kind === "review" && (attack.multiRefs !== undefined || attack.segmentOptions || attack.movingAttack)) {
         review(entry.reason);
+        return;
+      }
+      if (attack.requiresBloodied && !isBloodied(attacker)) {
+        review("发动前提未满足，使用者必须处于重伤。");
         return;
       }
       if (!settings.manualMode && attack.monsterSource && attack.coverage==="manual" && entry.kind==="reference") {
@@ -6944,7 +6979,9 @@ export default function App() {
     if (!effectMove || !effectMove.mover) return null;
     const maxDist = forcedMoveMaxDist(effectMove.attack);
     if (maxDist === null) return null;
-    return { sourceId: effectMove.attackerId, moverCid: effectMove.mover, maxDist, moved: effectMove.moved };
+    const remaining=effectMove.segmentMove ? maxDist-(effectMove.steps??[]).reduce((n,s)=>n+s.dist,0) : maxDist;
+    if (remaining<=0) return null;
+    return { sourceId: effectMove.attackerId, moverCid: effectMove.mover, maxDist:remaining, moved: effectMove.moved };
   }, [effectMove]);
 
   // 遭遇流整页视图的数据投影：地图/待决点读当前状态；节点读持久化记录（不再每次从日志临时投影）
@@ -7715,7 +7752,7 @@ export default function App() {
       {stage === "run" && effectMove && (
         <div className="es-fmovebar">
           <div className="es-fmovebar-info">
-            <b>强制移动模式</b>
+            <b>{effectMove.segmentMove ? effectMove.attack.name+" · 剩余 "+((forcedMoveMaxDist(effectMove.attack)??0)-(effectMove.steps??[]).reduce((n,s)=>n+s.dist,0))+" 格" : "强制移动模式"}</b>
             <span>
               点击要移动的目标棋子 → 周围出现 <b>8 方向箭头</b>（灰=不可达，数字=可移格数），点箭头逐格移动；
               也可直接点其 <b>直线</b>（直/斜）合法落点移动；可逐个移动多个目标。
@@ -7727,7 +7764,7 @@ export default function App() {
             </span>
           </div>
           <div className="es-fmovebar-actions">
-            <button className="es-btn-inline" onClick={cancelForcedMove}>取消</button>
+            <button className="es-btn-inline" onClick={cancelForcedMove}>{effectMove.segmentMove?"放弃滑移":"取消"}</button>
             <button className="es-btn-apply" onClick={finishEffectMove}>完成移动并结算效果</button>
           </div>
         </div>

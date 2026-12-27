@@ -6,6 +6,7 @@ import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey
 import { DAMAGE_TYPE_ZH } from "./types.ts";
 import { readAura } from "./battle/auraSpec.ts";
 import { completeAuraRange, readStatRule, type AuraReference } from "./battle/statRules.ts";
+import { bindSegmentOptions } from "./monsterSegments.ts";
 import { plainReference, repeatedHit } from "./monsterReference.ts";
 import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
 import { bindAttackResponses } from "./battle/readAttackResponse.ts";
@@ -1885,19 +1886,17 @@ export function parseCreature(entry: Entry): CombatantStats | null {
           opt.unparsed = undefined;
         }
       }
+      bindSegmentOptions(opt,stats.attacks,DEFENSE_MAP,CONDITION_ZH);
       stats.attacks.push(opt);
   }
 
   for (const a of stats.attacks) {
     if (!a.multiRefs || a.attack!=null || a.attackVar || a.effectSpecs?.some(e=>e.kind!=="manual")) continue;
     const header=entry.sourceText.slice(a.monsterSource!.start).split("</div>",1)[0].replace(/<[^>]*>|\{\{[^}]*\}\}|\s/g,"");
-    if (repeatedHit(a,stats.attacks,header)) {
-      a.coverage="fully";
-      a.unparsed=undefined;
-      a.effectSpecs=undefined;
-    } else if (!plainReference(a,stats.attacks,header)) {
+    if (!plainReference(a,stats.attacks,header)) {
       a.coverage="manual";
       a.unparsed=[a.effectText];
+      if (repeatedHit(a,stats.attacks,header)) a.segmentCoverage="fully";
     }
   }
   bindMovingAttacks(stats.attacks,entry.name,entry.sourceText,CONDITION_ZH);
