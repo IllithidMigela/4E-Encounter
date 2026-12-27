@@ -1,6 +1,6 @@
 # 怪物库导入报告（旧数据 与 最新怪物数据 格式统一）
 
-生成时间：2026-12-20T16:40:26.101Z
+生成时间：2026-12-27T14:11:03.892Z
 
 ## 一、格式差异（旧 vs 新）
 
@@ -19,11 +19,11 @@
 | 项目 | 数量 |
 | --- | --- |
 | 旧库条目 | 267 |
-| 新数据文件 | 928（唯一标题 908） |
-| 新库内部重名（同 title） | 20 个（保留更完整版本） |
-| 新旧 title 冲突 | 6 个 |
-| 合并后总数 | 1172 |
-| 解析成功（可加入遭遇） | 1033 |
+| 新数据文件 | 928（唯一标题 903） |
+| 新库内部重名（同 title） | 25 个（保留更完整版本） |
+| 新旧 title 冲突 | 7 个 |
+| 合并后总数 | 1166 |
+| 解析成功（可加入遭遇） | 1027 |
 | 解析失败（召唤物/模板等，仅存档） | 139 |
 
 ## 三、新旧 title 冲突处理明细
@@ -36,6 +36,7 @@
 | 狂怒龙兽 Rage Drake | 合并（旧→新） | 旧库为完整属性块，与新库为同一只怪物，保留新数据（旧源 MM / 新源 MM） |
 | 凶暴熊 Dire Bear | 两条保留 | 旧库为召唤物属性（非完整属性块），数据不同；旧条目 id 加「（召唤）」后缀保留（旧源 HoF） |
 | 凶暴狼 Dire Wolf | 合并（旧→新） | 旧库为完整属性块，与新库为同一只怪物，保留新数据（旧源 MM / 新源 MM） |
+| 狼蛇魔 Molydeus | 合并（旧→新） | 旧库为完整属性块，与新库为同一只怪物，保留新数据（旧源 MM3 / 新源 MM3） |
 
 ## 四、新库内部重名处理明细（保留更完整版本）
 
@@ -48,6 +49,9 @@
 | 血魔龙兽 Bloodseeker Drake | MM/067-血魔龙兽 Bloodseeker Drake.json | MM/422-血魔龙兽 Bloodseeker Drake.json |
 | 灰矮人斥候 Duergar Scout | MM/430-灰矮人斥候 Duergar Scout.json | MM/077-灰矮人斥候 Duergar Scout.json |
 | 灰矮人守卫 Duergar Guard | MM/078-灰矮人守卫 Duergar Guard.json | MM/429-灰矮人守卫 Duergar Guard.json |
+| 次级气元素 Lesser Air Elemental | MM/089-小型气元素 Lesser Air Elemental.json | MM3/735-次级气元素 Lesser Air Elemental.json |
+| 次级地元素 Lesser Earth Elemental | MM3/738-次级地元素 Lesser Earth Elemental.json | MM/090-小型土元素 Lesser Earth Elemental.json |
+| 次级火元素 Lesser Fire Elemental | MM3/741-次级火元素 Lesser Fire Elemental.json | MM/091-小型火元素 Lesser Fire Elemental.json |
 | 霜巨人 Frost Giant | MM/480-霜巨人 Frost Giant.json | MM/122-霜巨人 Frost Giant.json |
 | 霜泰坦 Frost Titan | MM/124-霜泰坦 Frost Titan.json | MM/482-霜泰坦 Frost Titan.json |
 | 死誓豺狼人 Deathpledged Gnoll | MM/134-死誓豺狼人 Deathpledged Gnoll.json | MM/486-死誓豺狼人 Deathpledged Gnoll.json |
@@ -57,10 +61,12 @@
 | 铁魔像 Iron Golem | MM/159-铁魔像 Iron Golem.json | MM/501-铁魔像 Iron Golem.json |
 | 绿泥怪 Green Slime | MM/216-绿泥怪 Green Slime.json | MM/572-绿泥怪 Green Slime.json |
 | 黑布丁 Black Pudding | MM/218-黑布丁 Black Pudding.json | MM/569-黑布丁 Black Pudding.json |
+| 黑布丁之卵 Black Pudding Spawn | MM/219-黑布丁之卵 Black Pudding Spawn.json | MM2/570-黑布丁衍体 Black Pudding Spawn.json |
 | 锈蚀怪 Rust Monster | MM/578-锈蚀怪 Rust Monster.json | MM/245-锈蚀怪 Rust Monster.json |
 | 幼年锈蚀怪集群 Young Rust Monster Swarm | MM/247-幼年锈蚀怪集群 Young Rust Monster Swarm.json | MM/579-幼年锈蚀怪集群 Young Rust Monster Swarm.json |
 | 战蜥人打击者 Troglodyte Thrasher | MM/265-战蜥人打击者 Troglodyte Thrasher.json | MM/609-战蜥人打击者 Troglodyte Thrasher.json |
 | 刃狂巨魔 Bladerager Troll | MM/269-刃狂巨魔 Bladerager Troll.json | MM/613-刃狂巨魔 Bladerager Troll.json |
+| 蛇人暗咒者 Yuan-ti Malison Stalker | MM/282-蛇人暗咒者 Yuan-ti Malison Stalker.json | MM3/938-蛇人毒咒潜行者 Yuan-ti Malison Stalker.json |
 
 ## 五、解析失败条目（仅存档、不可加入遭遇）
 
