@@ -1,6 +1,7 @@
 import {expect,it} from 'vitest'
 import {scoreResource as score} from './monster-resource-score.mjs'
 import {readFileSync} from 'node:fs'
+import {parseCreature} from '../src/monsterParse.ts'
 
 const manual = {kind:'manual', raw:'待裁决'}
 it('只抵消对应次数，保留其他原文和同文多次效果',()=>{
@@ -18,6 +19,14 @@ it('人工附效不抹掉攻击或伤害，缺证标签不送分',()=>{
 it('十条各完成十分之一合计一条',()=>{
   const s=score({coverage:'partial',attack:5,effectSpecs:Array(9).fill(manual)})
   expect(s.ratio*10).toBe(1)
+})
+it('MM1 幼年白龙的本能狂暴以 movingAttack 计本体，保留待裁决部分',()=>{
+  const cards=JSON.parse(readFileSync(new URL('../public/data/creature.json',import.meta.url),'utf8'))
+  const card=cards.find(c=>c.source==='MM' && c.name==='幼年白龙')
+  const power=parseCreature(card).attacks.find(p=>p.name==='本能狂暴')
+  expect(power.movingAttack).toMatchObject({timing:'firstEntry'})
+  expect(score({...power,movingAttack:undefined}).bodyOk).toBe(false)
+  expect(score(power)).toMatchObject({bodyOk:true,okParts:1,parts:2,tier:'部分'})
 })
 it('只核对三册资源，逐条验证计分、分档及真实卡案例',()=>{
   const read=name=>JSON.parse(readFileSync(new URL('../public/data/'+name+'.json',import.meta.url),'utf8'))

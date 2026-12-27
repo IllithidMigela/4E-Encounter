@@ -13,7 +13,7 @@ export function scoreResource(power) {
   const duplicates = (power.unparsed?.length ?? 0) - unmatched.length
   const effects = specs.filter(s => s.kind && s.kind !== 'manual').length
   const direct = Number.isFinite(power.attack) || !!(power.attackVar || power.damageExpr?.trim() ||
-    power.turnResponse || power.statRule || power.opportunityReach || power.selfMove || power.passiveRegen)
+    power.turnResponse || power.statRule || power.opportunityReach || power.selfMove || power.movingAttack || power.passiveRegen)
   const declared = ['fully','partial'].includes(power.coverage)
   const bodyOk = direct || (declared && !!(effects || power.multiRefs?.length))
   const unverified = power.coverage === 'fully' && !bodyOk
