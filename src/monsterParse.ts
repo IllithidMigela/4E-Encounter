@@ -1299,13 +1299,23 @@ function readTurnResponse(text:string,owner:string,aura:boolean):TurnResponse|un
 /** 只读完整标题和正文。不能从某个分句的距离反推使用者、动作或触发条件。 */
 // MOV-14 只读持有者对所有敌人的固定范围。分武器、分目标或附带条件整条留给 DM。
 function fixedOpportunityReach(text:string, owner:string) {
-  const body=text.replace(/\s/g,"").replace(/^效果[:：]/,"").normalize("NFKC");
-  const match=/^该?([^，。()]+?)可以对(?:其|它)(.+)的(?:所有)?敌人(?:进行|发动)借机攻击。?$/.exec(body);
-  if (!match || !owner.replace(/\s/g,"").normalize("NFKC").includes(match[1]) ||
-      /盟友|敌人|目标|其他|每轮|仅|如果|重伤|选择|或/.test(match[1])) return;
-  const range=/^(.+?)以?内$/.exec(match[2])?.[1];
-  const value=range?.match(/^(?:武器)?触及范围\((.+)\)$/)?.[1] ??
-    match[2].match(/^触及范围内\((.+)\)$/)?.[1] ?? range;
+  const body=text.normalize("NFKC").replace(/\s/g,"").replace(/^效果:/,"");
+  const sentence=/^([^,。():]+?)可以(.+?)。?$/.exec(body);
+  if (!sentence) return;
+  const [,subject,predicate]=sentence;
+  const name=owner.normalize("NFKC").replace(/\s/g,"").split(",")[0];
+  // 裸名须与卡名一致。「该 + 族名/称号」沿用卡名中的简称。
+  const short=/^该(.{2,})$/.exec(subject)?.[1];
+  if (subject!==name && (!short || !name.includes(short))) return;
+  if (/盟友|敌人|目标|其他|每轮|仅|如果|重伤|选择|或/.test(subject)) return;
+
+  // 范围可修饰敌人，也可作地点状语。后者的敌人可在攻击之前或由「对抗」引出。
+  const scope=/^对(?:其|它)(.+)的(?:所有|全部)?敌人(?:进行|发动)借机攻击$/.exec(predicate)?.[1] ??
+    /^在(?:其|他的|它的)?(.+?)对(?:全部|所有)?敌人(?:进行|发动)借机攻击(?:对抗)?$/.exec(predicate)?.[1] ??
+    /^在(?:其|他的|它的)?(.+?)(?:进行|发动)借机攻击对抗(?:全部|所有)?敌人$/.exec(predicate)?.[1];
+  if (!scope) return;
+  const value=/^(?:武器)?触及(?:范围)?\((.+)\)内$/.exec(scope)?.[1] ??
+    /^触及范围内\((.+)\)$/.exec(scope)?.[1] ?? /^(.+?)(?:以|范围)?内$/.exec(scope)?.[1];
   const raw=value?.match(/^([1-9]\d*|[一二两三四五六七八九十])格$/)?.[1];
   if (!raw) return;
   const n=zhNum(raw) ?? Number(raw);
@@ -1322,7 +1332,11 @@ function readFixedTrait(opt: AttackOption, header: string, owner: string) {
     if (/如果|选择|或|每轮|直到|限次|消耗|动作|遭遇/.test(header)) return;
     if (!aura && header==="威胁触及") {
       const reach=fixedOpportunityReach(text,owner);
-      if (!reach || opt.effectSpecs?.some(e=>e.kind!=="manual")) return;
+      if (!reach || opt.effectSpecs?.some(e=>e.kind!=="manual")) {
+        // 不能把附加效果从借机条件中拆出来当成独立可执行的效果。
+        opt.effectSpecs=undefined;
+        return;
+      }
       opt.opportunityReach=reach;
       opt.target="自身";
       opt.coverage="fully";

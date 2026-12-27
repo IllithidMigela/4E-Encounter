@@ -1,4 +1,4 @@
-// node scripts/monster-reach-witness.mjs [creature.json]。独立浏览器，不写入用户存档。
+// node scripts/monster-reach-witness.mjs [creature.json] [--fill]。独立浏览器，不写入用户存档。
 // 每次由原卡重新解析；用正式借机面板固定骰值，验证同一移动的撤回和重放。
 import {createServer} from 'vite'
 import {createRequire} from 'node:module'
@@ -6,9 +6,12 @@ import {readFileSync} from 'node:fs'
 import assert from 'node:assert/strict'
 const {chromium}=createRequire(import.meta.url)('../.workbuddy/tools/ui-test/node_modules/playwright-core')
 const read=f=>JSON.parse(readFileSync(f,'utf8'))
-const library=read(process.argv[2]??'public/data/creature.json').filter(c=>['MM','MM2','MM3'].includes(c.source))
+const args=process.argv.slice(2)
+const library=read(args.find(a=>a!=='--fill')??'public/data/creature.json').filter(c=>['MM','MM2','MM3'].includes(c.source))
 const classes=read('public/data/creature-class.json')
-const cases=[
+const cases=args.includes('--fill')?[
+  ['MM','骨爪',3],['MM','战争巨魔',2],['MM','大地精枪矛兵',2],
+]:[
   ['MM','大地精枪矛兵',2],['MM','位移兽',2],['MM2','英雄杀手多头蛇蜥',3],
   ['MM2','英雄杀手多头蛇蜥',2,'触及范围（3 格）','触及范围（2 格）'],
   // 冻结后只追加数据。三张命中无需附带裁决，另留整册 MM3 验证失手仍扣借机。
