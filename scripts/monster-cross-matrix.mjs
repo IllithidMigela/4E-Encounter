@@ -130,7 +130,7 @@ export function survey(file='public/data/creature.json') {
     if (aura || pureReference(p,card.attacks,header) ||
         (p.selfMove && powerEntry(p,card.attacks).kind==='selfMove') ||
         (p.passiveRegen && p.passiveRegen===card.regeneration) ||
-        p.effectSpecs?.some(e=>e.kind!=='manual') || p.turnResponse) {known++;continue}
+        p.statRule || p.effectSpecs?.some(e=>e.kind!=='manual') || p.turnResponse) {known++;continue}
     const names=card.attacks.filter(a=>a!==p).map(a=>a.name.split(/[（(]/)[0].trim()).filter(Boolean)
     const result=classify(header,p.effectText,names)
     rows.push({index,source:card.source,name:card.name,header,body:p.effectText,reach:p.opportunityReach,coverage:p.coverage,...result})

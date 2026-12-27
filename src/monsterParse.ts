@@ -5,6 +5,7 @@
 import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey, EffectSpec, TurnEffect, TurnResponse } from "./types.ts";
 import { DAMAGE_TYPE_ZH } from "./types.ts";
 import { readAura } from "./battle/auraSpec.ts";
+import { completeAuraRange, readStatRule, type AuraReference } from "./battle/statRules.ts";
 import { plainReference } from "./monsterReference.ts";
 
 export interface Entry {
@@ -1330,6 +1331,14 @@ function readFixedTrait(opt: AttackOption, header: string, owner: string) {
     const aura=opt.kind==="aura";
     if (aura ? !/^[^（(✦]+✦\s*灵气\s*\d+$/.test(header) : opt.freq || header!==opt.name || /[（(✦]/.test(header)) return;
     if (/如果|选择|或|每轮|直到|限次|消耗|动作|遭遇/.test(header)) return;
+    const modifier = readStatRule(text,owner,opt.range);
+    if (modifier && (!aura || (modifier.aura && readAura(opt,owner).mode==="manual"))) {
+      opt.statRule=modifier;
+      opt.effectSpecs=undefined;
+      opt.coverage=modifier.target.distance===null || text.replace(/^效果[:：]/,"").trim().split("。").filter(Boolean).length>1 ? "partial" : "fully";
+      if (opt.coverage==="fully") opt.unparsed=undefined;
+      return;
+    }
     if (!aura && header==="威胁触及") {
       const reach=fixedOpportunityReach(text,owner);
       if (!reach || opt.effectSpecs?.some(e=>e.kind!=="manual")) {
@@ -1488,6 +1497,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       species = "";
     }
     if (cat) stats.category = cat;
+    if (origin && cat) stats.creatureKeywords=rest.split(/[，,、（）()\s]+/).filter(Boolean);
     if (species) stats.species = species;
 
     // XP：同行的第二个 span 通常是 `XP 300` / `XP 2,000`（注意千位逗号）
@@ -1857,12 +1867,12 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       };
       readFixedTrait(opt, stripTags(headerHtml).replace(/^(?:\{\{[^}]*\}\}\s*)+/, ""), entry.name);
       // 无攻值空规格不等于纯伤害。灵气在下方整句核对，引用另核对被引用的攻击。
-      if (opt.attack==null && !opt.attackVar && !opt.turnResponse && !opt.opportunityReach &&
+      if (opt.attack==null && !opt.attackVar && !opt.turnResponse && !opt.opportunityReach && !opt.statRule &&
           !opt.selfMove && !opt.multiRefs && !opt.effectSpecs?.some(e=>e.kind!=="manual")) {
         opt.coverage="manual";
         opt.unparsed=[desc];
       }
-      if (opt.kind === "aura" && !opt.turnResponse) {
+      if (opt.kind === "aura" && !opt.turnResponse && !opt.statRule) {
         const reading = readAura(opt,entry.name);
         if (reading.mode === "manual") {
           opt.coverage = "manual";
@@ -1946,7 +1956,7 @@ export function xpSanity(stats: CombatantStats): { ok: boolean; expected?: numbe
 const ELEMENTAL_SPECIES = new Set(["火系", "水系", "土系", "冰系", "气系", "寒系", "金系"]);
 
 /** 只保留有属性块的怪物，返回可加入遭遇的怪物列表 */
-export function parseMonsterLibrary(entries: Entry[], classMap: CreatureClassMap = {}): CombatantStats[] {
+export function parseMonsterLibrary(entries: Entry[], classMap: CreatureClassMap = {}, references:AuraReference[]=[]): CombatantStats[] {
   const out: CombatantStats[] = [];
   for (const e of entries) {
     const s = parseCreature(e);
@@ -1963,6 +1973,16 @@ export function parseMonsterLibrary(entries: Entry[], classMap: CreatureClassMap
         if (books.length) s.books = books;
       }
       applyCreatureClass(s, classMap[s.name]);
+      for (const p of s.attacks) {
+        if (p.statRule?.target.distance!==null) continue;
+        const book=e.source==="MM" ? "MM1" : e.source;
+        completeAuraRange(p.statRule,p.name,p.effectText,
+          references.filter(r=>r.bookMatched && r.book===book && r.id===e.id));
+        if (p.statRule.evidence) {
+          p.coverage="fully";
+          p.unparsed=undefined;
+        }
+      }
       // 残留清洗：总表白名单未命中的元素召唤物，把误当物种的元素关键词归并为「元素生物」
       if (s.species && ELEMENTAL_SPECIES.has(s.species)) s.species = "元素生物";
       out.push(s);

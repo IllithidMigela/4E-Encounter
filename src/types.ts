@@ -302,6 +302,8 @@ export interface PhaseTriggerHit {
 
 /** 已挂载到棋子上的效果（当前效果列表：数据栏/右栏/hover 卡集中显示） */
 export interface ActiveEffect {
+  /** 只存在于战场投影，须到检定时才知道的目标、来源或缺失事实。 */
+  statCheck?: import("./battle/statRules").StatCheck;
   /** 按持有者和特性实例刷新，独立于灵气离场清理。 */
   response?: { id:string; status?:ConditionKey; encounter:boolean };
   /** 灵气归属。仅范围内生效的条目由当前占格投影生成，不写回棋子。 */
@@ -359,6 +361,9 @@ export interface TurnResponse {
 
 /** 一条攻击/特性选项 */
 export interface AttackOption {
+  statRule?: import("./battle/statRules").StatRule;
+  /** 由攻击来源明确提供，不能从攻击者脚下的地形推定。 */
+  sourceType?: string;
   turnResponse?: TurnResponse | LegacyTurnResponse | (Omit<TurnResponse,"effects"> & {effect:TurnEffect});
   /** 原文标题序号在同一张卡内唯一。位置为 rawText 的 UTF-16 半开区间。 */
   monsterSource?: { ordinal: number; start: number; end: number; section: string; continuations?: number[] };
@@ -545,6 +550,8 @@ export interface CombatantStats {
   category?: string;
   /** 生物种群（括号细分/逗号后，如 鳞爪类/不死生物/人类/巨人…） */
   species?: string;
+  /** 保留种群分类覆盖前的卡面关键词，空数组表示有完整的类型行。 */
+  creatureKeywords?: string[];
   /** 占格数 */
   size: number;
   /** 体型类别（微型/小型/中型/大型/巨型/超巨型…），与 size 互补用于体型筛选 */

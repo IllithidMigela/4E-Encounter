@@ -833,12 +833,13 @@ export default function App() {
     trigger:{aura:false,oppDetect:false,oppResolve:false,provoke:false,zone:false},
     resource:{actionPoint:false}
   }} : preferences,[preferences,manual]);
-  const checkCombatants = useMemo(() => settings.auto.trigger.aura
-    ? auraCheckView(combatants,mapCols,mapRows,obstacles) : combatants,
-    [settings.auto.trigger.aura,combatants,mapCols,mapRows,obstacles]);
+  const fieldFacts = useMemo(()=>({auras:settings.auto.trigger.aura,terrain:{水域:water,困难地形:difficult}}),
+    [settings.auto.trigger.aura,water,difficult]);
+  const checkCombatants = useMemo(() => auraCheckView(combatants,mapCols,mapRows,obstacles,fieldFacts),
+    [fieldFacts,combatants,mapCols,mapRows,obstacles]);
   const cardCombatants = useMemo(() => mapCombatants === combatants ? checkCombatants :
-    settings.auto.trigger.aura ? auraCheckView(mapCombatants,mapCols,mapRows,obstacles) : mapCombatants,
-    [mapCombatants,combatants,checkCombatants,settings.auto.trigger.aura,mapCols,mapRows,obstacles]);
+    auraCheckView(mapCombatants,mapCols,mapRows,obstacles,fieldFacts),
+    [mapCombatants,combatants,checkCombatants,fieldFacts,mapCols,mapRows,obstacles]);
   const [teams, setTeams] = useState<MonsterTeam[]>(loadTeams);
   // 怪物编队配色变化时同步地图棋子：带 `mt:${teamId}` 标记的棋子按「成员色 > 队伍色」更新描边与投影颜色
   useEffect(() => {
@@ -973,7 +974,7 @@ export default function App() {
         return;
       }
       // 怪物库走 loadLibrary（creatures / creatureClass）
-      setMonsters(parseMonsterLibrary(lib.creatures, lib.creatureClass));
+      setMonsters(parseMonsterLibrary(lib.creatures, lib.creatureClass, lib.auraReferences));
       // 角色推导词条走 loadCategory：与速览页共用缓存、含用户自制条目，保证两边计算口径一致
       await reloadCharCategories();
       setReady(true);

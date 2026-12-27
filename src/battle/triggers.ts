@@ -243,14 +243,16 @@ export function settleOABatch(
     const markedPenalty =
       enemy.conditions.includes("marked") && markerName && target.cid !== markerName && (markerId || target.name !== markerName) ? 2 : 0;
     // P0-8：借机者自身的攻击骰修正（效果型 buff）一并计入
-    const attackBonus = effectiveStatsOf(enemy, p.power.attack ?? 0).attack.effective - markedPenalty;
+    const stats = effectiveStatsOf(enemy,p.power.attack ?? 0,{...p.power,opponent:target});
+    const attackBonus = stats.attack.effective - markedPenalty;
     const total = d20 + attackBonus;
-    const defense = effectiveStatsOf(target)[p.power.defense].effective;
+    const defense = effectiveStatsOf(target,0,{...p.power,opponent:enemy})[p.power.defense].effective;
     const hit = crit || (!fumble && total >= defense);
     // 伤害：重击取最大；无伤害表达式 → 仍按注入点数（DM 手填）
     const expr = p.power.damageExpr.trim();
     const exprValid = !!expr && !!parseDiceExpr(expr);
-    const raw = hit ? (crit && exprValid ? maxDamage(expr) : roll.damage(expr)) : 0;
+    const rolled = hit ? (crit && exprValid ? maxDamage(expr) : roll.damage(expr)) : 0;
+    const raw = hit && exprValid ? Math.max(0,rolled+stats.damage.delta) : rolled;
     const dmgResult =
       raw > 0
         ? computeDamage(target, raw, { noMod:ctx.noDamageMods,type: p.power.damageType, weakened: enemy.conditions.includes("weakened") })
@@ -291,6 +293,7 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
   const stampCond = (k: ConditionKey, dur?: string, saveOn?: "end" | "start") => {
     const entry = condUntilOf(dur, source, saveOn);
     if (!entry) return;
+    if (turn?.sourceId) entry.appliedBy=turn.sourceId;
     out.condUntil = { ...(out.condUntil ?? {}), [k]: entry };
   };
   for (const s of specs) {

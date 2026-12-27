@@ -157,8 +157,8 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
             const d20 = res ? res.d20 : manualD20[index] ?? "";
             const dmg = res ? res.damage : 0;
             const enemy = byId.get(p.enemyCid);
-            const attack = enemy && effectiveStatsOf(enemy, p.power.attack ?? 0).attack;
-            const defense = effectiveStatsOf(mover)[p.power.defense];
+            const attack = enemy && effectiveStatsOf(enemy,p.power.attack ?? 0,{...p.power,opponent:mover}).attack;
+            const defense = effectiveStatsOf(mover,0,{...p.power,opponent:enemy})[p.power.defense];
             const hit = res ? res.hit : false;
             return (
               <div key={index} className={"es-settle-row" + (res ? (hit ? " hit" : " miss") : "")}>

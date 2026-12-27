@@ -92,10 +92,10 @@ export function describeManual(row:Entry) {
     (row.note?.trim()?" · "+row.note.trim()+Object.entries(row.mods??{}).map(([k,v])=>" "+DEFENSE_LABEL[k as DefenseKey]+(v>0?"+":"")+v).join("")+"（"+durations[row.timer??"keep"]+"）":"");
 }
 
-export function judged(row:Entry,target:Combatant,key:DefenseKey):Entry{
+export function judged(row:Entry,target:Combatant,key:DefenseKey,attack?:AttackOption,source?:Combatant):Entry{
   if(!row.total || row.result==="跳过")return row;
   // 重新比较当前防御。自动失手不沿用命中时登记的伤害及效果。
-  const defense=effectiveStatsOf(target)[key].effective;
+  const defense=effectiveStatsOf(target,0,{...attack,opponent:source})[key].effective;
   const result=row.override?row.result:Number(row.total)>=defense?"命中":"未命中";
   return {...row,versus:DEFENSE_LABEL[key]+defense,result,
     ...(result==="未命中" && !row.override?{damage:"0",parts:undefined,note:undefined,mods:undefined,condition:"" as const,extra:undefined}:{})};
@@ -145,10 +145,11 @@ export default function ManualAttack({preview,attack,actor,targets,onClose,onApp
   const [draft,setRows]=useState<Entry[]>(()=>targets.map(t=>({cid:t.cid,result:preset===undefined?"":"仅效果",damage:preset??"",condition:"",duration:"sourceEnd"})));
   const rows=draft.map(r=>{
     const t=all.find(x=>x.cid===r.cid)??targets.find(x=>x.cid===r.cid);
-    return t?judged(r,t,attack.defense):r;
+    return t?judged(r,t,attack.defense,attack,source):r;
   });
   const active=rows.filter(row=>row.result!=="跳过");
-  const stats = effectiveStatsOf(source, attack.attack ?? 0);
+  const stats = effectiveStatsOf(source,attack.attack ?? 0,{...attack,
+    opponent:active.length===1 ? all.find(t=>t.cid===active[0].cid) : undefined});
   const names=[...new Set([...source.attacks.map(a=>a.name),...all.flatMap(c=>c.effects?.map(e=>e.label)??[]),...(source.char?.powerNames??[]).map(n=>n.split(" ")[0])])];
   const addSegment=(cid:string)=>{
     setRows(old=>[...old,{cid,result:preset===undefined?"":"仅效果",damage:preset??"",condition:"",duration:"sourceEnd",segment:"",followup:"原动作"}]);
@@ -219,7 +220,7 @@ export default function ManualAttack({preview,attack,actor,targets,onClose,onApp
       const statuses=[row,...row.extra??[]];
       const target=targets.find(t=>t.cid===row.cid)??all.find(t=>t.cid===row.cid);
       if(!target)return null;
-      const defense=effectiveStatsOf(target)[attack.defense];
+      const defense=effectiveStatsOf(target,0,{...attack,opponent:source})[attack.defense];
       const distance=source.pos && target.pos?tokenDistance(source.pos,source.size,target.pos,target.size):null;
       const cover=source.pos && target.pos && parseRange(attack.range).type==="ranged"?
         coverLines(source.pos,source.size,target.pos,target.size,ctx.obstacles,interveningEnemies(source,target,all)).cover:null;

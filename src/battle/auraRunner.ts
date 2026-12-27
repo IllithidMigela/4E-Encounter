@@ -3,6 +3,7 @@ import { DEFENSE_LABEL, type AttackOption, type BattlePhase, type Combatant, typ
 import { auraRules, matchesAuraCondition, readAura, type AuraSpec } from "./auraSpec";
 import { auraStatusTarget, withAuraEffects } from "./auraStatus";
 import { isRangeEffect } from "./effectiveStats";
+import { projectModifiers, type FieldFacts } from "./statSelectors";
 import { applyEffectToCombatant, effectApplyParts } from "./resolve";
 import { immediateRangeOk, immediateTriggerPhase, spaceIntersects } from "./triggers";
 
@@ -98,7 +99,7 @@ function collectAuras(event:AuraEvent, {combatants,cols,rows,blocked}:Field) {
   for (const owner of owners) {
     if (!owner.pos || owner.hp<=0 || owner.cid===actor?.cid) continue;
     for (const power of owner.attacks ?? []) {
-      if (power.kind!=="aura" || auraRadius(power.range)===null) continue;
+      if (power.kind!=="aura" || power.statRule || auraRadius(power.range)===null) continue;
       if (event.kind==="target" && event.phase==="hit") continue;
       if (power.turnResponse) {
         if (event.kind==="enter" && power.turnResponse.event==="enterAura" && event.mover.hp>0 &&
@@ -264,8 +265,9 @@ export function withoutExpiredAuras(combatants: Combatant[]) {
 }
 
 /** 卡面与检定共享。范围修正随持有者和目标的可撤回位置、生命及墙体重建。 */
-export function auraCheckView(combatants: Combatant[], cols: number, rows: number, blocked: Set<string>) {
+export function auraCheckView(combatants: Combatant[], cols: number, rows: number, blocked: Set<string>, facts:FieldFacts={}) {
   combatants = withoutExpiredAuras(combatants);
+  if (facts.auras===false) return projectModifiers(combatants,blocked,facts);
   const view = new Map<string,Combatant>();
   const {active} = collectAuras({kind:"project"},{combatants,cols,rows,blocked});
   for (const hit of active) {
@@ -273,7 +275,7 @@ export function auraCheckView(combatants: Combatant[], cols: number, rows: numbe
     const target = view.get(hit.target.cid) ?? hit.target;
     view.set(target.cid,applyEffectToCombatant(target,hit.eff));
   }
-  return view.size ? combatants.map(c=>view.get(c.cid) ?? c) : combatants;
+  return projectModifiers(view.size ? combatants.map(c=>view.get(c.cid) ?? c) : combatants,blocked,facts);
 }
 
 /** 进入和持有者开始共用写入路径。常驻条目仅出现在检定和数据表的投影中。 */

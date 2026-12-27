@@ -1,14 +1,15 @@
 import { defModOf, effectiveMoveLimit, fmtMod, RUN_SPEED_BONUS } from "../engine";
 import { DEFENSE_LABEL, type ActiveEffect, type Combatant, type DefenseKey } from "../types";
 import { attackModOf, damageModOf } from "./conditionRules";
+import { checkModifier, type CheckFacts } from "./statSelectors";
 
 type Part = { source: string; value: number; duration: string };
-export type Stat = { base: number; effective: number; delta: number; parts: Part[] };
+export type Stat = { base: number; effective: number; delta: number; parts: Part[]; pending?: string[] };
 export type EffectiveStats = ReturnType<typeof effectiveStatsOf>;
 const defenses = ["ac", "fort", "ref", "will"] as const;
 
 export function isRangeEffect(e: ActiveEffect) {
-  return !!e.aura && e.duration === "灵气内";
+  return !!e.aura && (e.duration === "灵气内" || e.duration === "条件满足时");
 }
 
 function expiry(e: ActiveEffect) {
@@ -38,6 +39,7 @@ const labels = { ...DEFENSE_LABEL, speed: "速度", attack: "攻击骰", damage:
 
 /** 一条挂载效果只占一行。保留 DM 备注，以及未结构化的普通效果。 */
 export function effectText(e: ActiveEffect): string {
+  if (e.statCheck) return e.label;
   const entries = modifiers(e);
   if (!entries.length) {
     return [e.label, e.duration && !e.label.includes(e.duration) && e.duration,
@@ -53,7 +55,10 @@ export function effectText(e: ActiveEffect): string {
 }
 
 /** 攻加基数属于具体威能，伤害基数留在骰式中。parts 保留各项原值，取高和限速只看引擎。 */
-export function effectiveStatsOf(c: Combatant, attackBase = 0) {
+export function effectiveStatsOf(c: Combatant, attackBase = 0, facts?:CheckFacts) {
+  if (facts && c.effects?.some(e=>e.statCheck)) {
+    c={...c,effects:c.effects.flatMap(e=>e.statCheck ? checkModifier(e,facts) ?? [] : e)};
+  }
   const stat = (base: number, delta: number): Stat => ({ base, delta, effective: base + delta, parts: [] });
   const defense = (k: DefenseKey) => stat(c[k], defModOf(c, k));
   const stats = {
@@ -63,6 +68,7 @@ export function effectiveStatsOf(c: Combatant, attackBase = 0) {
     damage: stat(0, damageModOf(c)),
   };
   for (const effect of c.effects ?? []) {
+    for (const key of effect.statCheck?.stats ?? []) (stats[key].pending??=[]).push(effect.label);
     for (const [key, value] of modifiers(effect)) {
       stats[key].parts.push({ source: effect.source || effect.label, value, duration: expiry(effect) });
     }

@@ -205,7 +205,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
     const target = targets.find(c=>c.cid===cid);
     if (target?.rosterHidden) return "—";
     const key = (["ac","fort","ref","will"] as const).find(k=>DEFENSE_LABEL[k]===label);
-    const stat = target && key && effectiveStatsOf(target)[key];
+    const stat = target && key && effectiveStatsOf(target,0,{...attack,opponent:attacker})[key];
     return stat?.effective === value ? <StatValue stat={stat}/> : value;
   };
   // 任一关键环节关闭自动 → 本次默认进手动模式（结算条展开输入项）；「本次手动」按钮也可随时切入
@@ -238,9 +238,13 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
       const parts=MODIFIERS.filter(m=>overrides[m.key]??keys.has(m.key));
       const {attack:advAttack,damage}=basicSituationalBonus(attack.conditionalBasic,parts.some(p=>p.key==="combatAdv"),t);
       if (advAttack) parts.push({key:"nimbleBlade",label:"灵巧之刃",value:advAttack});
-      return {cid:t.cid,name:t.name,parts,damage,total:parts.reduce((v,m)=>v+m.value,0)};
+      const stats=effectiveStatsOf(attacker,bonus,{...attack,opponent:t});
+      const defense=effectiveStatsOf(t,0,{...attack,opponent:attacker});
+      const pending=new Set([...(attacker.rosterHidden ? [] : [...stats.attack.pending??[],...stats.damage.pending??[]]),
+        ...(t.rosterHidden ? [] : defense[attack.defense].pending??[])]);
+      return {cid:t.cid,name:t.name,parts,damage,stats,defense,pending,total:parts.reduce((v,m)=>v+m.value,0)};
     });
-  },[targets,checked,attacker,rangeType,flanking,conceal,cover,A.mods,auto.life.condMods,overrides,attack.conditionalBasic]);
+  },[targets,checked,attacker,rangeType,flanking,conceal,cover,A.mods,auto.life.condMods,overrides,attack,bonus]);
   const modCount=(key:string)=>byTarget.filter(t=>t.parts.some(m=>m.key===key)).length;
   // 每个目标独立的 d20 掷骰（自动模式打开即掷；手动模式留空由 DM 填）
   const [rolls, setRolls] = useState<Record<string, TargetRoll>>({});
@@ -341,13 +345,17 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
   }, []);
 
   // P0-8：已挂载效果的攻击骰/伤害骰修正与情境调整一并进入计算（可在抽屉看到来源）
-  const stats = effectiveStatsOf(attacker, bonus);
+  const stats = byTarget.length===1 ? byTarget[0].stats : effectiveStatsOf(attacker,bonus);
   const effectAtkMod = stats.attack.delta;
   const effectDmgMod = stats.damage.delta;
   /** 进入命中判定的调整值合计（情境 + 效果），同时写进 TargetResolution.modTotal 供日志追溯 */
-  const totalMod = (byTarget[0]?.total??0) + effectAtkMod;
+  const totalMod = (byTarget[0]?.total??0) + (byTarget[0]?.stats.attack.delta??effectAtkMod);
   // 自动调整来源说明（B4：所有自动修正都能在结算条看到来源）
-  const autoAdj={parts:byTarget.flatMap(t=>[...t.parts.map(m=>({label:t.name+" "+m.label+" "+fmtMod(m.value)})),...(t.damage && A.damage ? [{label:t.name+" 条件伤害 "+fmtMod(t.damage)}] : [])])};
+  const autoAdj={parts:byTarget.flatMap(t=>[
+    ...t.parts.map(m=>({label:t.name+" "+m.label+" "+fmtMod(m.value)})),
+    ...(t.damage && A.damage ? [{label:t.name+" 条件伤害 "+fmtMod(t.damage)}] : []),
+    ...Array.from(t.pending,label=>({label:t.name+" "+label})),
+  ])};
   const halfOnMiss = attack.halfDamageOnMiss === true;
   // 单个目标的命中判定（d20 可由 DM 编辑/覆盖）；多重攻击逐段独立判定
   const targetResults: TargetResolution[] = useMemo(() => {
@@ -355,8 +363,8 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
     return targets
       .filter((c) => checked.has(c.cid))
       .map((c, ti) => {
-        const totalMod=byTarget[ti].total+effectAtkMod;
-        const targetStats = effectiveStatsOf(c);
+        const totalMod=byTarget[ti].total+byTarget[ti].stats.attack.delta;
+        const targetStats = byTarget[ti].defense;
         // 多重攻击：逐段独立掷骰
         if (effHits > 1 && segPlan) {
           const indices = allocation === undefined ? segPlan.map((_,i)=>i) : allocation?.get(c.cid) ?? [];
@@ -497,13 +505,14 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
   const autoDamage = A.damage && !!parseDiceExpr(text);
   const previewTargets = useMemo(() => targetResults.map(t=>{
     if(!t.segments || !segPlan)return t;
+    const effectDmgMod=byTarget.find(x=>x.cid===t.cid)!.stats.damage.delta;
     return {...t,segments:t.segments.map(s=>{
       const n=s.n-1;
       const raw=Number(segDmgManual[t.cid]?.[n]);
       return withSegmentDamage(s,segPlan[n],halfOnMiss,autoDamage,effectDmgMod,
         segDmg[t.cid]?.[n], Number.isSafeInteger(raw) && raw>=0 ? raw : 0);
     })};
-  }),[targetResults,segPlan,segDmg,segDmgManual,halfOnMiss,autoDamage,effectDmgMod]);
+  }),[targetResults,segPlan,segDmg,segDmgManual,halfOnMiss,autoDamage,byTarget]);
   const dmgResults: Record<string, number> = useMemo(() => {
     const out: Record<string, number> = {};
     if (isEffect || !text) return out;
@@ -524,8 +533,10 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
         out[t.cid] = t.segments.reduce((sum,s)=>sum+(s.fullDamage??s.damage),0);
         continue;
       }
+      const row=byTarget.find(x=>x.cid===t.cid)!;
+      const effectDmgMod=row.stats.damage.delta;
       if (t.hit) {
-        const extra=byTarget.find(x=>x.cid===t.cid)?.damage??0;
+        const extra=row.damage;
         if (!autoDamage) {
           out[t.cid] = manualOf(t.cid);
         } else if (independentDmg) {
@@ -557,6 +568,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
     const out: Record<string, { raw: number; eff: number; adj: string[]; type?: string; dmgMod?: number; absorbed?: number }> = {};
     for (const t of previewTargets) {
       const raw = dmgResults[t.cid] ?? 0;
+      const effectDmgMod=byTarget.find(x=>x.cid===t.cid)!.stats.damage.delta;
       const applies = raw > 0 && (t.hit || halfOnMiss);
       const target = targets.find((x) => x.cid === t.cid);
       if (!applies || !target) {
@@ -589,7 +601,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
       };
     }
     return out;
-  }, [previewTargets, dmgResults, targets, workingAttack.damageType, attacker, auto.life.damageMods, halfOnMiss, effectDmgMod]);
+  }, [previewTargets, dmgResults, targets, workingAttack.damageType, attacker, auto.life.damageMods, halfOnMiss, byTarget]);
 
   const previewTotal = useMemo(() => {
     if (isEffect) return null;
@@ -679,7 +691,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
           modTotal: 0,
           total: 0,
           damageTotal: 0,
-          defense: effectiveStatsOf(c)[attack.defense].effective,
+          defense: effectiveStatsOf(c,0,{...attack,opponent:attacker})[attack.defense].effective,
           defenseLabel: DEFENSE_LABEL[attack.defense],
         })),
         damageTotal: 0,
@@ -886,6 +898,8 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
           )}
           {!isEffect &&
             previewTargets.map((t) => {
+              const stats=byTarget.find(x=>x.cid===t.cid)!.stats;
+              const effectAtkMod=stats.attack.delta;
               const shared = !independentDmg;
               const dmg = dmgResults[t.cid] ?? 0;
               const missLabel = dmg > 0 && targets.find(c => c.cid === t.cid)?.tier !== "杂兵" ? "未命中（半伤）" : "未命中";

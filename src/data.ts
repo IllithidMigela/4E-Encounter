@@ -1,5 +1,6 @@
 // 数据加载 + 怪物解析（解析逻辑见 ./monsterParse.ts，此处 re-export 保持调用方兼容）
 import type { Entry, CreatureClassMap } from "./monsterParse";
+import type { AuraReference } from "./battle/statRules";
 export * from "./monsterParse";
 
 /** 从 public/data 加载 JSON（构建后为静态文件） */
@@ -22,19 +23,22 @@ export interface LibraryData {
   races: Entry[];
   /** 总表怪物分类白名单：按名称覆盖 role/origin/category/species */
   creatureClass: CreatureClassMap;
+  auraReferences?: AuraReference[];
   ready: boolean;
   error?: string;
 }
 
 export async function loadLibrary(): Promise<LibraryData> {
   try {
-    const [creatures, classes, races, creatureClass] = await Promise.all([
+    const [creatures, classes, races, creatureClass, auraReferences] = await Promise.all([
       loadJson<Entry>("creature.json"),
       loadJson<Entry>("class.json"),
       loadJson<Entry>("race.json"),
       loadJsonObject<CreatureClassMap[string]>("creature-class.json"),
+      // 可选的本地合订本。缺失时不阻断开局，未知灵气半径留待裁决。
+      loadJson<AuraReference>("monsters.json").catch(()=>[]),
     ]);
-    return { creatures, classes, races, creatureClass, ready: true };
+    return { creatures, classes, races, creatureClass, auraReferences:Array.isArray(auraReferences) ? auraReferences : [], ready: true };
   } catch (e) {
     return { creatures: [], classes: [], races: [], creatureClass: {}, ready: false, error: String(e) };
   }
