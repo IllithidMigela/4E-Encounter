@@ -763,17 +763,6 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
   const settleTone = isEffect ? "effect" : anyCrit ? "crit" : allHit ? "hit" : anyHit ? "mixed" : targetResults.length === 0 ? "none" : "miss";
   const summary = effectSummary(attack);
   const barTone = settleTone;
-  if(responses && responder && reply?.power){
-    const p=reply.power,all=responses.ctx.combatants;
-    const effect=p.attack===null && !p.attackVar;
-    return <ManualAttack {...responses} source={responder} actor={tokenName(responder,all)}
-      parent={attacker.name+" · "+attack.name} all={all} attack={p} preset={effect?"0":undefined}
-      targets={[all.find(c=>c.cid===reply.targetId)??(effect?responder:attacker)]}
-      onClose={()=>setReply(undefined)} onApply={(entries,picks,nested)=>{
-        responses.onApply(entries,picks,nested??reply);
-        if(!nested)setReply(undefined);
-      }}/>;
-  }
   const hasResponses=!!responses && possible.length>0;
   const showResponses=hasResponses && !collapsed;
   const barRef=useRef<HTMLDivElement>(null);
@@ -803,6 +792,21 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
     window.addEventListener("resize",place);
     return ()=>{ro?.disconnect();window.removeEventListener("resize",place)};
   },[showResponses]);
+
+  // 选中待裁决响应后切到该威能的结算面板。必须留在全部 Hook 之后：
+  // 放在前面会跳过下方 Hook，触发 "Rendered fewer hooks than expected" 整页白屏。
+  if(responses && responder && reply?.power){
+    const p=reply.power,all=responses.ctx.combatants;
+    const effect=p.attack===null && !p.attackVar;
+    return <ManualAttack {...responses} source={responder} actor={tokenName(responder,all)}
+      parent={attacker.name+" · "+attack.name} all={all} attack={p} preset={effect?"0":undefined}
+      targets={[all.find(c=>c.cid===reply.targetId)??(effect?responder:attacker)]}
+      onClose={()=>setReply(undefined)} onApply={(entries,picks,nested)=>{
+        responses.onApply(entries,picks,nested??reply);
+        if(!nested)setReply(undefined);
+      }}/>;
+  }
+
   const responsePanel=showResponses && responses && respBox && typeof document!=="undefined" && createPortal(
     <div className={"es-response-panel"+(respBox.stacked?" stacked":"")}
       style={{left:respBox.left,bottom:respBox.bottom,width:respBox.width}}>
