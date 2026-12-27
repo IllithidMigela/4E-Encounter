@@ -368,6 +368,8 @@ export interface AttackOption {
   /** 怪物整项识别，保留原威能的动作、频率及来源。 */
   selfMove?: { kind:"shift"|"teleport"; distance:number };
   passiveRegen?: number;
+  /** MOV-14 常驻借机权限。仍须有够得着目标的近战基本攻击。 */
+  opportunityReach?: number;
   powerEffects?: import("./battle/powerEffects").PowerEffects;
   chargeRush?: boolean;
   conditionalBasic?: {advAttack:number;advDamage:number;bloodiedDamage:number};

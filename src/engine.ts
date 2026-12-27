@@ -1081,17 +1081,13 @@ export function forcedMoveReach(
 
 // ---------- 批 2-1：威胁触及 / 掩护 / 墙几何 / zone 生命周期（纯函数） ----------
 
-/** 威胁触及（借机范围）：数据优先——近战威能 range「近战N」中取最大 N（>1 用之）；
- * 否则按体型回落 {1:1, 2:2, 3:3, 4:4}（本工程 size=每边格数，Medium=1/Large=2/Huge=3/Gargantuan=4）。 */
-export function threatReachOf(c: Pick<Combatant, "attacks" | "size">): number {
-  let reach = 0;
-  for (const a of c.attacks ?? []) {
-    const m = (a.range ?? "").match(/近战(\d+)/);
-    if (m) reach = Math.max(reach, parseInt(m[1], 10));
-  }
-  if (reach > 1) return reach;
-  const size = c.size ?? 1;
-  return size >= 4 ? 4 : size;
+/** MOV-12/14：默认只威胁邻格。体型改变占地，普通近战距离不扩大借机范围。 */
+export function threatReachOf(c: Pick<Combatant, "attacks">): number {
+  return (c.attacks ?? []).reduce((reach,a)=>{
+    const n=a.opportunityReach;
+    return a.kind==="trait" && a.attack===null && !a.attackVar && !a.trigger && !a.triggerAction &&
+      !a.freq && !a.roundLimit && !a.usageReview && n && Number.isSafeInteger(n) ? Math.max(reach,n) : reach;
+  },1);
 }
 
 /** 威胁格集（不含自身占地）：攻击者占地外围 reach 格 */

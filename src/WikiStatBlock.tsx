@@ -274,7 +274,8 @@ export default function WikiStatBlock({ c, round, onPatch, onPreview, onSelectAt
                 {flabel && <span className={"wst-freq" + (fk === "encounter" ? " enc" : fk === "daily" ? " daily" : fk === "recharge" ? " recharge" : "")}>{exhausted ? `${flabel}·已用` : flabel}</span>}
                 {/* 批 3 收尾：解析质量徽标——partial=部分自动、manual=需裁决 */}
                 {atk?.coverage === "partial" && <span className="wst-pcov partial" title="该威能已解析主体，部分效果需 DM 手动裁决">部分自动</span>}
-                {atk?.usageReview ? <span className="wst-pcov manual" title={atk.usageReview}>DM 核对限制</span> : atk?.coverage === "manual" && <span className="wst-pcov manual" title="该威能解析不出可执行效果，由 DM 裁决">需裁决</span>}
+                {atk?.opportunityReach && <span className="wst-pcov">已识别 · 借机 {atk.opportunityReach} 格</span>}
+                {(atk?.usageReview || atk?.coverage === "manual") && <span className="wst-pcov manual" title={atk.usageReview ?? "请按原文裁决"}>需 DM 裁决</span>}
                 {!readOnly && exhausted && payment.scope === "frequency" && fk === "recharge" && (
                   <button
                     className="wst-recharge"

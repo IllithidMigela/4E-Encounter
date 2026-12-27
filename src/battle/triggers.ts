@@ -16,6 +16,7 @@ import {
   sameTeam,
   threatCells,
   threatReachOf,
+  tokenDistance,
   zoneCellsOf,
   zonesAt,
   type DamageOpts,
@@ -45,6 +46,8 @@ export interface OAProvoker {
   atIndex: number;
   /** 发动借机时移动者的位置 */
   fromCell: Point;
+  /** MOV-14 的来源距离，供借机面板与日志复核。 */
+  opportunityReach?: number;
   /** DM 裁决标注（目盲/被支配等无法自动判定的敌人） */
   dmNote?: string;
 }
@@ -96,11 +99,32 @@ function reachOf(a: AttackOption): number {
   return m ? parseInt(m[1], 10) : 0;
 }
 
-/** 敌人能否自动结算借机：无助/失去意识/震慑/石化/被支配 不能（被支配标注 DM 裁决）；目盲标注 DM 裁决。 */
-function opportunityReach(e:Combatant){
-  // 普通长兵器、体型和其他近战威能不会自动赋予威胁触及。
-  return e.attacks.some(a=>/威胁触及|威胁触及范围|threatening reach/i.test(a.name+" "+(a.trigger??""))) ? threatReachOf(e) : 1;
+/** 扩展借机只选够得着该占地的随意近战基本攻击，不能借用其他威能的距离。 */
+function opportunityPower(e:Combatant, reach:number, pos:Point, size:number) {
+  if (reach===1) return oaPowerOf(e);
+  const distance=tokenDistance(e.pos!,e.size,pos,size);
+  return e.attacks.find(a=>{
+    const source=a.monsterSource;
+    return source && e.rawText?.slice(source.start,source.end).split("</div>",1)[0].includes("{{$:/dnd/images/meleebasic}}") &&
+      a.kind==="standard" && a.freq==="随意" && !a.trigger && !a.triggerAction && !a.usageReview && !a.roundLimit &&
+      a.attack!=null && Number(/^近战\s*(\d+)$/.exec(a.range)?.[1])>=distance;
+  }) ?? null;
 }
+
+function opportunity(e:Combatant,reach:number,pos:Point,size:number,atIndex:number,dm:string[]):OAProvoker | undefined {
+  const power=opportunityPower(e,reach,pos,size);
+  if (!power) {
+    dm.push(e.name+" 无可用借机威能，需 DM 裁决");
+    return;
+  }
+  return {enemyCid:e.cid,power,atIndex,fromCell:{...pos},...(reach>1?{opportunityReach:reach}:{})};
+}
+
+export function opportunityLabel(p:OAProvoker) {
+  return p.opportunityReach ? "威胁触及 "+p.opportunityReach+" 格 · "+p.power.name+" · " : "";
+}
+
+/** 敌人能否自动结算借机 */
 function oaEligible(e: Combatant, dm: string[]): boolean {
   if (e.conditions.includes("dazed") || e.conditions.includes("surprised")) return false;
   if (e.conditions.some((k) => k === "helpless" || k === "unconscious" || k === "stunned" || k === "petrified")) return false;
@@ -145,7 +169,7 @@ export function detectMoveOA(mover: Combatant, path: Point[], ctx: TriggerCtx): 
   );
   for (const e of enemies) {
     if (!oaEligible(e, dm)) continue;
-    const reach = opportunityReach(e);
+    const reach = threatReachOf(e);
     const threat = threatCells(e.pos!, e.size, reach, ctx.cols, ctx.rows);
     let prevSpace = mover.pos;
     let prevHit = spaceIntersects(prevSpace, mover.size, threat);
@@ -153,13 +177,11 @@ export function detectMoveOA(mover: Combatant, path: Point[], ctx: TriggerCtx): 
       const next = path[i];
       const nextHit = spaceIntersects(next, mover.size, threat);
       if (prevHit && !losBlocked(e.pos!,prevSpace,ctx.obstacles,e.size,mover.size) && (prevSpace.x !== next.x || prevSpace.y !== next.y)) {
-        const power = oaPowerOf(e);
-        if (power) {
-          out.push({ enemyCid: e.cid, power, atIndex: i, fromCell: { ...prevSpace } });
-        } else {
-          dm.push(`${e.name} 无借机威能（DM 裁决）`);
+        const candidate=opportunity(e,reach,prevSpace,mover.size,i,dm);
+        if (candidate) {
+          out.push(candidate);
+          break;
         }
-        break;
       }
       prevSpace = next;
       prevHit = nextHit;
@@ -184,16 +206,15 @@ export function detectPowerOA(actor: Combatant, power: AttackOption, ctx: Trigge
   for (const e of ctx.combatants) {
     if (e.cid === actor.cid || !e.pos || sameTeam(e, actor, byCid) || e.hp <= 0) continue;
     if (!oaEligible(e, dm)) continue;
-    const reach = opportunityReach(e);
+    const reach = threatReachOf(e);
     const threat = threatCells(e.pos!, e.size, reach, ctx.cols, ctx.rows);
     let adjacent = false;
     for (const k of actorCells) {
       if (threat.has(k)) { adjacent = true; break; }
     }
     if (adjacent && !losBlocked(e.pos,actor.pos,ctx.obstacles,e.size,actor.size)) {
-      const p = oaPowerOf(e);
-      if (p) out.push({ enemyCid: e.cid, power: p, atIndex: 0, fromCell: { ...actor.pos } });
-      else dm.push(`${e.name} 无借机威能（DM 裁决）`);
+      const candidate=opportunity(e,reach,actor.pos,actor.size,0,dm);
+      if (candidate) out.push(candidate);
     }
   }
   if (dm.length > 0 && out.length > 0) out[0].dmNote = dm.join("；");
@@ -546,7 +567,7 @@ export function applyOaDamage(victim: Combatant, results: OAResult[], kind: "oa"
       :{noMod:true});
     if(result.actual<=0)continue;
     // 与 App 原文案逐字一致：reaction 含【威能名】，oa 不含
-    const actionPre = kind === "reaction" ? `被命中反应【${r.provoker.power.name}】` : `借机攻击`;
+    const actionPre = kind === "reaction" ? `被命中反应【${r.provoker.power.name}】` : opportunityLabel(r.provoker)+"借机攻击";
     const rollText =
       `${r.enemyName} 对 ${victim.name} ${actionPre}：d20 ${r.d20} ${fmtMod(r.attackBonus)} = ${r.total} vs ${r.defenseLabel} ${r.defense}，命中 ${result.actual} 点伤害（HP ${next.hp}/${next.maxHp}）。`;
     hits.push({ amount: result.actual, enemyName: r.enemyName, provoker: r.provoker, rollText });

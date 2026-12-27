@@ -135,7 +135,8 @@ export default function SidePanel({ c, round, onPatch, onApplyDamage, onApplyHea
                 {flabel && <span className={"estk-pfreq" + (fk === "encounter" ? " enc" : fk === "daily" ? " daily" : fk === "recharge" ? " recharge" : "")}>{exhausted ? `${flabel}·已用` : flabel}</span>}
                 {/* 批 3 收尾：解析质量徽标——partial=部分自动、manual=需裁决，hover 提示 */}
                 {a.coverage === "partial" && <span className="estk-pcov partial" title="该威能已解析主体，部分效果需 DM 手动裁决">部分自动</span>}
-                {a.coverage === "manual" && <span className="estk-pcov manual" title="该威能解析不出可执行效果，由 DM 裁决">需裁决</span>}
+                {a.opportunityReach && <span className="estk-pcov">已识别 · 借机 {a.opportunityReach} 格</span>}
+                {a.coverage === "manual" && <span className="estk-pcov manual" title="请按原文裁决">需 DM 裁决</span>}
                 <span className="estk-prange">{a.range}</span>
                 {a.target && <span className="estk-ptarget">{a.target}</span>}
                 {a.attack !== null && (

@@ -190,6 +190,7 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
                   {res && hit && dmg > 0 && <span className="es-settle-row-dmg">{dmg} 伤害</span>}
                   {res && res.applied && <span className="es-oa-applied">✓ 生效</span>}
                 </div>
+                {p.opportunityReach && <small>威胁触及 {p.opportunityReach} 格 · 仅结算攻击与伤害，附带效果需 DM 裁决。{p.power.effectText}</small>}
                 {!autoResolve && !skipped && (
                   <div className="es-settle-row-edit">
                     <label>

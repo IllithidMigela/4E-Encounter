@@ -5,6 +5,7 @@
 import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey, EffectSpec, TurnEffect, TurnResponse } from "./types.ts";
 import { DAMAGE_TYPE_ZH } from "./types.ts";
 import { readAura } from "./battle/auraSpec.ts";
+import { plainReference } from "./monsterReference.ts";
 
 export interface Entry {
   id: string;
@@ -1296,6 +1297,21 @@ function readTurnResponse(text:string,owner:string,aura:boolean):TurnResponse|un
 }
 
 /** 只读完整标题和正文。不能从某个分句的距离反推使用者、动作或触发条件。 */
+// MOV-14 只读持有者对所有敌人的固定范围。分武器、分目标或附带条件整条留给 DM。
+function fixedOpportunityReach(text:string, owner:string) {
+  const body=text.replace(/\s/g,"").replace(/^效果[:：]/,"").normalize("NFKC");
+  const match=/^该?([^，。()]+?)可以对(?:其|它)(.+)的(?:所有)?敌人(?:进行|发动)借机攻击。?$/.exec(body);
+  if (!match || !owner.replace(/\s/g,"").normalize("NFKC").includes(match[1]) ||
+      /盟友|敌人|目标|其他|每轮|仅|如果|重伤|选择|或/.test(match[1])) return;
+  const range=/^(.+?)以?内$/.exec(match[2])?.[1];
+  const value=range?.match(/^(?:武器)?触及范围\((.+)\)$/)?.[1] ??
+    match[2].match(/^触及范围内\((.+)\)$/)?.[1] ?? range;
+  const raw=value?.match(/^([1-9]\d*|[一二两三四五六七八九十])格$/)?.[1];
+  if (!raw) return;
+  const n=zhNum(raw) ?? Number(raw);
+  if (Number.isSafeInteger(n) && n>0) return n;
+}
+
 function readFixedTrait(opt: AttackOption, header: string, owner: string) {
   if (opt.trigger || opt.triggerAction || opt.usageReview || opt.roundLimit ||
       opt.attack !== null || opt.attackVar || opt.multiRefs) return;
@@ -1304,6 +1320,15 @@ function readFixedTrait(opt: AttackOption, header: string, owner: string) {
     const aura=opt.kind==="aura";
     if (aura ? !/^[^（(✦]+✦\s*灵气\s*\d+$/.test(header) : opt.freq || header!==opt.name || /[（(✦]/.test(header)) return;
     if (/如果|选择|或|每轮|直到|限次|消耗|动作|遭遇/.test(header)) return;
+    if (!aura && header==="威胁触及") {
+      const reach=fixedOpportunityReach(text,owner);
+      if (!reach || opt.effectSpecs?.some(e=>e.kind!=="manual")) return;
+      opt.opportunityReach=reach;
+      opt.target="自身";
+      opt.coverage="fully";
+      opt.unparsed=opt.effectSpecs=undefined;
+      return;
+    }
     const amount = !aura && header==="再生" && /^(?:效果[:：]\s*)?([1-9]\d*)$/.exec(text);
     if (amount && Number.isSafeInteger(+amount[1])) {
       // 固定再生已明确归属本卡，保留原字段给手动模式和旧存档。
@@ -1817,9 +1842,9 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         critExpr: critExpr || undefined,
       };
       readFixedTrait(opt, stripTags(headerHtml).replace(/^(?:\{\{[^}]*\}\}\s*)+/, ""), entry.name);
-      // 无攻值特性的空规格不等于纯伤害。未能读完整句的触发保留原文交 DM。
-      if (opt.kind==="trait" && opt.attack==null && !opt.attackVar && !opt.turnResponse && !opt.effectSpecs?.length &&
-          /回合开始|回合结束|开始回合|结束回合|进入该灵气|受到伤害|首次重伤|命中|生命值降至0|生命值归零/.test(desc)) {
+      // 无攻值空规格不等于纯伤害。灵气在下方整句核对，引用另核对被引用的攻击。
+      if (opt.attack==null && !opt.attackVar && !opt.turnResponse && !opt.opportunityReach &&
+          !opt.selfMove && !opt.multiRefs && !opt.effectSpecs?.some(e=>e.kind!=="manual")) {
         opt.coverage="manual";
         opt.unparsed=[desc];
       }
@@ -1836,6 +1861,14 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       stats.attacks.push(opt);
   }
 
+  for (const a of stats.attacks) {
+    if (!a.multiRefs || a.attack!=null || a.attackVar || a.effectSpecs?.some(e=>e.kind!=="manual")) continue;
+    const header=entry.sourceText.slice(a.monsterSource!.start).split("</div>",1)[0].replace(/<[^>]*>|\{\{[^}]*\}\}|\s/g,"");
+    if (!plainReference(a,stats.attacks,header)) {
+      a.coverage="manual";
+      a.unparsed=[a.effectText];
+    }
+  }
   const regen = cardRegeneration(stats.attacks);
   if (regen) stats.regeneration = regen;
   fixCreatureXP(stats);

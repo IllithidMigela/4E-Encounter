@@ -112,7 +112,7 @@ import { applyResponses, damageResponseEvents, type ResponseEvent } from "./batt
 import { undoKey } from "./battle/undoKey";
 import { restoreCombatants, snapshotBefore } from "./battle/combatantUndo";
 import { diagnosticSnapshot, restoreDiagnostics, logEvt, resetDiagLog } from "./diagLog";
-import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, hitReactionDetect, applyOaDamage } from "./battle/triggers";
+import { specsToApplyTarget, detectMoveOA, detectPowerOA, zoneEnterDetect, hitReactionDetect, applyOaDamage, opportunityLabel } from "./battle/triggers";
 import { applyAuraHit, planAuraEntry, auraEnterDetect, auraCheckView, masterAuraDamage, withoutExpiredAuras } from "./battle/auraRunner";
 import { applyBoundary, planBoundary, resolveDeathSave } from "./app/turnBoundary";
 import { effectText } from "./battle/effectiveStats";
@@ -3346,7 +3346,7 @@ export default function App() {
           next=changed.get(next.cid)!;
         }
         pushTurnLog(
-          `${r.enemyName} 对 ${next.name} 借机攻击：d20 ${r.d20} ${fmtMod(r.attackBonus)} = ${r.total} vs ${r.defenseLabel} ${r.defense}，${r.hit ? "命中 " + r.damage + " 点伤害" : "未命中"}。`,
+          opportunityLabel(r.provoker)+`${r.enemyName} 对 ${next.name} 借机攻击：d20 ${r.d20} ${fmtMod(r.attackBonus)} = ${r.total} vs ${r.defenseLabel} ${r.defense}，${r.hit ? "命中 " + r.damage + " 点伤害" : "未命中"}。`,
           r.hit ? "hit" : "miss",
           "interrupt",
           next.cid,
@@ -5137,6 +5137,10 @@ export default function App() {
         : ["【"+attack.name+"】",attack.effectText,reason,"请 DM 按原文裁决，未消耗动作或次数。"].filter(Boolean).join("\n"));
       if (entry.kind === "review" && attack.multiRefs !== undefined) {
         review(entry.reason);
+        return;
+      }
+      if (!settings.manualMode && attack.monsterSource && attack.coverage==="manual" && entry.kind==="reference") {
+        review("引用攻击未能整项核准，需 DM 裁决。");
         return;
       }
       if(teleportMode?.power){pushLog("请先选择移动落点，或右键取消。","warn");return;}
