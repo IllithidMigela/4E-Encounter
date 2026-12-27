@@ -332,8 +332,16 @@ export interface ActiveEffect {
   untilNextTurn?: boolean;
 }
 
+export interface TurnResponse {
+  event: "turnEnd";
+  when: { actor: "holder" };
+  target: "holder";
+  effect: { op: "removeCondition"; conditions: ConditionKey[] };
+}
+
 /** 一条攻击/特性选项 */
 export interface AttackOption {
+  turnResponse?: TurnResponse;
   /** 原文标题序号在同一张卡内唯一。位置为 rawText 的 UTF-16 半开区间。 */
   monsterSource?: { ordinal: number; start: number; end: number; section: string; continuations?: number[] };
   roundLimit?: number;
@@ -653,6 +661,8 @@ export interface Combatant extends CombatantStats {
   deathSaveFails?: number;
   /** 威能使用计数：key=attack.key → 已使用次数（遭遇=本遭遇、每日=本长休；短休清遭遇/充能、长休清全部） */
   powerUses?: Record<string, number>;
+  /** 每个特性只留最后一次边界身份和本场的实际生效次数，随棋子一起撤回。 */
+  turnResponseHistory?: Record<string, { last: string; count: number }>;
   manualTurn?: { round:number; done:string[]; opening?:string[] };
   /** 行动点是否已在本回合使用（每回合最多 1 次；回合开始重置） */
   apUsedThisRound?: boolean;

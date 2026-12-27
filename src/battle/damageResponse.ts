@@ -185,6 +185,15 @@ function evaluate(index:Map<string,Combatant>,walls:ReadonlySet<string>,holder:C
   return {...base,status:"applied",results}
 }
 
+/** 伤害包与回合边界共用一次派发内的去重。不能跨试算或撤回保留 seen。 */
+export function claimResponse(seen:Set<string>,eventId:string,holder:string,ruleId:string){
+  if(!validId(ruleId))return
+  const key=JSON.stringify([eventId,holder,ruleId])
+  if(seen.has(key))return
+  seen.add(key)
+  return key
+}
+
 /** 已结算的伤害批次之后，按包、持有者和绑定顺序执行。没有历史扫描或递归派发。 */
 export function respondToDamage(units:readonly Combatant[],walls:ReadonlySet<string>,receipts:DamageReceipt[],
   initial:Combatant[],skips:readonly string[]=[],bindings?:Bindings){
@@ -201,10 +210,8 @@ export function respondToDamage(units:readonly Combatant[],walls:ReadonlySet<str
     if(receipt.blocked)continue
     for(const event of damagePackets(receipt)){
       for(const {c,all} of holders)for(const binding of all){
-        if(!validId(binding.rule?.id))continue
-        const key=JSON.stringify([event.packetId,c.cid,binding.rule.id])
-        if(seen.has(key))continue
-        seen.add(key)
+        const key=claimResponse(seen,event.packetId,c.cid,binding.rule?.id)
+        if(!key)continue
         const row=evaluate(index,walls,index.get(c.cid)!,event,binding,key,skipped.has(key))
         if(row)(receipt.responses??=[]).push(row)
       }

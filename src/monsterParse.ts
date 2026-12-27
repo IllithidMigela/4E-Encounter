@@ -1221,6 +1221,20 @@ export function monsterBlocks(raw: string): MonsterBlock[] {
   return blocks;
 }
 
+/** 主语必须是本卡自称。只接受整句、完整状态枚举，不截取可识别的半句。 */
+function readTurnResponse(text: string, owner: string): AttackOption["turnResponse"] {
+  const match = /^每当该([\u4e00-\u9fff]+?)(?:回合结束|结束回合)时[，,]其身上任何(.+?)效果终止。?$/.exec(text.replace(/\s/g,""));
+  if (!match || !owner.includes(match[1]) || /盟友|敌人|目标|其他|相邻|邻接/.test(match[1])) return;
+  const names = new Map<string,ConditionKey>([["晕眩","dazed"],["震慑","stunned"],["被支配","dominated"],["支配","dominated"]]);
+  const conditions: ConditionKey[] = [];
+  for (const word of match[2].split(/[、或]/)) {
+    const key = names.get(word);
+    if (!key || conditions.includes(key)) return;
+    conditions.push(key);
+  }
+  return {event:"turnEnd",when:{actor:"holder"},target:"holder",effect:{op:"removeCondition",conditions}};
+}
+
 /** 只读完整标题和正文。不能从某个分句的距离反推使用者、动作或触发条件。 */
 function readFixedTrait(opt: AttackOption, header: string, owner: string) {
   if (opt.trigger || opt.triggerAction || opt.usageReview || opt.roundLimit ||
@@ -1230,6 +1244,11 @@ function readFixedTrait(opt: AttackOption, header: string, owner: string) {
     const amount = /^(?:效果[:：]\s*)?([1-9]\d*)$/.exec(text);
     if (!amount || !Number.isSafeInteger(+amount[1])) return;
     opt.passiveRegen = +amount[1];
+  } else if (opt.kind==="trait" && !opt.freq && header===opt.name && !/[（(✦]/.test(header)) {
+    const rule = readTurnResponse(text,owner);
+    if (!rule) return;
+    opt.turnResponse = rule;
+    opt.target = "自身";
   } else {
     if ((opt.kind !== "move" && opt.kind !== "minor") || !owner ||
         /重伤|触发|每回合|每轮|限次|仅限|只能|要求|前提/.test(header) ||

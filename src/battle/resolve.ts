@@ -126,6 +126,20 @@ export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget, damag
   return next;
 }
 
+/** 终止该状态的所有期限（含并行来源），保留其他状态和无结构化归属的备注。 */
+export function removeConditions(c:Combatant, keys:readonly ConditionKey[]) {
+  const removed = c.conditions.filter(k=>keys.includes(k));
+  if (!removed.length) return {next:c,removed};
+  const condUntil = {...c.condUntil};
+  for (const k of removed) delete condUntil[k];
+  const next = {...c,conditions:c.conditions.filter(k=>!removed.includes(k)),condUntil};
+  if (c.effects) next.effects = c.effects.filter(e=>{
+    const status = e.aura?.status;
+    return !status || status==="grantCA" || !removed.includes(status);
+  });
+  return {next,removed};
+}
+
 /** 效果应用后的展示摘要（日志用：「受【威能】影响：…」） */
 export function effectApplyParts(t: EffectApplyTarget): string[] {
   const parts: string[] = [];

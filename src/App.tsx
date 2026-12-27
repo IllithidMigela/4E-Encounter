@@ -1271,9 +1271,11 @@ export default function App() {
       steps: steps ?? lines.map((line) => ({ label: line })),
     });
     // 先攻之前不应存在任何战斗节点；以本节点作为时间线起点
+    setCombatants(prev=>prev.some(c=>c.turnResponseHistory)
+      ? prev.map(c=>c.turnResponseHistory ? {...c,turnResponseHistory:undefined} : c) : prev);
     setBranches([]);
     setFlowNodes([node]);
-  }, []);
+  }, [setCombatants]);
 
   // ---------- 可撤回操作单元（快照式事务） ----------
   // 用法：beginUndo →（未改动的每个棋子）snapBefore(cid) → 渲染改动/写日志 → commitUndo。

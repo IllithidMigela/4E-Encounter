@@ -11,7 +11,8 @@ import { areaReminders, liveAreas } from "../battle/manualAreas";
 import { done, saveId, tasks } from "../battle/ManualTurn";
 import { arrange, needsChoice, type PhaseChoice, type PhaseItem } from "../battle/phaseOrder";
 import { applyEffectToCombatant, effectApplyParts, applyOngoingAtTurnStart, applyRegenAtTurnStart,
-  rollConditionSaves, rollDeathSave, rollSavesAtTurnEnd } from "../battle/resolve";
+  removeConditions, rollConditionSaves, rollDeathSave, rollSavesAtTurnEnd } from "../battle/resolve";
+import { turnResponses } from "../battle/triggers";
 import type { saveRoll } from "../battle/saveRoll";
 import { expiredConditionTargets } from "../battle/turn";
 import { planPhaseTriggers, resolvePhaseHit } from "./phaseTriggers";
@@ -247,6 +248,26 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
     }
   }
   if (!start) {
+    if (!settings.manualMode && auto.turn.stateExpire) {
+      for (const {id,power,target,effect} of turnResponses({type:"turnEnd",cid:cur,round},actor)) {
+        if (!actor.conditions.some(k=>effect.conditions.includes(k))) continue;
+        const label = actor.name+(actor.rosterHidden ? "【隐藏特性】" : "【"+power.name+"】");
+        const evidence = actor.rosterHidden ? "" : "原文「"+power.effectText+"」";
+        add(label+" · 终止自身状态",evidence,({get,node,change,log})=>{
+          const c = get(target);
+          const previous = c.turnResponseHistory?.[power.key];
+          const {next,removed} = removeConditions(c,effect.conditions);
+          if (isDead(c) || previous?.last===id || !removed.length) {
+            node.status="skipped";
+            return log(label+" · 已无适用状态或触发条件不再满足，跳过。");
+          }
+          const count = (previous?.count ?? 0)+1;
+          change(target,()=>({...next,turnResponseHistory:{...c.turnResponseHistory,[power.key]:{last:id,count}}}));
+          const detail = c.rosterHidden ? "" : "，终止"+removed.map(k=>CONDITION_LABEL[k]).join("、");
+          log(label+" 回合结束第 "+count+" 次触发"+detail+"。"+evidence);
+        },{scope:target});
+      }
+    }
     saves();
     if (settings.manualMode && !done(actor,round,"death") && actor.kind==="pc" && !isDead(actor) && actor.hp<=0)
       add("死亡豁免",actor.name,({log})=>log("请在桌面处理死亡豁免","warn"),{manual:true});

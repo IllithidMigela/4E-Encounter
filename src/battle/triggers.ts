@@ -24,6 +24,24 @@ import {
 import { applyEffectToCombatant } from "./resolve";
 import { effectiveStatsOf } from "./effectiveStats";
 import { maxDamage, parseDiceExpr } from "../dice";
+import type { BattleEvent } from "./events";
+import { claimResponse } from "./damageResponse";
+
+/** 只登记当前行动者的无动作特性。旧卡没有规则，未知条件或操作整项跳过。 */
+export function turnResponses(event: Extract<BattleEvent,{type:"turnEnd"}>, holder:Combatant) {
+  const seen = new Set<string>();
+  if (isDead(holder) || holder.cid!==event.cid) return [];
+  return (holder.attacks ?? []).flatMap(power=>{
+    const rule = power.turnResponse;
+    if (power.kind!=="trait" || rule?.event!==event.type || rule.when?.actor!=="holder" ||
+        rule.target!=="holder" || rule.effect?.op!=="removeCondition") return [];
+    const keys = rule.effect.conditions;
+    if (!Array.isArray(keys) || !keys.length || !keys.every(k=>["dazed","stunned","dominated"].includes(k))) return [];
+    const id = claimResponse(seen,event.type+":"+event.round,holder.cid,power.key);
+    if (!id || holder.turnResponseHistory?.[power.key]?.last===id) return [];
+    return [{id,power,target:holder.cid,effect:rule.effect}];
+  });
+}
 
 /** 触发检测上下文（不变数据；App 每次调用时从当前状态装配） */
 export interface TriggerCtx {

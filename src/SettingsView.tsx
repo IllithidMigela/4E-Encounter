@@ -38,7 +38,7 @@ const AUTO_GROUPS: {
       { key: "deathSave", label: "回合结束死亡豁免" },
       { key: "manualOrder", label: "同时事件全部手动排序", hint: "关闭时自动执行相互独立的事件，可能相互影响时仍会询问。" },
       { key: "actionBudget", label: "回合动作预算", hint: "标准/移动/次要记账与拦截（移动替标准/次要替移动）" },
-      { key: "stateExpire", label: "状态/标记到期自动清除", hint: "回合边界清理「被标记」等带时长状态（独立于灵气开关）" },
+      { key: "stateExpire", label: "状态/标记到期自动清除", hint: "清理到期状态，并在自动模式下结算回合末解除自身状态的特性。独立于灵气开关。" },
     ],
   },
   {

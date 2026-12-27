@@ -8,6 +8,7 @@ function route(r, pure) {
   if (pure.has(r)) return '纯引用'
   if (r.a.selfMove) return '自身移动'
   if (r.a.passiveRegen) return '固定再生'
+  if (r.a.turnResponse) return '回合特性'
   if (r.spec) return '附效'
   return '待核'
 }
@@ -60,7 +61,8 @@ export function reportCoverage(context) {
   }))
   function scope(list, old) {
     const gaps = list.filter(r=>r.tags)
-    assert.equal(gaps.filter(r=>r.raw).length,old.remainingAfterFixed)
+    // 保留旧清单的历史分母，新增入口从其中单列扣除。
+    assert.equal(gaps.filter(r=>r.raw).length+list.filter(r=>r.route==='回合特性').length,old.remainingAfterFixed)
     return {
       total:total(list), books:books(list), kinds:table(list,r=>r.a.kind), split:byKind(list),
       routes:counts(list,r=>r.route), old:old.remainingAfterFixed,
