@@ -28,7 +28,7 @@ const layers = [
     (a.effectSpecs ?? []).some(s => s.duration || s.saveOn)) },
 ]
 
-const stats = { cards: 0, powers: 0, auto: 0, half: 0, manual: 0, complexAuto: 0, skipped: 0, missingCards: 0 }
+const stats = { cards: 0, powers: 0, auto: 0, half: 0, manual: 0, complexAuto: 0, skipped: 0, missingCards: 0, scoreSum: 0 }
 const byBook = new Map()
 const missing = new Map(layers.map(l => [l.key, 0]))
 const rows = []
@@ -46,7 +46,11 @@ for (const [id, meta] of book) {
     // 只有标题、没有正文的条目按人工计，不猜。
     if (!text) { stats.manual++; bucket.manual++; rows.push({ book: source, card: meta.name, power: power.name, tier: '人工', gaps: ['无正文'] }); continue }
     const gaps = layers.filter(l => l.clue.test(text) && !l.has(power)).map(l => l.key)
-    const touched = layers.filter(l => l.clue.test(text)).length
+    const hit = layers.filter(l => l.clue.test(text))
+    const touched = hit.length
+    // 内部拆分口径：本条识别出的维度均分权重，已具备字段的维度累加得分。
+    const score = hit.length ? hit.filter(l => l.has(power)).length / hit.length : 0
+    stats.scoreSum += score
     for (const key of gaps) missing.set(key, (missing.get(key) ?? 0) + 1)
     const structured = layers.some(l => l.has(power))
     // 一句都没被线索识别出的，不能判可全自动，按半自动待判，避免把「没识别」当成「都覆盖」。
@@ -66,6 +70,9 @@ console.log('句级账本第一版（字段可表达推算，未经人工校准�
 console.log('资料', file, '· 白名单卡', stats.cards, '· 条目', stats.powers, '· powers.json 缺卡', stats.missingCards)
 console.log('整句三档：可全自动', stats.auto, pct(stats.auto), '｜半自动', stats.half, pct(stats.half), '｜仍需人工', stats.manual, pct(stats.manual))
 console.log('其中复合句（多句或 ≥60 字）被判可全自动', stats.complexAuto, '条，最需要人工抽验')
+const weighted = stats.powers ? stats.scoreSum / stats.powers : 0
+console.log('内部拆分折算（六维均分，最终口径）：' + (weighted * 100).toFixed(1) + '%',
+  '· 等值完整资源', stats.scoreSum.toFixed(0), '／', stats.powers)
 console.log('按书：', [...byBook].map(([b, v]) => b + ' 可全自动 ' + v.auto + '／半自动 ' + v.half + '／人工 ' + v.manual).join(' · '))
 console.log('原文提到但字段缺：', [...missing].sort((a, b) => b[1] - a[1]).slice(0, 6).map(([k, v]) => k + ' ' + v).join(' · '))
 for (const tier of ['可全自动', '半自动', '人工']) {
