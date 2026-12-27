@@ -13,8 +13,13 @@ export type BattleEvent =
   /** 使用威能（攻击或效果型） */
   | { type: "usePower"; cid: string; power: AttackOption; targetIds: string[] }
   /** 受到伤害（damageType 为修正后主类型；source 为攻击者 cid 或威能名） */
-  | { type: "takeDamage"; cid: string; amount: number; damageType?: string; source?: string }
-  /** 回合结束（供「回合结束」触发的反应/光环结算） */
+  | { type: "takeDamage"; cid: string; amount: number; hpLoss?:number; beforeHp?:number; damageType?: string; source?: string }
+  /** 命中不要求造成伤害。cid 是被命中者。 */
+  | { type: "hit"; cid:string; source:string }
+  /** 同一回合边界分别通知持有者和以行动者为目标的规则。 */
+  | { type: "turnStart"; cid: string; round: number }
+  | { type: "targetStart"; cid: string; round: number }
+  | { type: "targetEnd"; cid: string; round: number }
   | { type: "turnEnd"; cid: string; round: number }
   /** HP 归零（濒死/死亡联动，批 3 死亡豁免倒计时） */
   | { type: "hpZero"; cid: string; hp: number }

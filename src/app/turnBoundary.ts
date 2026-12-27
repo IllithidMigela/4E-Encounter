@@ -3,7 +3,8 @@ import { CONDITION_LABEL, DAMAGE_TYPE_LABEL, type Combatant, type ConditionKey, 
   type EffectApplyTarget, type LogEntry, type Zone } from "../types";
 import type { Settings } from "../uiPrefs";
 import type { TraceNode } from "../flow/types";
-import { applyAuraHit } from "../battle/auraRunner";
+import { spaceIntersects } from "../battle/triggers";
+import { applyAuraHit, auraCellsOf } from "../battle/auraRunner";
 import { effectStatus } from "../battle/auraStatus";
 import { saveModOf } from "../battle/conditionRules";
 import { effectText } from "../battle/effectiveStats";
@@ -13,7 +14,7 @@ import { done, saveId, tasks } from "../battle/ManualTurn";
 import { arrange, needsChoice, type PhaseChoice, type PhaseItem } from "../battle/phaseOrder";
 import { applyEffectToCombatant, effectApplyParts, applyOngoingAtTurnStart, applyRegenAtTurnStart,
   rollConditionSaves, rollDeathSave, rollSavesAtTurnEnd } from "../battle/resolve";
-import { resolveTurnResponse, turnResponses } from "../battle/turnResponse";
+import { applyResponses, damageResponseEvents, responseLabel, resolveTurnResponse, turnResponses, type ResponseEvent } from "../battle/turnResponse";
 import type { saveRoll } from "../battle/saveRoll";
 import { expiredConditionTargets } from "../battle/turn";
 import { planPhaseTriggers, resolvePhaseHit } from "./phaseTriggers";
@@ -27,6 +28,7 @@ interface BoundaryInput {
   settings:Pick<Settings,"auto"|"manualMode">;
 }
 type BoundaryEvent =
+  | {kind:"battle"; event:ResponseEvent}
   | {kind:"snapshot"; cid:string}
   | {kind:"write"; next:Combatant}
   | {kind:"log"; text:string; tone:Tone; cid:string; dice?:LogEntry["dice"]}
@@ -168,9 +170,11 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
       });
     }
   };
+  const fixedRegen = start && !settings.manualMode && auto.turn.regen && actor.regeneration
+    ? actor.attacks?.find(p=>p.passiveRegen===actor.regeneration && p.turnResponse?.event==="turnStart") : undefined;
   if (start) {
     saves();
-    if (actor.regeneration) add("再生 "+fmtMod(actor.regeneration),actor.name,({log,get,change})=>{
+    if (actor.regeneration && !fixedRegen) add("再生 "+fmtMod(actor.regeneration),actor.name,({log,get,change})=>{
       if (!auto.turn.regen) return log("请手动处理再生","warn");
       const before = get().hp;
       change(cur,x=>applyRegenAtTurnStart(x).next);
@@ -252,31 +256,33 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
         z.effect.kind==="auto"?{...z.effect.target,cid:cur}:null);
     }
   }
-  if (!start) {
-    if (!settings.manualMode && auto.turn.stateExpire) {
-      const field = new Map(combatants.map(c=>[c.cid,c]));
-      const occurrence = turnOrder.slice(0,turnIndex).filter(cid=>cid===cur).length;
-      const event = {type:"turnEnd",cid:cur,round,occurrence} as const;
-      for (const holder of combatants) for (const hit of turnResponses(event,holder,field)) {
-        const {power,target,holderId,rule} = hit;
-        const hidden = holder.rosterHidden || actor.rosterHidden;
-        const label = holder.name+(hidden ? "【隐藏特性】" : "【"+power.name+"】")+
-          (holderId===target ? "" : " → "+actor.name);
-        const evidence = hidden ? "" : "原文「"+power.effectText+"」";
-        const action = {removeCondition:"终止状态",condition:"施加状态",modifier:"数值修正",heal:"治疗"};
-        add(label+" · "+action[rule.effect.op],evidence,({field,node,change,log,refreshed})=>{
-          const result = resolveTurnResponse(hit,field);
-          if (!result) {
-            node.status="skipped";
-            return log(label+" · 已无适用状态或触发条件不再满足，跳过。");
-          }
-          if (result.refreshed) refreshed.push(result.refreshed);
-          if (holderId!==target) change(target,()=>result.next);
-          change(holderId,c=>({...(holderId===target ? result.next : c),turnResponseHistory:result.history}));
-          log(label+" 回合结束第 "+result.count+" 次触发"+(hidden ? "" : "，"+result.detail)+"。"+evidence);
-        },holderId===target ? {scope:target} : {});
-      }
+  const edges:ResponseEvent[] = [
+    {type:start?"turnStart":"turnEnd",cid:cur,round},
+    {type:start?"targetStart":"targetEnd",cid:cur,round},
+  ];
+  if (!settings.manualMode) {
+    const field = new Map(combatants.map(c=>[c.cid,c]));
+    for (const event of edges) for (const holder of combatants) for (const hit of turnResponses(event,holder,field)) {
+      const {power,target,holderId,rule} = hit;
+      const healingStart=rule.event==="turnStart" && rule.effects.every(e=>e.op==="heal");
+      if (power.passiveRegen ? power!==fixedRegen : healingStart ? !auto.turn.regen : !auto.turn.stateExpire) continue;
+      if (power.kind==="aura" && (!auto.trigger.aura || !actor.pos || holderId===cur ||
+          !spaceIntersects(actor.pos,actor.size,auraCellsOf(holder,power,mapCols,mapRows,obstacles)))) continue;
+      const {hidden,label,evidence} = responseLabel(hit,field);
+      const action = {removeCondition:"终止状态",condition:"施加状态",modifier:"数值修正",heal:"治疗"};
+      add(hidden ? label : label+" · "+rule.effects.map(e=>action[e.op]).join(" → "),evidence,({field,node,change,log,refreshed})=>{
+        const result = resolveTurnResponse(hit,field);
+        if (!result) {
+          node.status="skipped";
+          return log(label+" · 已无适用状态或触发条件不再满足，跳过。");
+        }
+        refreshed.push(...result.refreshed);
+        for (const c of result.writes) change(c.cid,()=>c);
+        log(result.text);
+      },holderId===target ? {scope:target} : {});
     }
+  }
+  if (!start) {
     saves();
     if (settings.manualMode && !done(actor,round,"death") && actor.kind==="pc" && !isDead(actor) && actor.hp<=0)
       add("死亡豁免",actor.name,({log})=>log("请在桌面处理死亡豁免","warn"),{manual:true});
@@ -293,7 +299,7 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
   if (!ordered || (!choice && needsChoice(rows,auto.turn.manualOrder))) {
     return {kind:"prompt",actor,items} as const;
   }
-  return {kind:"ready",actor,ordered,title,at,input,choice,mayTakeDamage} as const;
+  return {kind:"ready",actor,ordered,title,at,input,choice,mayTakeDamage,edges} as const;
 }
 
 type Ready = Extract<ReturnType<typeof planBoundary>,{kind:"ready"}>;
@@ -330,7 +336,9 @@ export function applyBoundary(plan:Ready, seq:number, draw:typeof saveRoll) {
     node.rolls = [check];
     log(`${actor.name} 豁免 · ${label}：d20 ${check.value} ${fmtMod(check.modifier)} = ${check.total}，${ok?"成功":"失败"}`,ok?"normal":"warn");
   };
+  let deathCheck=false;
   const deathSave:Step["deathSave"] = check=>{
+    deathCheck=true;
     const target = get();
     const {next,text,tone,dead} = resolveDeathSave(target,check);
     node.rolls = [check];
@@ -350,7 +358,20 @@ export function applyBoundary(plan:Ready, seq:number, draw:typeof saveRoll) {
     if (choice?.declined.includes(row.id)) {
       node.status="skipped"; log("放弃发动 "+row.label); continue;
     }
-    row.run({node,field:local,get,change,log,roll,saveResult,deathSave,refreshed,died:target=>events.push({kind:"death",target})});
+    deathCheck=false;
+    const deaths:Combatant[]=[];
+    row.run({node,field:local,get,change,log,roll,saveResult,deathSave,refreshed,died:target=>deaths.push(target)});
+    if (!settings.manualMode && !deathCheck) for (const [id,old] of before) {
+      const after=get(id);
+      if (after.hp>=old.hp) continue;
+      for (const event of damageResponseEvents(old,after,round,old.hp-after.hp)) {
+        events.push({kind:"battle",event});
+        const prior=get(id);
+        applyResponses(event,local,text=>log(text,"normal",id));
+        if (get(id)!==prior) events.push({kind:"write",next:get(id)});
+      }
+    }
+    for (const c of deaths) if (isDead(get(c.cid))) events.push({kind:"death",target:get(c.cid)});
     for (const [id,c] of local) {
       const old = before.get(id)!;
       if (old.hp!==c.hp) node.changes.push({kind:"hp",cid:id,text:c.name+" HP "+old.hp+" → "+c.hp,before:old.hp,after:c.hp});

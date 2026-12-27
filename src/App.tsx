@@ -108,6 +108,7 @@ import { canAct, canMove, maxActionsPerTurn, flankingAllyOf } from "./battle/con
 import DebugConsole from "./battle/DebugConsole";
 import { parseDebugCommand, debugHelpText } from "./battle/debugCommands";
 import { battleBus } from "./battle/events";
+import { applyResponses, damageResponseEvents, type ResponseEvent } from "./battle/turnResponse";
 import { undoKey } from "./battle/undoKey";
 import { restoreCombatants, snapshotBefore } from "./battle/combatantUndo";
 import { diagnosticSnapshot, restoreDiagnostics, logEvt, resetDiagLog } from "./diagLog";
@@ -2720,6 +2721,39 @@ export default function App() {
     pushLog("已取消放置区域效果。", "normal");
   }, [pushLog]);
 
+  // 只在正式结算提交点派发。与动作共享写集、日志和撤回单元，不在 React 更新函数内派发。
+  const respond = useCallback((changed:Map<string,Combatant>,events:ResponseEvent[])=>{
+    if (!events.length) return;
+    const field = new Map(combatants.map(c=>[c.cid,changed.get(c.cid)??c]));
+    for (const event of events) {
+      battleBus.emit(event);
+      if (!settings.manualMode) applyResponses(event,field,text=>
+        pushTurnLog(text,"normal","action",turnOrder[turnIndex]??event.cid,{targetIds:[event.cid]}));
+    }
+    for (const c of combatants) {
+      const next=field.get(c.cid)!;
+      if (next!==(changed.get(c.cid)??c)) changed.set(c.cid,next);
+    }
+  },[combatants,settings.manualMode,pushTurnLog,turnOrder,turnIndex]);
+
+  // 仅合入响应、伤害涉及的字段，保留同一动作已支付的次数、行动和移动位置。
+  const writeResponses = useCallback((changed:Map<string,Combatant>)=>{
+    if (!changed.size) return;
+    for (const id of changed.keys()) snapBefore(id);
+    setCombatants(prev=>prev.map(c=>{
+      const next=changed.get(c.cid);
+      if (!next) return c;
+      const before=combatants.find(x=>x.cid===c.cid);
+      const merged={...c};
+      const copy=<K extends keyof Combatant>(key:K)=>{
+        if (next[key]!==before?.[key]) merged[key]=next[key];
+      };
+      for (const key of ["hp","tempHp","conditions","condUntil","effects","deathSaveFails","customResources",
+        "ongoingDamage","regeneration","turnResponseHistory"] as const) copy(key);
+      return merged;
+    }));
+  },[setCombatants,snapBefore,combatants]);
+
   /** 批 2b-2/2b-5：落子后进入 zone / 灵气的副作用结算（同一 undo 单元内增量应用，不破坏前序修改）。
    * 由 finishMove / 强制移动落子点调用：zone 进入（trigger=enter）+ 进入触发型灵气（emit enterAura）。
    * fired 可选：传入本次移动会话已触发过的区域或灵气键，同一效果只触发一次（用户口径）。 */
@@ -2739,6 +2773,13 @@ export default function App() {
       // D-053：可自动结算的效果照旧自动结算并记日志；含 DM 裁决项的进入通过弹窗提示（返回给调用方入队）
       const notices: PendingNotice[] = [];
       let touched = false;
+      const changed=new Map([[moverNext.cid,moverNext]]);
+      const enterEffect=(apply:(c:Combatant)=>Combatant,source?:string)=>{
+        const before=changed.get(moverNext.cid)!;
+        const next=apply(before);
+        changed.set(next.cid,next);
+        if (before.hp>next.hp) respond(changed,damageResponseEvents(before,next,round,before.hp-next.hp,source));
+      };
       const firedZones = fired?.zones ?? new Set<string>();
       const firedNow: { zones: string[]; auras: string[] } = { zones: [], auras: [] };
       if (settings.auto.trigger.zone) {
@@ -2752,7 +2793,7 @@ export default function App() {
           if (zt) {
             const label = effectApplyParts(zt).join("、") || "效果";
             snapBefore(moverNext.cid);
-            patchCombatant(moverNext.cid, (curc) => applyEffectToCombatant(curc, { ...zt, cid: moverNext.cid }, settings.auto.life.damageMods ? undefined : { noMod: true }));
+            enterEffect((curc) => applyEffectToCombatant(curc, { ...zt, cid: moverNext.cid }, settings.auto.life.damageMods ? undefined : { noMod: true }));
             pushTurnLog(`${mover.name} 进入区域【${z.source.name}】：${label}。`, "warn", "action", mover.cid, { act: "move" });
             try {
               const ft = runEffectTargetWithFlow({ ...zt, cid: moverNext.cid }, combatants, turnOrder, round, undefined, `区域【${z.source.name}】→ ${mover.name}`);
@@ -2776,13 +2817,18 @@ export default function App() {
         for (const {key,hit:ea,text,notice} of entries) {
           firedNow.auras.push(key);
           touched = true;
-          battleBus.emit({ type: "enterAura", cid: moverNext.cid, auraOwner: ea.owner.cid, power: ea.power });
+          const event = {type:"enterAura",cid:moverNext.cid,auraOwner:ea.owner.cid,power:ea.power,round} as const;
+          if (ea.power.turnResponse && !settings.manualMode) {
+            respond(changed,[event]);
+            continue;
+          }
+          battleBus.emit(event);
           const eff = ea.eff;
           pushTurnLog(text,"warn","action",mover.cid,{act:"move"});
           if (notice) notices.push(notice);
           if (eff && !ea.passive) {
             snapBefore(moverNext.cid);
-            patchCombatant(moverNext.cid, (curc) => applyAuraHit(curc, ea, settings.auto.life.damageMods ? undefined : { noMod: true }));
+            enterEffect(curc=>applyAuraHit(curc,ea,settings.auto.life.damageMods ? undefined : {noMod:true}),ea.owner.cid);
             try {
               const ft = runEffectTargetWithFlow({ ...eff, cid: moverNext.cid }, combatants, turnOrder, round, ea.owner.cid, `灵气【${ea.power.name}】→ ${mover.name}`);
               if (ft.length) {
@@ -2793,9 +2839,11 @@ export default function App() {
           }
         }
       }
+      if (changed.get(moverNext.cid)===moverNext) changed.delete(moverNext.cid);
+      writeResponses(changed);
       return { notices, touched, firedNow };
     },
-    [zones, combatants, mapCols, mapRows, obstacles, settings, snapBefore, patchCombatant, pushTurnLog, turnOrder, turnIndex],
+    [zones, combatants, mapCols, mapRows, obstacles, settings, snapBefore, respond,writeResponses,round,pushTurnLog, turnOrder, turnIndex],
   );
 
   /** P0-10/P1-4：强制移动落入深渊/落差格 → 标记「坠落」，伤害与后果交 DM（不自动扣血，无高度层）。 */
@@ -3273,7 +3321,8 @@ export default function App() {
     (results: OAResult[] | null) => {
       const s = moveSessionRef.current;
       if (!s) return;
-      const next = { ...s.mover };
+      let next = { ...s.mover };
+      const changed=new Map([[next.cid,next]]);
       // 执行动作即消耗额度，放弃时 results 为空。
       if (results && settings.auto.turn.actionBudget) {
         for (const r of results) {
@@ -3287,11 +3336,14 @@ export default function App() {
         }
       }
       for (const r of results ?? []) {
-        if (r.damage > 0) {
-          // 结算条已计算抗性、虚弱等修正，这里只扣临时生命和 HP。
-          dealDamage(next, r.damage, { noMod: true });
-          battleBus.emit({ type: "takeDamage", cid: next.cid, amount: r.damage, source: r.provoker.enemyCid });
-          if (next.hp <= 0) battleBus.emit({ type: "hpZero", cid: next.cid, hp: next.hp });
+        if (r.hit && r.applied) {
+          const source=r.provoker.enemyCid;
+          const before=next;
+          next={...before};
+          if (r.damage>0) dealDamage(next,r.damage,{noMod:true});
+          changed.set(next.cid,next);
+          respond(changed,[...damageResponseEvents(before,next,round,r.damage,source),{type:"hit",source,cid:next.cid,round}]);
+          next=changed.get(next.cid)!;
         }
         pushTurnLog(
           `${r.enemyName} 对 ${next.name} 借机攻击：d20 ${r.d20} ${fmtMod(r.attackBonus)} = ${r.total} vs ${r.defenseLabel} ${r.defense}，${r.hit ? "命中 " + r.damage + " 点伤害" : "未命中"}。`,
@@ -3302,10 +3354,10 @@ export default function App() {
         );
       }
       moveSessionRef.current = { ...s, mover: next, oaChecked: true, needsResync: true };
-      setCombatants((prev) => prev.map((c) => c.cid === next.cid ? next : c));
+      writeResponses(changed);
       if (next.hp <= 0) finalizeMoveSession(true);
     },
-    [combatants, settings.auto.turn.actionBudget, writeEconomy, pushTurnLog, finalizeMoveSession, snapBefore],
+    [respond,writeResponses,round,combatants, settings.auto.turn.actionBudget, writeEconomy, pushTurnLog, finalizeMoveSession, snapBefore],
   );
 
   /** 逐格推进，直到路径走完或遇到需要裁决的触发点（区域/灵气）。
@@ -3722,8 +3774,10 @@ export default function App() {
     const seq = ++flowSeqRef.current;
     if (ordered.length>1 || choice) pushTurnLog(title+" · "+(choice?"确认顺序":"自动顺序")+"："+ordered.map(x=>x.label).join(" → "),"normal",at,cur);
     const {events,trace,combatants:after} = applyBoundary(plan,seq,saveRoll);
+    for (const edge of plan.edges) battleBus.emit(edge);
     for (const event of events) {
       switch (event.kind) {
+        case "battle": battleBus.emit(event.event); break;
         case "snapshot": snapBefore(event.cid); break;
         case "write":
           snapBefore(event.next.cid);
@@ -3749,7 +3803,6 @@ export default function App() {
 
   const finishTurn = useCallback((choice?:PhaseChoice)=>{
     if (!runBoundary("end",choice)) return;
-    battleBus.emit({type:"turnEnd",cid:turnOrder[turnIndex],round});
     expireZones(zones.filter(z=>z.duration==="untilOwnerTurnEnd" && z.ownerCid===turnOrder[turnIndex]).map(z=>z.id),"区域效果到期","end");
     nextTurn();
   },[runBoundary,turnOrder,turnIndex,round,expireZones,zones,nextTurn]);
@@ -3832,9 +3885,12 @@ export default function App() {
         }
         beginUndo(round, actCid, `【${pe.attack.name}】结算效果`);
       }
+      const changed=new Map<string,Combatant>();
       for (const { t, c } of named) {
-        snapBefore(t.cid);
-        patchCombatant(t.cid, (x) => applyEffectToCombatant(x, t, settings.auto.life.damageMods ? undefined : { noMod: true }));
+        const before=changed.get(t.cid)??c;
+        const next=applyEffectToCombatant(before,t,settings.auto.life.damageMods ? undefined : {noMod:true});
+        changed.set(t.cid,next);
+        if (t.damage) respond(changed,damageResponseEvents(before,next,round,t.damage,pe.attackerId));
         const parts = effectApplyParts(t);
         if (parts.length) pushTurnLog(`${c.name} 受【${pe.attack.name}】影响：${parts.join("；")}。`, "normal", "action");
         // FightFlow 并行 trace
@@ -3848,10 +3904,11 @@ export default function App() {
           logEvt("op", `FightFlow 效果 trace 收集失败：${err instanceof Error ? err.message : err}`);
         }
       }
+      writeResponses(changed);
       commitUndo();
       setPendingEffect(pe.next??null);
     },
-    [combatants, round, turnIndex, turnOrder, beginUndo, snapBefore, patchCombatant, pushTurnLog, commitUndo, settings.auto.life.damageMods],
+    [combatants, round, turnIndex, turnOrder, beginUndo, respond,writeResponses, pushTurnLog, commitUndo, settings.auto.life.damageMods],
   );
 
   // 强制移动方向模式（批 1-8）：点 8 方向箭头移动 1 格（逐格步进，箭头实时校验）
@@ -4032,25 +4089,25 @@ export default function App() {
         pushTurnLog(`${r.enemyName} 对 ${victim.name} ${label === "oa" ? "借机" : "反应"}：d20 ${r.d20}，${r.hit ? "命中，未造成伤害" : "未命中"}。`,
           r.hit ? "hit" : "miss", "interrupt", victim.cid, { actorId: r.provoker.enemyCid, targetIds: [victim.cid] });
       }
-      if (hits.length === 0) {
-        if (ownUndo) commitUndo();
-        return victim;
-      }
-      snapBefore(victim.cid);
+      const changed=new Map<string,Combatant>();
+      if (hits.length) changed.set(victim.cid,next);
+      const events:ResponseEvent[]=damageResponseEvents(victim,next,round,hits.reduce((sum,h)=>sum+h.amount,0),hits[0]?.provoker.enemyCid);
+      for (const r of results) if (r.hit && r.applied)
+        events.push({type:"hit",cid:victim.cid,source:r.provoker.enemyCid,round});
+      respond(changed,events);
+      writeResponses(changed);
+      const resolved=changed.get(victim.cid)??victim;
       for (const h of hits) {
-        battleBus.emit({ type: "takeDamage", cid: victim.cid, amount: h.amount, source: h.provoker.enemyCid });
-        if (next.hp <= 0) battleBus.emit({ type: "hpZero", cid: victim.cid, hp: next.hp });
         pushTurnLog(h.rollText, "warn", "interrupt", victim.cid, { actorId: h.provoker.enemyCid, targetIds: [victim.cid] });
       }
-      if (died) {
+      if (died && isDead(resolved)) {
         pushTurnLog(`☠ ${victim.name} 生命降至 ${next.hp}（重伤线 -${victim.bloodied}），死亡。`, "crit", "interrupt", victim.cid);
         onCombatantDied(next, "interrupt"); // 批 4-4a-2：召唤兽死亡/召出者死亡级联移除
       }
-      setCombatants((prev) => prev.map((c) => (c.cid === victim.cid ? next : c)));
       if (ownUndo) commitUndo();
-      return next;
+      return resolved;
     },
-    [round, beginUndo, snapBefore, commitUndo, pushTurnLog, onCombatantDied, settings.auto.life.damageMods, settings.auto.turn.actionBudget, combatants, updateWorld],
+    [respond,writeResponses,round, beginUndo, snapBefore, commitUndo, pushTurnLog, onCombatantDied, settings.auto.life.damageMods, settings.auto.turn.actionBudget, combatants, updateWorld],
   );
 
   // SEQ-05：等主段伤害与响应写回后，按主目标所在格重新核对爆发范围。
@@ -4303,28 +4360,24 @@ export default function App() {
       },text=>window.confirm(text),text=>window.alert(text)):undefined;
       if(plan && undoRef.current)undoRef.current.damages=plan.receipts;
       const changed=new Map((plan?.changes??outcomes.map(h=>h.c)).map(c=>[c.cid,c]));
+      const events:ResponseEvent[]=[];
+      for (const h of outcomes) {
+        const before=combatants.find(c=>c.cid===h.c.cid);
+        if (before) events.push(...damageResponseEvents(before,h.c,round,h.result.actual,attacker.cid));
+      }
+      for (const t of r.targets) if (t.hit && !isObjectCid(t.cid))
+        events.push({type:"hit",cid:t.cid,source:attacker.cid,round});
+      respond(changed,events);
       const hurt=outcomes.map(h=>({...h,c:changed.get(h.c.cid)??h.c}));
       flowSeqRef.current += 1;
       const flowId = flowSeqRef.current;
       setFlowSegments((prev) => [...prev, { id: flowId, title: `第${round}轮 · ${attacker.name}【${atkName}】`, trace: flowTrace }].slice(-20));
-      for(const cid of changed.keys())snapBefore(cid);
+      writeResponses(changed);
       for (const h of hurt) {
-        // 旧总线保留原扣血通知；响应只消费当前批次的正伤害包。
-        battleBus.emit({ type: "takeDamage", cid: h.t.cid, amount: h.dealt, source: attacker.cid });
-        if (h.c.hp <= 0) battleBus.emit({ type: "hpZero", cid: h.t.cid, hp: h.c.hp }); // hpZero 在 hp≤0（含濒死 PC）
-        if (h.died) {
+        if (h.died && isDead(h.c)) {
           pushTurnLog(`☠ ${h.t.name} 生命降至 ${h.c.hp}（重伤线 -${h.c.bloodied}），死亡。`, "crit", "action", attacker.cid);
           onCombatantDied(h.c, "action"); // 批 4-4a-2：召唤兽死亡/召出者死亡级联移除
         }
-      }
-      if (changed.size) {
-        // 响应可能选中施法者。仅合入本次写集，不覆盖已宣告的次数及行动经济。
-        setCombatants(prev=>prev.map(c=>{
-          const next=changed.get(c.cid);
-          if(!next)return c;
-          const {hp,tempHp,conditions,deathSaveFails,customResources}=next;
-          return {...c,hp,tempHp,conditions,deathSaveFails,customResources};
-        }));
       }
       for (const h of outcomes) {
         // 阶段 0 重构：命中伤害文案（含吸收/掷骰注记、伤势推导）由纯函数算出（battle/resolve.hitDamageLogText）
@@ -4377,7 +4430,7 @@ export default function App() {
       }
       tail();
     },
-    [finishAttack,combatants,checkCombatants,damageBindings, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
+    [respond,writeResponses,finishAttack,combatants,checkCombatants,damageBindings, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
   );
 
   useEffect(() => {
@@ -4858,17 +4911,17 @@ export default function App() {
       snapBefore(cid);
       const next = { ...c };
       dealDamage(next, n);
-      if (next.hp <= 0) battleBus.emit({ type: "hpZero", cid, hp: next.hp });
-      battleBus.emit({ type: "takeDamage", cid, amount: n, source: actCid });
-      setCombatants((prev) => prev.map((x) => (x.cid === cid ? next : x)));
+      const changed=new Map([[cid,next]]);
       pushTurnLog(`${c.name} 受到 ${n} 点伤害`, "warn", "action", actCid);
-      if (isDead(next)) {
+      respond(changed,damageResponseEvents(c,next,round,n,actCid));
+      writeResponses(changed);
+      if (isDead(changed.get(cid)!)) {
         pushTurnLog(`☠ ${c.name} 死亡。`, "crit", "action", actCid);
         onCombatantDied(next, "action"); // 批 4-4a-2：召唤兽死亡/召出者死亡级联移除
       }
       commitUndo();
     },
-    [combatants, patchCombatant, pushTurnLog, round, beginUndo, snapBefore, commitUndo, turnIndex, turnOrder, onCombatantDied],
+    [combatants, respond,writeResponses,pushTurnLog, round, beginUndo, snapBefore, commitUndo, turnIndex, turnOrder, onCombatantDied],
   );
   const onApplyDamage = useCallback(
     (n: number) => {
@@ -6633,6 +6686,14 @@ export default function App() {
           if(plan)unit.damage=plan.receipt;
           correction.current=null;
           const changes=new Map([next,...(plan?.others??[])].map(c=>[c.cid,c]));
+          if (plan) for (const [key,unit] of changes) {
+            const old=combatants.find(c=>c.cid===key);
+            if (!old) continue;
+            const loss = key===cid ? plan.receipt.result.hpLoss : old.hp-unit.hp;
+            if (loss<=0) continue;
+            // 直接减生命不是伤害，但也可能跨过零点。
+            respond(changes,damageResponseEvents(old,{...unit,hp:old.hp-loss},round,entry.kind==="hpLoss"?0:loss));
+          }
           for(const key of changes.keys())snapBefore(key);
           setCombatants(prev=>prev.map(c=>changes.get(c.cid)??c));
           pushTurnLog(label,mode==="伤害"?"warn":"normal","action",turnOrder[turnIndex]??cid,{targetIds:[cid]});

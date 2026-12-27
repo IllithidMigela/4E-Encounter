@@ -2,7 +2,7 @@
 // 供运行时（src/data.ts re-export）与构建脚本（scripts/build-creatures.mjs）共用，
 // 保证「构建时预解析」与「运行时解析」逻辑完全一致。
 // 注意：本文件相对导入必须带 .ts 扩展名（Node 原生 TS 执行要求）。
-import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey, EffectSpec } from "./types.ts";
+import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey, EffectSpec, TurnEffect, TurnResponse } from "./types.ts";
 import { DAMAGE_TYPE_ZH } from "./types.ts";
 import { readAura } from "./battle/auraSpec.ts";
 
@@ -1221,18 +1221,78 @@ export function monsterBlocks(raw: string): MonsterBlock[] {
   return blocks;
 }
 
-/** 主语必须是本卡自称。只接受整句、完整状态枚举，不截取可识别的半句。 */
-function readTurnResponse(text: string, owner: string): AttackOption["turnResponse"] {
-  const match = /^每当该([\u4e00-\u9fff]+?)(?:回合结束|结束回合)时[，,]其身上任何(.+?)效果终止。?$/.exec(text.replace(/\s/g,""));
-  if (!match || !owner.includes(match[1]) || /盟友|敌人|目标|其他|相邻|邻接/.test(match[1])) return;
-  const names = new Map<string,ConditionKey>([["晕眩","dazed"],["震慑","stunned"],["被支配","dominated"],["支配","dominated"]]);
-  const conditions: ConditionKey[] = [];
-  for (const word of match[2].split(/[、或]/)) {
-    const key = names.get(word);
-    if (!key || conditions.includes(key)) return;
-    conditions.push(key);
+const responseStats = {攻击骰:"attack",伤害骰:"damage",速度:"speed",AC:"ac",强韧:"fort",反射:"ref",意志:"will"} as const;
+function responseEffect(text:string):TurnEffect|undefined {
+  const heal = /^(?:恢复|回复)([1-9]\d*)点?生命值$/.exec(text);
+  if (heal && Number.isSafeInteger(+heal[1])) return {op:"heal",amount:+heal[1]};
+  const mod = /^的?(攻击骰|伤害骰|速度|AC|强韧|反射|意志)(?:获得|受到)([+-]?[1-9]\d*)点?(加值|减值)$/.exec(text);
+  if (mod && Number.isSafeInteger(+mod[2])) {
+    const minus = mod[3]==="减值";
+    if (mod[2].startsWith(minus ? "+" : "-")) return;
+    return {op:"modifier",stat:responseStats[mod[1] as keyof typeof responseStats],value:(minus?-1:1)*Math.abs(+mod[2])};
   }
-  return {event:"turnEnd",when:{},target:"holder",effect:{op:"removeCondition",conditions},duration:"keep"};
+  const status = (word:string) => {
+    const key = word==="被支配" ? "dominated" : CONDITION_ZH[word];
+    if (typeof key==="string" && !["marked","unconscious","helpless"].includes(key)) return key;
+  };
+  const remove = /^(?:身上任何(.+?)效果终止|(?:解除|移除|终止)(.+?)(?:状态|效果)?)$/.exec(text);
+  if (remove) {
+    const conditions = (remove[1]??remove[2]).split("、").map(status);
+    if (conditions.every((k):k is ConditionKey=>!!k) && new Set(conditions).size===conditions.length)
+      return {op:"removeCondition",conditions};
+    return;
+  }
+  const condition = status(text.replace(/^(?:陷入|获得|处于)/,"").replace(/状态$/,""));
+  if (condition) return {op:"condition",condition};
+}
+
+/** 先定唯一主语和参与者，再完整拆分谓语。任一剩余词、选择或独立期限都交 DM。 */
+function readTurnResponse(text:string,owner:string,aura:boolean):TurnResponse|undefined {
+  const body=text.replace(/\s/g,"").replace(/^效果[:：]/,"").replace(/。$/,"");
+  if (!owner || /如果|若|每当.*才|选择|或|每轮|直到|可以|限次|消耗|动作|遭遇/.test(body)) return;
+  let event:TurnResponse["event"], target:TurnResponse["target"]="holder", clause:string;
+  const when:TurnResponse["when"]={};
+  const self = (name:string)=>name===owner || (name.startsWith("该") && name.length>1 &&
+    owner.includes(name.slice(1)) && !/盟友|敌人|目标|其他|相邻|邻接/.test(name));
+  if (aura) {
+    const match=/^(?:每当|当)?(?:任何)?(敌人|盟友)(进入该灵气(?:范围)?|在该灵气内开始回合|在该灵气内结束回合)时[，,](?:该\1)?(.+)$/.exec(body);
+    if (!match) return;
+    event=match[2].startsWith("进入")?"enterAura":match[2].includes("开始")?"targetStart":"targetEnd";
+    target=match[1]==="盟友"?"ally":"enemy";
+    clause=match[3];
+  } else {
+    const regen=/^([\u4e00-\u9fff]{2,}?)(恢复[1-9]\d*点?生命值)每当它开始回合并且至少有1点?生命值$/.exec(body);
+    if (regen && owner.startsWith(regen[1])) {
+      event="turnStart";
+      clause=regen[2];
+    } else {
+      const match=/^(?:每当|当|在)?(.+?)(?:的)?(回合开始|开始回合|回合结束|结束回合|受到伤害|首次重伤|首次陷入重伤|生命值降至0|生命值归零|(?:攻击)?命中(?:一个)?(?:敌人|盟友|目标))(?:时|后)[，,](.+)$/.exec(body);
+      if (!match || !self(match[1])) return;
+      const trigger=match[2];
+      if (trigger.includes("开始")) event="turnStart";
+      else if (trigger.includes("结束")) event="turnEnd";
+      else if (trigger.startsWith("生命值")) event="hpZero";
+      else if (trigger.includes("命中")) event="hit";
+      else {
+        event="takeDamage";
+        if (trigger.startsWith("首次")) when.bloodied=true;
+      }
+      clause=match[3];
+      if (event==="hit" && /^(该目标|目标|该敌人|该盟友)/.test(clause)) {
+        if (trigger.endsWith("目标")) return;
+        target=trigger.endsWith("盟友")?"ally":"enemy";
+        clause=clause.replace(target==="ally"?/^(?:该盟友|该目标|目标)/:/^(?:该敌人|该目标|目标)/,"");
+      } else {
+        if (clause.startsWith(match[1])) clause=clause.slice(match[1].length);
+        else if (clause.startsWith(owner)) clause=clause.slice(owner.length);
+        else if (/^(?:它|其|自身)/.test(clause)) clause=clause.replace(/^(?:它|其|自身)/,"");
+        else if (event==="hit") return;
+      }
+    }
+  }
+  const effects=clause.split(/(?:[，,](?:并且|并|且|然后)?|并且|并|且|然后)/).map(responseEffect);
+  if (effects.length>3 || !effects.every((e):e is TurnEffect=>!!e)) return;
+  return {event,when,target,effects,duration:"keep"};
 }
 
 /** 只读完整标题和正文。不能从某个分句的距离反推使用者、动作或触发条件。 */
@@ -1240,15 +1300,21 @@ function readFixedTrait(opt: AttackOption, header: string, owner: string) {
   if (opt.trigger || opt.triggerAction || opt.usageReview || opt.roundLimit ||
       opt.attack !== null || opt.attackVar || opt.multiRefs) return;
   const text = opt.effectText.trim();
-  if (opt.kind === "trait" && header === "再生" && !opt.freq) {
-    const amount = /^(?:效果[:：]\s*)?([1-9]\d*)$/.exec(text);
-    if (!amount || !Number.isSafeInteger(+amount[1])) return;
-    opt.passiveRegen = +amount[1];
-  } else if (opt.kind==="trait" && !opt.freq && header===opt.name && !/[（(✦]/.test(header)) {
-    const rule = readTurnResponse(text,owner);
-    if (!rule) return;
-    opt.turnResponse = rule;
-    opt.target = "自身";
+  if (opt.kind==="trait" || opt.kind==="aura") {
+    const aura=opt.kind==="aura";
+    if (aura ? !/^[^（(✦]+✦\s*灵气\s*\d+$/.test(header) : opt.freq || header!==opt.name || /[（(✦]/.test(header)) return;
+    if (/如果|选择|或|每轮|直到|限次|消耗|动作|遭遇/.test(header)) return;
+    const amount = !aura && header==="再生" && /^(?:效果[:：]\s*)?([1-9]\d*)$/.exec(text);
+    if (amount && Number.isSafeInteger(+amount[1])) {
+      // 固定再生已明确归属本卡，保留原字段给手动模式和旧存档。
+      opt.passiveRegen=+amount[1];
+      opt.turnResponse={event:"turnStart",target:"holder",when:{},duration:"keep",effects:[{op:"heal",amount:+amount[1]}]};
+    } else {
+      const rule=readTurnResponse(text,owner,aura);
+      if (!rule) return;
+      opt.turnResponse=rule;
+    }
+    opt.target = {holder:"自身",ally:"盟友",enemy:"敌人"}[opt.turnResponse.target];
   } else {
     if ((opt.kind !== "move" && opt.kind !== "minor") || !owner ||
         /重伤|触发|每回合|每轮|限次|仅限|只能|要求|前提/.test(header) ||
@@ -1751,7 +1817,13 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         critExpr: critExpr || undefined,
       };
       readFixedTrait(opt, stripTags(headerHtml).replace(/^(?:\{\{[^}]*\}\}\s*)+/, ""), entry.name);
-      if (opt.kind === "aura") {
+      // 无攻值特性的空规格不等于纯伤害。未能读完整句的触发保留原文交 DM。
+      if (opt.kind==="trait" && opt.attack==null && !opt.attackVar && !opt.turnResponse && !opt.effectSpecs?.length &&
+          /回合开始|回合结束|开始回合|结束回合|进入该灵气|受到伤害|首次重伤|命中|生命值降至0|生命值归零/.test(desc)) {
+        opt.coverage="manual";
+        opt.unparsed=[desc];
+      }
+      if (opt.kind === "aura" && !opt.turnResponse) {
         const reading = readAura(opt,entry.name);
         if (reading.mode === "manual") {
           opt.coverage = "manual";

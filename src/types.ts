@@ -341,23 +341,25 @@ export interface LegacyTurnResponse {
   effect: { op: "removeCondition"; conditions: ConditionKey[] };
 }
 
-export interface TurnResponse {
-  event: "turnStart" | "turnEnd" | "enterAura";
-  when?: { bloodied?:boolean; creature?:"活体"|"不死"|"构装"|"植物"; range?:number };
-  /** 单一事件参与者相对于持有者的关系。盟友不含自己。 */
-  target: "holder" | "ally" | "enemy";
-  effect:
+export type TurnEffect =
     | { op:"modifier"; stat:DefenseKey|"attack"|"damage"|"speed"; value:number }
     | { op:"condition"; condition:ConditionKey }
     | { op:"removeCondition"; conditions:ConditionKey[] }
     | { op:"heal"; amount:number };
-  /** 两种回合期限均指施加之后的下一次对应边界。即时操作用 keep。 */
+
+export interface TurnResponse {
+  event: "turnStart" | "turnEnd" | "targetStart" | "targetEnd" | "enterAura" | "takeDamage" | "hit" | "hpZero";
+  when?: { bloodied?:boolean; creature?:"活体"|"不死"|"构装"|"植物"; range?:number };
+  /** 单一事件参与者相对于持有者的关系。盟友不含自己。 */
+  target: "holder" | "ally" | "enemy";
+  effects: TurnEffect[];
+  /** 持续效果共用期限，即时操作不挂期限。 */
   duration: "turnEnd" | "targetTurnEnd" | "encounter" | "keep";
 }
 
 /** 一条攻击/特性选项 */
 export interface AttackOption {
-  turnResponse?: TurnResponse | LegacyTurnResponse;
+  turnResponse?: TurnResponse | LegacyTurnResponse | (Omit<TurnResponse,"effects"> & {effect:TurnEffect});
   /** 原文标题序号在同一张卡内唯一。位置为 rawText 的 UTF-16 半开区间。 */
   monsterSource?: { ordinal: number; start: number; end: number; section: string; continuations?: number[] };
   roundLimit?: number;
@@ -677,8 +679,8 @@ export interface Combatant extends CombatantStats {
   deathSaveFails?: number;
   /** 威能使用计数：key=attack.key → 已使用次数（遭遇=本遭遇、每日=本长休；短休清遭遇/充能、长休清全部） */
   powerUses?: Record<string, number>;
-  /** 每个特性只留最后一次边界身份和本场的实际生效次数，随棋子一起撤回。 */
-  turnResponseHistory?: Record<string, { last: string; count: number }>;
+  /** 每个特性保留本轮已响应的事件、最后一次身份和本场实际生效次数，随棋子一起撤回。 */
+  turnResponseHistory?: Record<string, { last: string; count: number; round?:number; seen?:string[] }>;
   manualTurn?: { round:number; done:string[]; opening?:string[] };
   /** 行动点是否已在本回合使用（每回合最多 1 次；回合开始重置） */
   apUsedThisRound?: boolean;

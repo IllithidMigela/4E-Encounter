@@ -100,6 +100,15 @@ function collectAuras(event:AuraEvent, {combatants,cols,rows,blocked}:Field) {
     for (const power of owner.attacks ?? []) {
       if (power.kind!=="aura" || auraRadius(power.range)===null) continue;
       if (event.kind==="target" && event.phase==="hit") continue;
+      if (power.turnResponse) {
+        if (event.kind==="enter" && power.turnResponse.event==="enterAura" && event.mover.hp>0 &&
+            event.mover.cid!==owner.cid) {
+          const cells=auraCellsOf(owner,power,cols,rows,blocked);
+          if (!spaceIntersects(event.from,event.mover.size,cells) && spaceIntersects(event.to,event.mover.size,cells))
+            active.push({owner,power,target:event.mover,raw:power.effectText,passive:false,eff:null});
+        }
+        continue;
+      }
       const reading = readAura(power,owner.name);
       const rules = reading.mode==="auto" ? auraRules(reading).filter(r=>r.events.includes(timing))
         : reading.mode==="manual" && reading.event===timing ? [reading] : [];

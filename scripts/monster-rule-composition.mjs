@@ -46,7 +46,10 @@ let total=0, matched=0
 for (const card of cards) for (const p of card.attacks) {
   const cell = p.attack==null && !p.attackVar ? classify(card,p) : undefined
   // 独立核对整库的自动绑定，含带攻值项和矩阵外反例。
-  assert.equal(!!p.turnResponse,cell?.join('/')==='turnEnd/holder/removeCondition',card.id+' '+p.key)
+  // 保留历史候选矩阵。新自动规则拒绝含「或」的枚举，固定再生归入回合开始。
+  const expected=cell?.join('/')==='turnStart/holder/heal' ||
+    (cell?.join('/')==='turnEnd/holder/removeCondition' && !p.effectText.includes('或'))
+  assert.equal(!!p.turnResponse,expected,card.id+' '+p.key)
   if (p.attack!=null || p.attackVar) continue
   total++
   if (!cell) continue
