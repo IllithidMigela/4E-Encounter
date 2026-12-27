@@ -1,5 +1,11 @@
 import { readFileSync } from "node:fs";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
+import CombatantDetail from "./CombatantDetail";
+import TurnStartOrderDialog from "./TurnStartOrderDialog";
+import { initialSelection, playerData } from "./playerRoster";
+import { arrange } from "./phaseOrder";
 import { applyBoundary, planBoundary } from "../app/turnBoundary";
 import { parseCreature, type Entry } from "../monsterParse";
 import type { Combatant, TurnResponse, UndoUnit } from "../types";
@@ -8,7 +14,7 @@ import { restoreCombatants, snapshotBefore } from "./combatantUndo";
 import { effectiveStatsOf } from "./effectiveStats";
 import { endEncounterEffects } from "./powerEffects";
 import { turnResponses } from "./triggers";
-import { applyResponses, damageResponseEvents, readRule, type ResponseEvent } from "./turnResponse";
+import { applyResponses, damageResponseEvents, readRule, responseName, type ResponseEvent } from "./turnResponse";
 import { planAuraEntry } from "./auraRunner";
 import { dealDamage } from "../engine";
 
@@ -37,13 +43,27 @@ function settle(input:ReturnType<typeof field>,at:"start"|"end"="end") {
   return applyBoundary(plan,1,()=>{throw Error("不应掷骰")});
 }
 
+function cancelReviews(input:ReturnType<typeof field>,at:"start"|"end"="end"){
+  const prompt=planBoundary(input,at);
+  if(prompt?.kind!=="prompt")throw Error("应交 DM 裁决");
+  expect(prompt.items.length).toBeGreaterThan(0);
+  for(const item of prompt.items) expect(item).toMatchObject({response:"review",manual:true,optional:true});
+  const ids=prompt.items.map(x=>x.id);
+  const plan=planBoundary(input,at,{order:ids,declined:ids});
+  if(plan?.kind!=="ready")throw Error("应按原序跳过");
+  const result=applyBoundary(plan,1,()=>{throw Error("取消不应掷骰")});
+  expect(result.events).toEqual([]);
+  expect(result.combatants).toEqual(input.combatants);
+  return result;
+}
+
 it("十二张 MM1 旧档在正式边界只解除列明的自身状态，按来源记一次",()=>{
   expect(entries.map(e=>e.name).sort()).toEqual([...names].sort());
   for (const entry of entries) {
     const fresh=place(entry);
     expect(fresh.attacks.some(p=>p.turnResponse)).toBe(false);
     expect(fresh.attacks.find(p=>p.name==="行动恢复")?.coverage).toBe("manual");
-    expect(settle(field(fresh)).events).toEqual([]);
+    cancelReviews(field(fresh));
     const c = place(entry,true);
     const rules = c.attacks.filter(p=>p.turnResponse);
     expect(rules).toHaveLength(1);
@@ -94,12 +114,13 @@ it("重复绑定、同边界重入、存档重载和整步撤回均不重复计�
   expect(settle(field(restored))).toEqual(result);
 });
 
-it("旧档、空状态、死亡、非本人、开局、手动模式和关闭自动清除不触发",()=>{
+it("未绑定旧档提示裁决，空状态、死亡、非本人、开局、手动模式和关闭自动清除不触发",()=>{
   const old = JSON.parse(JSON.stringify(actor)) as Combatant;
   for (const p of old.attacks) delete p.turnResponse;
   expect(turnResponses({type:"turnEnd",cid:"other",round:1},actor)).toEqual([]);
   expect(settle(field(actor),"start").events).toEqual([]);
-  for (const c of [old,{...actor,hp:0},{...actor,conditions:[]}]) expect(settle(field(c)).events).toEqual([]);
+  cancelReviews(field(old));
+  for (const c of [{...actor,hp:0},{...actor,conditions:[]}]) expect(settle(field(c)).events).toEqual([]);
   const input = field(actor);
   input.settings.manualMode = true;
   expect(settle(input).events).toEqual([]);
@@ -124,8 +145,8 @@ it("换标题、状态子集仍生效，非自身、额外条件、未知状态�
 it("旧四字段仅按原条件继续结算，含未知限制、缺失期限或部分可读时整项拒绝",()=>{
   const legacy = {event:"turnEnd",when:{actor:"holder"},target:"holder",
     effect:{op:"removeCondition",conditions:["stunned"]}};
-  const run = (rule:unknown)=>settle(field({...actor,attacks:[{...power,turnResponse:JSON.parse(JSON.stringify(rule))}]}));
-  expect(run(legacy).combatants[0].conditions).toEqual(["dazed","dominated","prone"]);
+  const run = (rule:unknown)=>field({...actor,attacks:[{...power,turnResponse:JSON.parse(JSON.stringify(rule))}]});
+  expect(settle(run(legacy)).combatants[0].conditions).toEqual(["dazed","dominated","prone"]);
   const current = {...legacy,when:{},duration:"keep"};
   for (const rule of [
     {...legacy,when:{actor:"holder",inLight:true}}, {...legacy,when:{}}, {...legacy,target:"ally"},
@@ -134,7 +155,10 @@ it("旧四字段仅按原条件继续结算，含未知限制、缺失期限或�
     {...current,event:"turnStart"}, {...current,duration:"turnEnd"}, {...current,limit:1},
     {...current,effect:{op:"removeCondition",conditions:["dazed","charm"]}},
     {...current,effect:{op:"heal",amount:"1d6"}}, {...current,effect:{op:"heal",amount:5,optional:true}},
-  ]) expect(run(rule).events).toEqual([]);
+  ]) {
+    if (rule.event==="turnEnd") cancelReviews(run(rule));
+    else expect(settle(run(rule)).events).toEqual([]);
+  }
 });
 
 it("矩阵外的真实 MM1 特性不截取可识别的分句",()=>{
@@ -145,7 +169,8 @@ it("矩阵外的真实 MM1 特性不截取可识别的分句",()=>{
     const c = place(entry);
     expect(c.attacks.some(p=>/魅惑效果自动终止|再生在其下回合无效/.test(p.effectText))).toBe(true);
     expect(c.attacks.some(p=>p.turnResponse)).toBe(false);
-    expect(settle(field(c)).combatants[0]).toEqual(c);
+    if (entry.name==="双头巨人狂怒歌者") cancelReviews(field(c));
+    else expect(settle(field(c)).combatants[0]).toEqual(c);
   }
 });
 
@@ -232,7 +257,7 @@ it("固定修正从数据读正负值，按实际回合到期，刷新在前也�
   }
 });
 
-it("同轮重复行动只计一次，排序后的重伤条件在写入前重新核对",()=>{
+it("同轮重复行动只计一次，连续自动项不打断并在写入前复核重伤",()=>{
   const holder = bind({...healing,when:{}});
   const first = settle(scene(holder,ally)).combatants;
   const input = scene(first[0],first[1]);
@@ -243,11 +268,7 @@ it("同轮重复行动只计一次，排序后的重伤条件在写入前重新�
   const both = bind(healing);
   both.attacks.push({...both.attacks[0],key:"second"});
   const battle = scene(both,ally);
-  const prompt = planBoundary(battle,"end");
-  if (prompt?.kind!=="prompt") throw Error("应该选择顺序");
-  const plan = planBoundary(battle,"end",{order:prompt.items.map(i=>i.id),declined:[]});
-  if (plan?.kind!=="ready") throw Error("应能确认");
-  const result = applyBoundary(plan,1,()=>{throw Error()});
+  const result = settle(battle);
   expect(result.combatants[1].hp).toBe(27);
   expect(result.combatants[0].turnResponseHistory?.second).toBeUndefined();
   expect(result.trace[1].status).toBe("skipped");
@@ -267,6 +288,10 @@ const modifier = {op:"modifier",stat:"attack",value:2} as const;
 const condition = {op:"condition",condition:"slowed"} as const;
 const self:TurnResponse = {event:"turnStart",target:"holder",effects:[heal],duration:"keep"};
 const unit = (rule:TurnResponse):Combatant=>({...bind(rule),conditions:[],hp:25,bloodied:20,maxHp:40,tempHp:0});
+const noop=()=>{};
+const detail=(c:Combatant,all:Combatant[])=>renderToStaticMarkup(createElement(CombatantDetail,{
+  c,all,onClose:noop,onApplyDamageTo:noop,onApplyHealTo:noop,onPatchCid:noop,onToggleCondition:noop,
+}));
 function dispatch(units:Combatant[],events:ResponseEvent[]) {
   const local = new Map(units.map(c=>[c.cid,c])), logs:string[]=[];
   for (const event of events) applyResponses(event,local,text=>logs.push(text));
@@ -310,7 +335,7 @@ it("任一效果非法、额外字段、缺少目标或后续无可解除状态�
     [heal,{...condition,target:"enemy"}],[modifier,condition,{...heal,amount:-1}],[condition,{...modifier,duration:"keep"}],
     [heal,{op:"removeCondition",conditions:["dazed"]}]]) {
     const c=unit({...self,effects} as TurnResponse);
-    const result=settle(field(c),"start");
+    const result=readRule(c.attacks[0].turnResponse) ? settle(field(c),"start") : cancelReviews(field(c),"start");
     expect(result.combatants).toEqual([c]);
     expect(result.events.some(e=>e.kind==="write")).toBe(false);
   }
@@ -337,6 +362,73 @@ it("进入真实灵气范围后按序叠加状态和修正，离开重进不重�
     expect(effectiveStatsOf(c).attack.delta).toBe(2);
     expect(c.effects).toHaveLength(2);
   }
+});
+
+it("四种即时触发的状态和修正在详情保留来源、原因与各自期限",()=>{
+  for (const [event,reason,duration,expiry] of [
+    ["takeDamage","实际受伤","turnEnd","直到持有者下回合结束"],
+    ["hit","攻击命中","targetTurnEnd","直到目标下回合结束"],
+    ["hpZero","生命归零","encounter","直到遭遇结束"],
+    ["enterAura","进入灵气","keep","手动移除"],
+  ] as const) {
+    const other=event==="hit" || event==="enterAura";
+    const owner=unit({event,target:other?"enemy":"holder",effects:[condition,modifier],duration});
+    const cid=other?enemy.cid:owner.cid;
+    if(event==="hpZero") owner.hp=0;
+    if(event==="enterAura") owner.attacks[0].kind="aura";
+    const trigger:ResponseEvent=event==="enterAura"?{type:event,cid,round:1,auraOwner:owner.cid,power:owner.attacks[0]}:
+      event==="hit"?{type:event,cid,round:1,source:owner.cid}:
+      event==="hpZero"?{type:event,cid,round:1,hp:0}:{type:event,cid,round:1,hpLoss:3,amount:3,beforeHp:28};
+    const {combatants,logs}=dispatch([owner,enemy],[trigger]);
+    const target=combatants[other?1:0];
+    const html=detail(target,combatants);
+    const source=owner.name+"【测试】 · "+reason;
+    expect(html).toContain("迟缓 · "+expiry+" · "+source);
+    expect(html).toContain(source+" · 攻击骰+2 · "+expiry);
+    expect(logs[0].split(reason)).toHaveLength(2);
+  }
+});
+
+it("隐藏来源的裁决标题、排序、日志和目标详情不泄露名称、特性或原文，含挂载后才隐藏",()=>{
+  const owner=unit({...slow,event:"hit",duration:"turnEnd",effects:[condition,modifier]});
+  owner.name="隐秘持有者";
+  const [p]=owner.attacks;
+  p.name="秘密咒语";
+  p.effectText="当它命中时，独有原文。";
+  owner.attacks.push({...p,key:"ask",turnResponse:undefined});
+  const hidden={...owner,rosterHidden:true};
+  const event={type:"hit",source:owner.cid,cid:enemy.cid,round:1} as const;
+  const local=new Map([hidden,enemy].map(c=>[c.cid,c]));
+  const notes=applyResponses(event,local);
+  const forbidden=/隐秘持有者|秘密咒语|独有原文/;
+  expect(notes).toHaveLength(2);
+  expect(notes[1].review?.label).toContain("隐藏特性");
+  expect(JSON.stringify(notes)).not.toMatch(forbidden);
+  expect(detail(local.get(enemy.cid)!,[...local.values()])).not.toMatch(forbidden);
+  const [,target]=dispatch([owner,enemy],[event]).combatants;
+  expect(detail(target,[owner,target])).toContain("秘密咒语");
+  expect(detail(target,[hidden,target])).not.toMatch(forbidden);
+  const view=playerData([hidden,target],[],0,1,initialSelection([hidden,target]));
+  expect(view.rows[0].values.effects).toBe("迟缓、攻击骰+2");
+  expect(JSON.stringify(view)).not.toMatch(forbidden);
+  const active={...hidden,attacks:[{...p,turnResponse:undefined,effectText:"当它回合结束时，独有原文。"}]};
+  const input=scene(active,target,active);
+  const prompt=planBoundary(input,"end");
+  if(prompt?.kind!=="prompt")throw Error("到期和裁决应同时出现");
+  const {items}=prompt;
+  const html=renderToStaticMarkup(createElement(TurnStartOrderDialog,{
+    prompt:{key:"1",at:"end",name:responseName(prompt.actor),items},onChoose:noop,
+  }));
+  expect(html).toContain("隐藏单位 · 回合结束");
+  expect(html).toContain("到期移除");
+  expect(html).not.toMatch(forbidden);
+  const plan=planBoundary(input,"end",{order:items.map(i=>i.id),declined:[]});
+  if(plan?.kind!=="ready")throw Error("确认失败");
+  const result=applyBoundary(plan,1,()=>{throw Error()});
+  const logs=result.events.filter(e=>e.kind==="log");
+  expect(logs).toHaveLength(2);
+  expect(JSON.stringify([items,logs,result.trace])).not.toMatch(forbidden);
+  expect(result.combatants[1].effects).toHaveLength(0);
 });
 
 it("命中后加值、状态、治疗都落到同一目标，重放一致，隐藏来源不输出详情",()=>{
@@ -370,6 +462,7 @@ it("实际扣血、首次重伤和归零按前后生命判断，临时生命全�
   expect(harm({...first,hp:20},2).logs).toEqual([]);
   const result=harm(first,5);
   expect(result.logs).toHaveLength(1);
+  expect(result.logs[0]).toContain("首次重伤第 1 次触发");
   expect(harm(result.combatants[0],5,2).logs).toEqual([]);
   const zero=unit({...self,event:"hpZero"});
   expect(harm(zero,24).logs).toEqual([]);
@@ -386,4 +479,57 @@ it("持续伤害直接接同一正式回合写集，手动模式不代触发",()
   expect(after.conditions).toContain("slowed");
   input.settings.manualMode=true;
   expect(settle(input,"start").combatants[0].turnResponseHistory).toBeUndefined();
+});
+
+it("同边界的自动效果和两次裁决保留原序，取消不留日志、状态或计次",()=>{
+  const c=unit({...self,effects:[heal,condition],duration:"turnEnd"});
+  const [auto]=c.attacks;
+  const ask={...auto,key:"target",name:"选目标",turnResponse:undefined,effectText:"当它回合开始时，选择一个目标。"};
+  const attack={...ask,key:"attack",name:"选招式",effectText:"当它回合开始时，选择一个招式并发动攻击。"};
+  const last={...auto,key:"last",name:"保护",turnResponse:{...self,effects:[modifier],duration:"encounter" as const}};
+  c.attacks=[ask,auto,attack,last];
+  const input=field(c);
+  const prompt=planBoundary(input,"start");
+  if(prompt?.kind!=="prompt")throw Error("需要裁决");
+  expect(prompt.items.map(i=>i.response)).toEqual(["review","auto","review","auto"]);
+  const order=prompt.items.map(i=>i.id);
+  expect(arrange(prompt.items,{order:[...order].reverse(),declined:[]})).toBeNull();
+  const plan=planBoundary(input,"start",{order,declined:[order[0]]});
+  if(plan?.kind!=="ready")throw Error("确认应该通过");
+  const settle=()=>applyBoundary(plan,1,()=>{throw Error()});
+  const result=settle();
+  const logs=result.events.filter(e=>e.kind==="log");
+  expect(logs.map(e=>e.note?.power)).toEqual([auto.name,attack.name,last.name]);
+  expect(logs[0].note).toMatchObject({actorId:c.cid,targetIds:[c.cid]});
+  expect(logs[0].text).toMatch(/回合开始.*治疗 HP 25 → 30（即时） → 迟缓 · 直到持有者下回合结束/);
+  expect(logs[1].text).toContain("待 DM 裁决");
+  expect(logs[2].text).toContain("攻击骰+2 · 直到遭遇结束");
+  expect(JSON.stringify(logs)).not.toMatch(/选目标|已触发/);
+  const [after]=result.combatants;
+  expect(Object.keys(after.turnResponseHistory!)).toEqual([auto.key,last.key]);
+  expect(after.effects?.[0]).toMatchObject({source:c.name+"【"+auto.name+"】",manualTimer:{owner:c.cid,at:"end"}});
+  const undo:UndoUnit={id:1,round:1,label:"回合开始",before:{}};
+  for(const e of result.events)if(e.kind==="write")snapshotBefore(undo,[c],e.next.cid);
+  expect(restoreCombatants([after],new Map(Object.entries(undo.before)),new Map())).toEqual([c]);
+  expect(settle()).toEqual(result);
+});
+
+it("受伤候选不接管命中反应，未破临时生命不提示，隐藏单位不输出名称和原文",()=>{
+  const c=unit({...self,event:"takeDamage"});
+  c.attacks=[{...c.attacks[0],turnResponse:undefined,name:"反击",effectText:"当它受到伤害时，选择一个目标。"}];
+  const event={type:"takeDamage",cid:c.cid,round:1,amount:3,beforeHp:28,hpLoss:3} as const;
+  const local=fieldUnit(c);
+  expect(applyResponses({...event,hpLoss:0},local)).toEqual([]);
+  expect(applyResponses({type:"hit",cid:c.cid,source:c.cid,round:1},local)).toEqual([]);
+  const [note]=applyResponses(event,local);
+  expect(note.review).toMatchObject({manual:true,optional:true,response:"review"});
+  expect(note.review?.label).toContain("反击");
+  expect(local.get(c.cid)).toBe(c);
+  const hidden=applyResponses(event,fieldUnit({...c,rosterHidden:true}));
+  expect(hidden[0].text).toContain("隐藏特性");
+  expect(JSON.stringify(hidden)).not.toMatch(/幼年白龙|反击|选择一个目标/);
+  const nested=settle(field({...c,ongoingDamage:[{value:3,saveOn:"end"}]}),"start");
+  expect(nested.events.filter(e=>e.kind==="log" && e.note?.review)).toHaveLength(1);
+  expect(nested.combatants[0].turnResponseHistory).toBeUndefined();
+  function fieldUnit(unit:Combatant){return new Map([[unit.cid,unit]]);}
 });

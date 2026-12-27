@@ -1,9 +1,11 @@
-import { effectiveStatsOf, effectText } from "./effectiveStats";
+import { effectiveStatsOf } from "./effectiveStats";
+import { responseEffectText } from "./turnResponse";
 import { StatValue } from "./StatValue";
 // 底栏·全员数据：遭遇中所有参战者的速查表格（先攻/防御/生命/回复力/异常状态）
 // 底栏形态同屏最多显示约 5 行，超出可滚动；表头最右角格按钮可将表格展开填满中间内容栏（不覆盖左右栏）。
 // 掷过先攻后按先攻轮序展示；未掷则保持加入顺序。点击行可查看该棋子的详情。
 // 批 1-9 交互：HP 列点击浮层微调（伤害/治疗）；状态列点击浮层快捷切换状态；持续伤害列显示完整信息（类型+豁免终止）。
+import { createPortal } from "react-dom";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { tokenNumbers } from "./tokenNumbers";
 import type { Combatant, ConditionKey, DamageType } from "../types";
@@ -279,6 +281,7 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
               const dead = c.hp <= 0;
               const bloodied = !dead && c.hp <= c.bloodied;
               const hidden = !!c.rosterHidden;
+              const effects = hidden ? [] : (c.effects ?? []).map(e=>responseEffectText(e,combatants));
               const status = hidden ? "—" : statusText(c);
               const name = c.name + (numbers.has(c.cid) ? " #" + numbers.get(c.cid) : "");
               const toggleLabel = (hidden ? "显示" : "隐藏") + name + "的战斗数据";
@@ -353,11 +356,11 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
                   </td>
                   {/* 效果列（批 4b-4）：紧凑形态保持在行内；展开形态移到下一行整行展示 */}
                   {!expanded && (
-                    <td className={"c-effects" + (hidden ? "" : (c.effects?.length ?? 0) > 0 ? " has-effects" : "")}>
-                      {hidden ? "—" : c.effects && c.effects.length > 0 ? (
-                        c.effects.map((e, i) => (
-                          <span key={i} className="es-eff" title={effectText(e)}>
-                            {effectText(e)}
+                    <td className={"c-effects" + (effects.length ? " has-effects" : "")}>
+                      {effects.length ? (
+                        effects.map((text, i) => (
+                          <span key={i} className="es-eff" title={text}>
+                            {text}
                           </span>
                         ))
                       ) : (
@@ -379,7 +382,7 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
                     </button>
                   </td>
                 </tr>
-                {expanded && !hidden && (c.effects?.length ?? 0) > 0 && (
+                {expanded && effects.length > 0 && (
                   <tr
                     className="es-roster-effrow"
                     onClick={() => onSelect(c.cid)}
@@ -390,9 +393,9 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
                         <span className="es-roster-effline-label">当前效果</span>
                         <span
                           className="es-roster-effline-text"
-                          title={(c.effects ?? []).map(effectText).join("；")}
+                          title={effects.join("；")}
                         >
-                          {(c.effects ?? []).map(effectText).join("；")}
+                          {effects.join("；")}
                         </span>
                       </div>
                     </td>
@@ -513,7 +516,7 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
     {/* 全屏详情页 */}
       {detailCid && (() => {
         const c = combatants.find((x) => x.cid === detailCid);
-        return c ? (
+        return c ? createPortal(
           <CombatantDetail all={combatants} current={turnOrder[turnIndex]}
             c={c}
             onClose={() => setDetailCid(null)}
@@ -521,7 +524,7 @@ export default function RosterPanel({ combatants, turnOrder, turnIndex, onSelect
             onApplyHealTo={onApplyHealTo}
             onPatchCid={onPatchCid}
             onToggleCondition={onToggleCondition}
-          />
+          />, document.body
         ) : null;
       })()}
     </div>

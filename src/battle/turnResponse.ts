@@ -1,9 +1,10 @@
-import { isDead, sameTeam, tokenDistance } from "../engine";
+import { fmtMod, isDead, sameTeam, tokenDistance } from "../engine";
 import { CONDITION_LABEL, DEFENSE_LABEL, isObjectCid, type ActiveEffect, type AttackOption, type Combatant,
-  type ConditionKey, type EffectApplyTarget, type TurnResponse, type TurnEffect } from "../types";
+  type ConditionKey, type EffectApplyTarget, type LogEntry, type TurnResponse, type TurnEffect } from "../types";
 import { matchesCreature } from "./auraSpec";
 import { claimResponse } from "./damageResponse";
 import { effectText } from "./effectiveStats";
+import type { PhaseItem } from "./phaseOrder";
 import type { BattleEvent } from "./events";
 import { applyEffectToCombatant, removeConditions } from "./resolve";
 
@@ -46,6 +47,9 @@ export function readRule(r:AttackOption["turnResponse"]):TurnResponse|undefined 
   }
   const {target,when={},duration} = r;
   if (!only(when,["bloodied","creature","range"]) ||
+      ("bloodied" in when && typeof when.bloodied!=="boolean") ||
+      ("creature" in when && (!when.creature || !["活体","不死","构装","植物"].includes(when.creature))) ||
+      ("range" in when && (when.range==null || !Number.isSafeInteger(when.range) || when.range<0)) ||
       !["turnEnd","targetTurnEnd","encounter","keep"].includes(duration)) return;
   const effects = "effect" in r ? [r.effect] : r.effects;
   if (!Array.isArray(effects) || effects.length<1 || effects.length>3 || !Array.from(effects).every(validEffect) ||
@@ -66,9 +70,8 @@ function eligible(rule:TurnResponse, holder:Combatant, actor:Combatant, field:Ma
   const {when={}} = rule;
   if ("bloodied" in when && (!Number.isFinite(actor.bloodied) || !Number.isFinite(actor.hp) ||
       when.bloodied!==(actor.hp>0 && actor.hp<=actor.bloodied))) return false;
-  if ("creature" in when && (!when.creature || !["活体","不死","构装","植物"].includes(when.creature) ||
-      !matchesCreature({creature:when.creature},actor))) return false;
-  if ("range" in when && (when.range==null || !Number.isSafeInteger(when.range) || when.range<0 ||
+  if (when.creature && !matchesCreature({creature:when.creature},actor)) return false;
+  if (when.range!=null && (
       !actor.pos || !holder.pos || !(tokenDistance(holder.pos,holder.size,actor.pos,actor.size)<=when.range))) return false;
   return true;
 }
@@ -84,14 +87,18 @@ function matches(event:ResponseEvent,holder:Combatant,power:AttackOption) {
   }
 }
 
+function automaticPower(power:AttackOption) {
+  return (power.kind==="trait" || power.kind==="aura") &&
+    (!power.freq || (power.kind==="aura" && /^灵气\s*\d+$/.test(power.freq))) &&
+    !power.trigger && !power.triggerAction && !power.usageReview && !power.roundLimit &&
+    power.attack==null && !power.attackVar && !power.multiRefs;
+}
+
 export function turnResponses(event:ResponseEvent, holder:Combatant, field=new Map([[holder.cid,holder]])) {
   if (!field.has(event.cid) || isObjectCid(event.cid)) return [];
   const seen = new Set<string>();
   return (holder.attacks ?? []).flatMap(power=>{
-    if (!power.turnResponse || (power.kind!=="trait" && power.kind!=="aura") ||
-        (power.freq && !(power.kind==="aura" && /^灵气\s*\d+$/.test(power.freq))) ||
-        power.trigger || power.triggerAction || power.usageReview || power.roundLimit ||
-        power.attack!=null || power.attackVar || power.multiRefs || !matches(event,holder,power)) return [];
+    if (!power.turnResponse || !automaticPower(power) || !matches(event,holder,power)) return [];
     const rule = readRule(power.turnResponse);
     if (!rule || rule.event!==event.type) return [];
     if ((event.type==="targetStart" || event.type==="targetEnd") && rule.target==="holder" && event.cid!==holder.cid) return [];
@@ -113,31 +120,124 @@ export function turnResponses(event:ResponseEvent, holder:Combatant, field=new M
   });
 }
 
+export type ResponseNote = Pick<LogEntry,"actorId"|"power"|"targetIds"> & {
+  text:string;
+  review?:PhaseItem;
+};
+
+export const responseName = (c:Combatant)=>c.rosterHidden ? "隐藏单位" : c.name;
+
+function attribution(holder:Combatant,actor:Combatant,power:AttackOption) {
+  return holder.rosterHidden || actor.rosterHidden ? {} :
+    {actorId:holder.cid,power:power.name,targetIds:[actor.cid]};
+}
+
+export function reviewResponse(holder:Combatant,actor:Combatant,power:AttackOption,reason:string):ResponseNote {
+  const hidden=holder.rosterHidden || actor.rosterHidden;
+  const label=(hidden ? "【隐藏特性】" : holder.name+"【"+power.name+"】"+
+    (holder.cid===actor.cid ? "" : " → "+actor.name))+" · "+reason;
+  const raw=power.trigger && !power.effectText?.includes(power.trigger)
+    ? [power.trigger,power.effectText].filter(Boolean).join(" ") : power.effectText;
+  const source=hidden ? "请 DM 核对隐藏条目" : "原文「"+(raw || "条目不明确")+"」";
+  const review:PhaseItem={id:hidden?"hidden":JSON.stringify([holder.cid,power.key,actor.cid,reason]),label,source,
+    manual:true,optional:true,response:"review"};
+  return {...attribution(holder,actor,power),review,text:label+" · 待 DM 裁决。"+source};
+}
+
+// 只定位未绑定条目的候选时点。条件、动作、对象和效果一律留给 DM，不从片段推断写入。
+function reviewTiming(event:ResponseEvent,holder:Combatant,actor:Combatant,p:AttackOption,field:Map<string,Combatant>) {
+  if (!matches(event,holder,p) || isObjectCid(holder.cid) || isObjectCid(actor.cid)) return;
+  if (p.turnResponse) {
+    const rule=readRule(p.turnResponse);
+    if ((rule?.event??p.turnResponse.event)!==event.type) return;
+    if (!rule || !automaticPower(p)) return timings[event.type];
+    return;
+  }
+  if (p.kind!=="trait" && !p.trigger) return;
+  const text=(p.trigger || p.effectText || "").replace(/\s/g,"").replace(/^(?:效果|触发)[:：]/,"");
+  const clause=text.split(/[，,。；]/,1)[0];
+  if (event.type==="takeDamage" && /首次(?:陷入)?重伤/.test(clause)) {
+    if (event.beforeHp!=null && event.beforeHp>holder.bloodied && holder.hp>0 && holder.hp<=holder.bloodied) return "首次重伤";
+    return;
+  }
+  if (event.type!=="hpZero" && isDead(holder)) return;
+  if (event.type==="targetStart" || event.type==="targetEnd") {
+    if (p.kind!=="trait" || holder.cid===actor.cid || !/^(?:每当|当|在)?(?:一个|任何)?(?:敌人|盟友|友方)/.test(clause)) return;
+    const ally=sameTeam(holder,actor,field);
+    if (ally!==/盟友|友方/.test(clause)) return;
+  } else if (/^(?:每当|当|在)?(?:一个|任何)?(?:敌人|盟友|友方|目标)/.test(clause)) return;
+  switch(event.type) {
+    case "turnStart": case "targetStart":
+      if (/(?:开始(?:其|它的)?回合|回合开始)(?:时|后|$)/.test(clause) && (p.kind==="trait" || p.triggerAction)) return timings[event.type];
+      break;
+    case "turnEnd": case "targetEnd":
+      if (/(?:结束(?:其|它的)?回合|回合结束)(?:时|后|$)/.test(clause) && (p.kind==="trait" || p.triggerAction)) return timings[event.type];
+      break;
+    case "takeDamage":
+      if (/受到(?:了|一次|任何)?伤害(?:时|后|$)/.test(clause)) return timings.takeDamage;
+      break;
+    case "hit":
+      if (!/被|盟友.*命中/.test(clause) && /命中(?:一[个名])?(?:目标|敌人|盟友)?(?:时|后|$)/.test(clause))
+        return timings.hit;
+      break;
+    case "hpZero":
+      if (/(?:生命值|HP)(?:降至|降到|归|变为)(?:0|零)/.test(clause)) return timings.hpZero;
+  }
+}
+
+/** 与自动匹配共用持有者、事件和原卡顺序，不将待裁决项算作一次发动。 */
+export function responseSteps(event:ResponseEvent,holder:Combatant,field:Map<string,Combatant>) {
+  const actor=field.get(event.cid);
+  if (!actor) return [];
+  const auto=new Map(turnResponses(event,holder,field).map(hit=>[hit.power,hit]));
+  const steps: (Match | ResponseNote)[]=[];
+  for (const p of holder.attacks??[]) {
+    const hit=auto.get(p);
+    if (hit) { steps.push(hit); auto.delete(p); continue; }
+    const reason=reviewTiming(event,holder,actor,p,field);
+    if (reason) steps.push(reviewResponse(holder,actor,p,reason));
+  }
+  return steps;
+}
+
 const durations = {turnEnd:"直到持有者下回合结束",targetTurnEnd:"直到目标下回合结束",
   encounter:"直到遭遇结束",keep:"手动移除"};
 
-function applyOne(e:TurnEffect,index:number,duration:TurnResponse["duration"], holder:Combatant, actor:Combatant, power:AttackOption) {
+// 来源可能在挂载后才被隐藏。没有计时器的遭遇/常驻效果沿用 response.id 中的持有者 ID。
+export function responseEffectText(e:ActiveEffect,all:Combatant[]) {
+  if (!e.response && !e.aura) return effectText(e);
+  const owner=e.manualTimer?.source ?? e.aura?.ownerCid;
+  const hidden=all.some(c=>c.rosterHidden && (owner!=null ? c.cid===owner :
+    e.response?.id.startsWith("["+JSON.stringify(c.cid)+",")));
+  if (!hidden) return effectText(e);
+  const status=e.response?.status ?? e.aura?.status;
+  const label=status==="grantCA" ? "提供战斗优势" : status ? CONDITION_LABEL[status] : "隐藏特性";
+  return effectText({...e,source:"隐藏特性",label});
+}
+
+function applyOne(e:TurnEffect,index:number,duration:TurnResponse["duration"], holder:Combatant, actor:Combatant, source:string, key:string) {
   if (e.op==="removeCondition") {
     const {next,removed} = removeConditions(actor,e.conditions);
     if (!removed.length) return;
-    return {next,detail:"终止"+removed.map(k=>CONDITION_LABEL[k]).join("、")};
+    return {next,detail:"终止"+removed.map(k=>CONDITION_LABEL[k]).join("、")+"（即时）"};
   }
   const spec:EffectApplyTarget = {cid:actor.cid,conditions:[]};
   if (e.op==="heal") {
     const next = applyEffectToCombatant(actor,{...spec,heal:e.amount});
-    return {next,detail:"治疗 HP "+actor.hp+" → "+next.hp};
+    return {next,detail:"治疗 HP "+actor.hp+" → "+next.hp+"（即时）"};
   }
-  const source = holder.rosterHidden ? "隐藏特性" : holder.name+"【"+power.name+"】";
   const status = e.op==="condition" ? e.condition : undefined;
   const effect:ActiveEffect = {
     kind:status?"condition":"buff",source,label:status?CONDITION_LABEL[status]:source,
-    response:{id:JSON.stringify(index ? [holder.cid,power.key,index] : [holder.cid,power.key]),status,encounter:duration==="encounter"},
+    response:{id:JSON.stringify(index ? [holder.cid,key,index] : [holder.cid,key]),status,encounter:duration==="encounter"},
     duration:durations[duration],
   };
   if (duration==="turnEnd" || duration==="targetTurnEnd") {
     effect.manualTimer={source:holder.cid,owner:duration==="turnEnd"?holder.cid:actor.cid,at:"end",skip:false};
   }
   if (e.op==="modifier") {
+    // 玩家战斗数据直接读取 label，来源只留在能按当前可见性过滤的 source 中。
+    effect.label=stats[e.stat]+fmtMod(e.value);
     effect.bonusType="untyped";
     if (e.stat==="attack") effect.atkMods=e.value;
     else if (e.stat==="damage") effect.dmgMods=e.value;
@@ -145,7 +245,8 @@ function applyOne(e:TurnEffect,index:number,duration:TurnResponse["duration"], h
     else effect.defMods={[e.stat]:e.value};
   }
   spec.effects=[effect];
-  return {next:applyEffectToCombatant(actor,spec),detail:effectText(effect),refreshed:spec};
+  const detail=effectText(effect).replace(source+" · ","").replace(" · "+source,"");
+  return {next:applyEffectToCombatant(actor,spec),detail,refreshed:spec};
 }
 
 type Match = ReturnType<typeof turnResponses>[number];
@@ -166,10 +267,13 @@ export function resolveTurnResponse(hit:Match, field:Map<string,Combatant>) {
   const seen = previous?.round===round ? previous.seen??[] : [];
   if (previous?.last===id || seen.includes(id)) return;
   let next = actor;
+  const reason=rule.event==="takeDamage" && rule.when?.bloodied ? "首次重伤" : timings[rule.event];
+  const immediate=["takeDamage","hit","hpZero","enterAura"].includes(rule.event);
+  const source=holder.rosterHidden ? "隐藏特性" : holder.name+"【"+power.name+"】"+(immediate?" · "+reason:"");
   const details:string[]=[], refreshed:EffectApplyTarget[]=[];
   for (const [i,e] of rule.effects.entries()) {
     if (e.op==="heal" && (!Number.isFinite(next.hp) || !Number.isSafeInteger(next.maxHp) || next.maxHp<=0)) return;
-    const step = applyOne(e,i,rule.duration,holder,next,power);
+    const step = applyOne(e,i,rule.duration,holder,next,source,power.key);
     if (!step) return;
     next = step.next;
     details.push(step.detail);
@@ -179,20 +283,24 @@ export function resolveTurnResponse(hit:Match, field:Map<string,Combatant>) {
   const history = {...holder.turnResponseHistory,[power.key]:{last:id,count,round,seen:[...seen,id]}};
   const owner = {...(holderId===target ? next : holder),turnResponseHistory:history};
   const {label,hidden,evidence} = responseLabel(hit,field);
-  const text = label+" "+timings[rule.event]+"第 "+count+" 次触发"+(hidden ? "" : "，"+details.join(" → "))+"。"+evidence;
-  return {writes:holderId===target ? [owner] : [next,owner],text,refreshed};
+  const text = label+" "+reason+"第 "+count+" 次触发"+(hidden ? "" : "，"+details.join(" → "))+"。"+evidence;
+  return {writes:holderId===target ? [owner] : [next,owner],text,refreshed,note:{text,...attribution(holder,actor,power)}};
 }
 
 /** 非排序事件在调用方的当前写集上提交，沿用原动作的撤回单元。 */
-export function applyResponses(event:ResponseEvent, field:Map<string,Combatant>, log:(text:string)=>void) {
+export function applyResponses(event:ResponseEvent, field:Map<string,Combatant>, log?:(text:string)=>void) {
+  const notes:ResponseNote[]=[];
   const holder = field.get(event.type==="hit" ? event.source : event.type==="enterAura" ? event.auraOwner : event.cid);
-  if (!holder) return;
-  for (const hit of turnResponses(event,holder,field)) {
+  if (!holder) return notes;
+  for (const hit of responseSteps(event,holder,field)) {
+    if ("text" in hit) { notes.push(hit); continue; }
     const result = resolveTurnResponse(hit,field);
     if (!result) continue;
     for (const c of result.writes) field.set(c.cid,c);
-    log(result.text);
+    notes.push(result.note);
+    log?.(result.text);
   }
+  return notes;
 }
 
 export function damageResponseEvents(before:Combatant,after:Combatant,round:number,amount:number,source?:string):ResponseEvent[] {

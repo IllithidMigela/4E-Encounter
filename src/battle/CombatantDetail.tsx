@@ -2,7 +2,8 @@
 // 由战斗数据栏（RosterPanel）左列「详情」按钮触发；原右栏「动态数据」表已并入此页（HP/临时/再生/持续伤害）。
 import { useEffect, useRef, useState } from "react";
 import type { ActiveEffect, Combatant, ConditionKey, DamageType } from "../types";
-import { effectiveStatsOf, effectText, isRangeEffect } from "./effectiveStats";
+import { effectiveStatsOf, isRangeEffect } from "./effectiveStats";
+import { responseEffectText } from "./turnResponse";
 import { closeStance, currentStance, withoutEffectAt } from "./powerEffects";
 import { StatValue } from "./StatValue";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "../types";
@@ -91,6 +92,11 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
   const ongoing = c.ongoingDamage ?? [];
   const stats = effectiveStatsOf(c);
   const stance = currentStance(c);
+  // 即时治疗、解除不会留下 ActiveEffect，按原持有者的计次显示来源。
+  const responses = !c.rosterHidden && c.turnResponseHistory ? c.attacks.flatMap(p=>{
+    const count=c.turnResponseHistory?.[p.key]?.count;
+    return count ? [<div key={p.key} className="es-detail-sec-sub">【{p.name}】 · {count} 次 · {p.effectText}</div>] : [];
+  }) : [];
   const editableEffects = (c.effects ?? []).filter(e => !isRangeEffect(e));
   const budget = c.actionBudget;
   const quarter = Math.max(1, Math.floor(c.maxHp / 4));
@@ -462,12 +468,13 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
                 ) : (
                   c.effects!.map((e, i) => (
                     <div key={i} className="es-detail-chip">
-                      {effectText(e)}
+                      {responseEffectText(e,all)}
                       {e.kind!=="stance" && !isRangeEffect(e) && <button className="es-detail-del" onClick={() => removeEffect(i)} title="移除该效果">×</button>}
                     </div>
                   ))
                 )}
               </div>
+              {responses}
               {addingEff && (
                 <div className="es-detail-cond-add">
                   <div className="es-detail-sec-sub">多选常用效果（可多选）</div>
