@@ -1,5 +1,5 @@
-// 仅用于本批怪物无攻值特性盘点。只读正式库，不写回卡片或生成战斗规则。
-// node scripts/monster-trait-inventory.mjs [--volumes] [--sample | --json]
+// 只读正式库，默认盘点无攻值特性。--coverage 扩展至全部解析条目，不写回卡片或生成战斗规则。
+// node scripts/monster-trait-inventory.mjs [--coverage] [--volumes] [--sample | --json]
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
 import { createHash } from 'node:crypto'
@@ -41,6 +41,8 @@ function volumeIds(code) {
 }
 
 const rows = []
+const coverage = process.argv.includes('--coverage')
+const entries = []
 const stats = []
 const allMoves = []
 for (const [code,book] of books) {
@@ -60,15 +62,26 @@ for (const [code,book] of books) {
         assert.equal(powerEntry(a,card.attacks).kind,'selfMove')
         allMoves.push({book,kind:a.selfMove.kind})
       }
-      if (a.attack != null || a.attackVar || !a.effectText || a.effectSpecs?.some(s => s.kind !== 'manual')) continue
+      const attack = a.attack != null || !!a.attackVar
+      const spec = !!a.effectSpecs?.some(s => s.kind !== 'manual')
+      const legacy = !attack && !!a.effectText && !spec
+      if (!legacy && !coverage) continue
+      const id = [book,c.id,a.monsterSource.start]
+      const header = c.sourceText.slice(id[2]).split('</div>',1)[0].replace(/<[^>]*>|\{\{[^}]*\}\}|\s/g,'')
+      const raw = a.effectText ?? ''
+      const row = {id,header,book,owner:card.name,matched:ids?.has(c.id),a,card,attack,spec,
+        raw,text:raw.replace(/\s/g,'').normalize('NFKC')}
+      if (coverage) {
+        if (attack) assert.equal(powerEntry(a,card.attacks).kind,'attack')
+        entries.push(row)
+      }
+      if (!legacy) continue
       // 与 auraRunner 使用同一识别函数，检查 auto 确实具备运行入口。
       const reading = readAura(a,card.name)
       assert.notEqual(reading.mode,'phase')
       if (reading.mode === 'auto') assert.ok(a.kind === 'aura' && auraRadius(a.range) !== null)
-      const id = [book,c.id,a.monsterSource.start]
-      const header = c.sourceText.slice(id[2]).split('</div>',1)[0].replace(/<[^>]*>|\{\{[^}]*\}\}|\s/g,'')
-      rows.push({id,header,book,owner:card.name,matched:ids?.has(c.id),a,card,reading,
-        raw:a.effectText, text:a.effectText.replace(/\s/g,'').normalize('NFKC')})
+      row.reading = reading
+      rows.push(row)
     }
   }
 }
@@ -185,7 +198,10 @@ function detail(r) {
     prefix:prefix.includes(r), regen:regen.includes(r), step:steps.includes(r), kind:r.a.kind,
   }
 }
-if (process.argv.includes('--json')) console.log(JSON.stringify({summary,rows:rows.map(detail)}))
+if (coverage) {
+  const {reportCoverage} = await import('./monster-coverage.mjs')
+  reportCoverage({entries,summary,pure,hash,counts,sample,area,life,resist,move,state,formula,powerEntry})
+} else if (process.argv.includes('--json')) console.log(JSON.stringify({summary,rows:rows.map(detail)}))
 else {
   console.log(JSON.stringify(summary,null,2))
   if (process.argv.includes('--sample')) {
