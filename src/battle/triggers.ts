@@ -251,7 +251,7 @@ export function settleOABatch(
     // 伤害：重击取最大；无伤害表达式 → 仍按注入点数（DM 手填）
     const expr = p.power.damageExpr.trim();
     const exprValid = !!expr && !!parseDiceExpr(expr);
-    const rolled = hit ? (crit && exprValid ? maxDamage(expr) : roll.damage(expr)) : 0;
+    const rolled = hit ? (crit && exprValid ? maxDamage(p.power.critExpr || expr) : roll.damage(expr)) : 0;
     const raw = hit && exprValid ? Math.max(0,rolled+stats.damage.delta) : rolled;
     const dmgResult =
       raw > 0

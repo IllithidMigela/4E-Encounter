@@ -1,7 +1,7 @@
 import { isBloodied } from "../core/rules/hp";
 import { fmtMod, isDead, sameTeam, tokenDistance } from "../engine";
 import { CONDITION_LABEL, DEFENSE_LABEL, isObjectCid, type ActiveEffect, type AttackOption, type Combatant,
-  type ConditionKey, type EffectApplyTarget, type LogEntry, type TurnResponse, type TurnEffect } from "../types";
+  type AttackEffect, type ConditionKey, type EffectApplyTarget, type LogEntry, type TurnResponse, type TurnEffect } from "../types";
 import { matchesCreature } from "./auraSpec";
 import { claimResponse } from "./damageResponse";
 import { effectText } from "./effectiveStats";
@@ -11,7 +11,8 @@ import { applyEffectToCombatant, removeConditions } from "./resolve";
 
 export type ResponseEvent = Extract<BattleEvent,{type:TurnResponse["event"]}> & {round:number};
 const timings = {turnStart:"回合开始",turnEnd:"回合结束",targetStart:"目标回合开始",targetEnd:"目标回合结束",
-  enterAura:"进入灵气",takeDamage:"实际受伤",hit:"攻击命中",hpZero:"生命归零"};
+  enterAura:"进入灵气",takeDamage:"实际受伤",hit:"攻击命中",hpZero:"生命归零",bloodied:"陷入重伤",firstBloodied:"首次重伤"};
+const relations = ["holder","ally","enemy"];
 const only = (o:object, keys:string[]) => !!o && typeof o==="object" && !Array.isArray(o) &&
   Object.keys(o).every(k=>keys.includes(k));
 const simpleStatus = (k:ConditionKey) => typeof k==="string" && Object.hasOwn(CONDITION_LABEL,k) &&
@@ -21,6 +22,10 @@ const stats = {...DEFENSE_LABEL, attack:"攻击骰", damage:"伤害骰", speed:"
 function validEffect(e:TurnEffect) {
   if (!e) return false;
   switch (e.op) {
+    case "attack":
+      return only(e,["op","key","target","maxAttacks"]) && typeof e.key==="string" && !!e.key.trim() &&
+        ["source","event",...relations].includes(e.target) && (!("maxAttacks" in e) ||
+          (Number.isSafeInteger(e.maxAttacks) && e.maxAttacks!>0 && e.maxAttacks!<=16));
     case "removeCondition":
       return only(e,["op","conditions"]) && Array.isArray(e.conditions) && e.conditions.length>0 &&
         Array.from(e.conditions).every(simpleStatus) && new Set(e.conditions).size===e.conditions.length;
@@ -37,37 +42,54 @@ function validEffect(e:TurnEffect) {
 
 /** 存档和新卡共用白名单。旧五字段的非自身回合指的是作用目标的回合。 */
 export function readRule(r:AttackOption["turnResponse"]):TurnResponse|undefined {
-  if (!r || !only(r,["event","target","when","effect","effects","duration"]) ||
+  if (!r || !only(r,["event","target","when","effect","effects","duration","action","limit"]) ||
       typeof r.event!=="string" || !Object.hasOwn(timings,r.event) ||
       !["holder","ally","enemy"].includes(r.target) || ("effect" in r)===("effects" in r)) return;
   if (!("duration" in r)) {
-    if (r.event!=="turnEnd" || r.target!=="holder" || !only(r.when,["actor"]) || r.when.actor!=="holder" ||
+    if ("action" in r || "limit" in r || r.event!=="turnEnd" || r.target!=="holder" || !only(r.when,["actor"]) || r.when.actor!=="holder" ||
         r.effect?.op!=="removeCondition" || !validEffect(r.effect) ||
         !r.effect.conditions.every(k=>["dazed","stunned","dominated"].includes(k))) return;
     return {event:r.event,target:r.target,when:{},effects:[r.effect],duration:"keep"};
   }
   const {target,when={},duration} = r;
-  if (!only(when,["bloodied","creature","range"]) ||
+  if (!only(when,["bloodied","creature","range","source","attackType"]) ||
+      ("source" in when && !relations.includes(when.source!)) ||
+      ("attackType" in when && (r.event!=="hit" || !["melee","ranged"].includes(when.attackType!))) ||
+      ("limit" in r && !["round","encounter","recharge"].includes(r.limit!)) ||
+      ("action" in r && !["free","immediate","none"].includes(r.action!)) ||
       ("bloodied" in when && typeof when.bloodied!=="boolean") ||
       ("creature" in when && (!when.creature || !["活体","不死","构装","植物"].includes(when.creature))) ||
       ("range" in when && (when.range==null || !Number.isSafeInteger(when.range) || when.range<0)) ||
       !["turnEnd","targetTurnEnd","encounter","keep"].includes(duration)) return;
   const effects = "effect" in r ? [r.effect] : r.effects;
   if (!Array.isArray(effects) || effects.length<1 || effects.length>3 || !Array.from(effects).every(validEffect) ||
-      (duration!=="keep" && effects.every(e=>e.op==="removeCondition" || e.op==="heal"))) return;
+      (duration!=="keep" && effects.every(e=>e.op==="removeCondition" || e.op==="heal" || e.op==="attack"))) return;
+  const attacks=effects.filter(e=>e.op==="attack");
+  if (attacks.length) {
+    // 同一响应只声明一次攻击。先执行同条规则的修正等操作，再进入攻击步骤。
+    if (attacks.length!==1 || effects.at(-1)!==attacks[0] ||
+        !["hit","takeDamage","bloodied","firstBloodied","hpZero"].includes(r.event)) return;
+  } else if ("limit" in r || "action" in r || "source" in when || "attackType" in when) return;
   let event = r.event;
   if ("effect" in r && target!=="holder") {
     if (event==="turnEnd") event="targetEnd";
     if (event==="turnStart") event="targetStart";
   }
-  return {event,target,when,effects,duration};
+  return {event,target,when,effects,duration,...(r.limit?{limit:r.limit}:{}),...(r.action?{action:r.action}:{})};
 }
 
-function eligible(rule:TurnResponse, holder:Combatant, actor:Combatant, field:Map<string,Combatant>) {
+export function isAttackResponse(power:AttackOption) {
+  return !!power.attackReview || !!readRule(power.turnResponse)?.effects.some(e=>e.op==="attack");
+}
+
+export function relationOf(holder:Combatant,actor:Combatant,field:Map<string,Combatant>){
+  return holder.cid===actor.cid ? "holder" : sameTeam(holder,actor,field) ? "ally" : "enemy";
+}
+
+function eligible(rule:Pick<TurnResponse,"target"|"when"|"event">, holder:Combatant, actor:Combatant, field:Map<string,Combatant>) {
   if (isObjectCid(actor.cid) || isObjectCid(holder.cid) ||
       (rule.event!=="hpZero" && (isDead(holder) || isDead(actor)))) return false;
-  const relation = holder.cid===actor.cid ? "holder" : sameTeam(holder,actor,field) ? "ally" : "enemy";
-  if (relation!==rule.target) return false;
+  if (relationOf(holder,actor,field)!==rule.target) return false;
   const {when={}} = rule;
   if ("bloodied" in when && (!Number.isFinite(actor.bloodied) || !Number.isFinite(actor.hp) ||
       when.bloodied!==(actor.hp>0 && isBloodied(actor)))) return false;
@@ -83,6 +105,7 @@ function matches(event:ResponseEvent,holder:Combatant,power:AttackOption) {
     case "targetStart": case "targetEnd": return true;
     case "enterAura": return holder.cid===event.auraOwner && power.key===event.power.key;
     case "hit": return holder.cid===event.source;
+    case "bloodied": case "firstBloodied": return holder.cid===event.cid;
     case "hpZero": return holder.cid===event.cid && event.hp<=0 && holder.hp<=0;
     case "takeDamage": return holder.cid===event.cid && Number.isSafeInteger(event.hpLoss) && (event.hpLoss??0)>0;
   }
@@ -101,7 +124,7 @@ export function turnResponses(event:ResponseEvent, holder:Combatant, field=new M
   return (holder.attacks ?? []).flatMap(power=>{
     if (!power.turnResponse || !automaticPower(power) || !matches(event,holder,power)) return [];
     const rule = readRule(power.turnResponse);
-    if (!rule || rule.event!==event.type) return [];
+    if (!rule || rule.event!==event.type || rule.effects.some(e=>e.op==="attack")) return [];
     if ((event.type==="targetStart" || event.type==="targetEnd") && rule.target==="holder" && event.cid!==holder.cid) return [];
     if (event.type==="turnStart" && holder.hp<=0) return [];
     if (event.type==="enterAura" && event.cid===holder.cid) return [];
@@ -148,6 +171,7 @@ export function reviewResponse(holder:Combatant,actor:Combatant,power:AttackOpti
 // 只定位未绑定条目的候选时点。条件、动作、对象和效果一律留给 DM，不从片段推断写入。
 function reviewTiming(event:ResponseEvent,holder:Combatant,actor:Combatant,p:AttackOption,field:Map<string,Combatant>) {
   if (!matches(event,holder,p) || isObjectCid(holder.cid) || isObjectCid(actor.cid)) return;
+  if (isAttackResponse(p)) return;
   if (p.turnResponse) {
     const rule=readRule(p.turnResponse);
     if ((rule?.event??p.turnResponse.event)!==event.type) return;
@@ -252,6 +276,39 @@ function applyOne(e:TurnEffect,index:number,duration:TurnResponse["duration"], h
 
 type Match = ReturnType<typeof turnResponses>[number];
 
+export type AttackMatch = Match & {event:ResponseEvent; attack:AttackEffect};
+type AttackReview = {holderId:string; power:AttackOption; event:ResponseEvent; reason:string};
+
+/** 事件对象、致伤者和攻击目标是三个独立绑定。每个事件只枚举一次，回答时按同一身份复核。 */
+export function attackResponses(event:ResponseEvent,field:Map<string,Combatant>,occurrence:string) {
+  const found:(AttackMatch|AttackReview)[]=[];
+  const actor=field.get(event.cid);
+  if (!actor || (event.type==="hpZero" && (event.hp>0 || actor.hp>0)) ||
+      (event.type==="takeDamage" && !(event.hpLoss!>0))) return found;
+  for (const holder of field.values()) for (const power of holder.attacks??[]) {
+    if (!power.turnResponse && !power.attackReview) continue;
+    const rule=readRule(power.turnResponse);
+    const attack=rule?.effects.find((e):e is AttackEffect=>e.op==="attack");
+    const trigger=attack ? rule : power.attackReview;
+    if (!trigger || trigger.event!==event.type || !eligible(trigger,holder,actor,field)) continue;
+    if (holder.cid!==event.cid && isDead(holder)) continue;
+    const {source,attackType}=trigger.when??{};
+    const cause="source" in event && event.source ? field.get(event.source) : undefined;
+    if (source && (!cause || isObjectCid(cause.cid) || relationOf(holder,cause,field)!==source)) continue;
+    if (attackType && (event.type!=="hit" || event.attackType!==attackType)) continue;
+    if (!source && event.type==="hit" && trigger.target!=="holder" && event.source!==holder.cid) continue;
+    const holderId=holder.cid, previous=holder.turnResponseHistory?.[power.key];
+    const id=JSON.stringify([holderId,power.key,occurrence]);
+    if (previous?.last===id || (previous?.round===event.round && previous.seen?.includes(id)) ||
+        (rule?.limit==="round" && previous?.round===event.round) ||
+        (rule?.limit==="encounter" && previous?.count)) continue;
+    if (attack && rule && !power.attackReview) {
+      found.push({id,power,rule,target:event.cid,holderId,round:event.round,event,attack});
+    } else if (power.attackReview) found.push({holderId,power,event,reason:power.attackReview.reason});
+  }
+  return found;
+}
+
 export function responseLabel(hit:Match,field:Map<string,Combatant>) {
   const holder=field.get(hit.holderId)!, actor=field.get(hit.target)!;
   const hidden = !!(holder.rosterHidden || actor.rosterHidden);
@@ -260,19 +317,26 @@ export function responseLabel(hit:Match,field:Map<string,Combatant>) {
 }
 
 /** 只在局部副本上依次应用。后一步没有合法状态可解除时，前面的变化和计次也全部丢弃。 */
-export function resolveTurnResponse(hit:Match, field:Map<string,Combatant>) {
+export function resolveTurnResponse(hit:Match, field:Map<string,Combatant>,declared?:AttackEffect) {
   const {id,holderId,target,power,rule,round} = hit;
   const holder = field.get(holderId), actor = field.get(target);
   if (!holder || !actor || !eligible(rule,holder,actor,field) || (rule.event==="turnStart" && actor.hp<=0)) return;
   const previous = holder.turnResponseHistory?.[power.key];
   const seen = previous?.round===round ? previous.seen??[] : [];
-  if (previous?.last===id || seen.includes(id)) return;
+  if (previous?.last===id || seen.includes(id) || (rule.limit==="round" && previous?.round===round) ||
+      (rule.limit==="encounter" && previous?.count) || rule.limit==="recharge") return;
   let next = actor;
-  const reason=rule.event==="takeDamage" && rule.when?.bloodied ? "首次重伤" : timings[rule.event];
+  const reason=rule.event==="takeDamage" && rule.when?.bloodied && !declared ? "首次重伤" : timings[rule.event];
   const immediate=["takeDamage","hit","hpZero","enterAura"].includes(rule.event);
   const source=holder.rosterHidden ? "隐藏特性" : holder.name+"【"+power.name+"】"+(immediate?" · "+reason:"");
   const details:string[]=[], refreshed:EffectApplyTarget[]=[];
   for (const [i,e] of rule.effects.entries()) {
+    // 原地响应不能越过等待中的子步骤提前计次。
+    if (e.op==="attack") {
+      if (declared!==e) return;
+      details.push("额外攻击");
+      continue;
+    }
     if (e.op==="heal" && (!Number.isFinite(next.hp) || !Number.isSafeInteger(next.maxHp) || next.maxHp<=0)) return;
     const step = applyOne(e,i,rule.duration,holder,next,source,power.key);
     if (!step) return;
@@ -289,8 +353,14 @@ export function resolveTurnResponse(hit:Match, field:Map<string,Combatant>) {
 }
 
 /** 非排序事件在调用方的当前写集上提交，沿用原动作的撤回单元。 */
-export function applyResponses(event:ResponseEvent, field:Map<string,Combatant>, log?:(text:string)=>void) {
+export function applyResponses(event:ResponseEvent, field:Map<string,Combatant>, log?:(text:string)=>void,stacked=false) {
   const notes:ResponseNote[]=[];
+  const subject=field.get(event.cid);
+  if (subject && event.type==="firstBloodied") field.set(subject.cid,{...subject,bloodiedThisEncounter:true});
+  if (subject && !stacked) for (const hit of attackResponses(event,field,"review")) {
+    notes.push(reviewResponse(field.get(hit.holderId)!,subject,hit.power,
+      "reason" in hit ? hit.reason : timings[event.type]+" · 额外攻击"));
+  }
   const holder = field.get(event.type==="hit" ? event.source : event.type==="enterAura" ? event.auraOwner : event.cid);
   if (!holder) return notes;
   for (const hit of responseSteps(event,holder,field)) {
@@ -308,6 +378,10 @@ export function damageResponseEvents(before:Combatant,after:Combatant,round:numb
   const cid=before.cid, hpLoss=Math.max(0,before.hp-after.hp);
   const events:ResponseEvent[] = [];
   if (amount>0) events.push({type:"takeDamage",cid,round,amount,hpLoss,beforeHp:before.hp,source});
-  if (before.hp>0 && after.hp<=0) events.push({type:"hpZero",cid,round,hp:after.hp});
+  if (hpLoss>0 && after.hp>0 && before.hp>before.bloodied && isBloodied(after)) {
+    events.push({type:"bloodied",cid,round,source});
+    if (!before.bloodiedThisEncounter) events.push({type:"firstBloodied",cid,round,source});
+  }
+  if (before.hp>0 && after.hp<=0) events.push({type:"hpZero",cid,round,hp:after.hp,source});
   return events;
 }

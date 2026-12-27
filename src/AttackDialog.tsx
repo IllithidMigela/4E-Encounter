@@ -143,6 +143,7 @@ type ResponseContext=Pick<import("react").ComponentProps<typeof ManualAttack>,"c
   enforce:boolean;used?:ResponsePick[];
 };
 interface Props {
+  prior?:{id:string;dice:RollEvent[]};
   responses?:ResponseContext;
   review?:AttackResolution;
   segmentTargets?: readonly string[];
@@ -190,16 +191,18 @@ function FaceInput({value,commit}:{value?:number;commit:(v:number)=>void}){
 }
 
 export default function AttackDialog(props:Props) {
+  const [replay,setReplay]=useState(false);
   const plan = useMemo(()=>planAttack(props.attack, props.attacker.attacks, props.targets.length),
     [props.attack, props.attacker.attacks, props.targets.length]);
   if(typeof plan==="string")return <div role="alert" style={{position:"fixed",bottom:20,left:"10%",right:"10%",zIndex:9999,background:"#202638",color:"white",padding:18}}>
     <strong>无法结算多段攻击</strong> {plan} <button onClick={props.onClose}>取消</button>
   </div>;
-  return <AttackPanel {...props} attack={plan} originalAttack={props.attack}/>;
+  return <AttackPanel key={replay?props.prior?.id:"new"} {...props} attack={plan} originalAttack={props.attack}
+    replay={replay?props.prior:undefined} switchReplay={()=>setReplay(v=>!v)}/>;
 }
 
 const emptyMap={};
-function AttackPanel({ responses,review, segmentTargets, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption}) {
+function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTargets, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption;replay?:Props["prior"];switchReplay:()=>void}) {
   const A = auto.attack;
   const showDefense = (cid:string, label:string, value:number) => {
     const target = targets.find(c=>c.cid===cid);
@@ -250,7 +253,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
   const [rolls, setRolls] = useState<Record<string, TargetRoll>>({});
   // 手动模式：DM 手填的 d20 值（覆盖自动掷骰）
   // 手动模式：逐目标伤害输入 / 共享伤害输入 / 命中覆盖
-  const [book] = useState(()=>review?.dice?.length ? recoverAttack(review.dice) : new RollHistory());
+  const [book] = useState(()=>review?.dice?.length ? recoverAttack(review.dice) : replay?recoverAttack(replay.dice):new RollHistory());
   const [take,setTake] = useState<Take>("new");
   const attackKey = (cid:string,n=1) => JSON.stringify(["攻击",cid,n]);
   const damageKey = (cid:string,n=1) => JSON.stringify(["伤害",cid,n]);
@@ -715,7 +718,7 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
       attack:originalAttack,
       d20: res[0]?.roll ?? null,
       adjustments:{modifiers:overrides,hits:hitOverride,segmentHits:segHitOverride},
-      dice: book.history().map(e=>({...e,actor:attacker.cid,power:attack.key,branch:review?.dice?.[0]?.branch,choice:review?.dice?.[0]?.choice})),
+      dice: book.history().map(e=>({...e,actor:attacker.cid,power:attack.key,branch:replay?.id??review?.dice?.[0]?.branch,choice:replay?"correct":review?.dice?.[0]?.choice})),
       attackBonus: bonus,
       modTotal: totalMod,
       total: res[0]?.total ?? 0,
@@ -1086,6 +1089,8 @@ function AttackPanel({ responses,review, segmentTargets, attacker, originalAttac
         {/* 底部操作 */}
         <div className="es-settle-actions">
           <div className="es-settle-actions-left">
+            {prior && !review && <button className={"es-settle-manual"+(replay?" on":"")} onClick={switchReplay}
+              title="相同目标的额外攻击也沿用原骰">{replay?"已沿用 · 改为新掷":"沿用撤回骰值"}</button>}
             {A.roll && A.hit && A.damage && A.mods && (
               <button className={"es-settle-manual" + (manual ? " on" : "")} onClick={() => setManual((v) => !v)}>
                 {manual ? "恢复自动" : "本次手动"}

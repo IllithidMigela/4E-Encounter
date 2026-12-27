@@ -1,5 +1,59 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { arrange, type PhaseChoice, type PhasePrompt } from "./phaseOrder";
+import {extraPrompt,type ExtraAction,type ExtraChoice} from "./extraAttack";
+import type {ExtraDraft} from "./powerPause";
+
+function ResponseFrame({title,sub,children}:{title:string;sub:string;children:ReactNode}){
+  return <div className="es-overlay" style={{zIndex:400}}>
+    <div className="es-dialog" role="dialog" aria-modal="true" aria-labelledby="phase-title"
+      style={{width:560,maxWidth:"96vw",maxHeight:"90vh",display:"flex",flexDirection:"column"}}>
+      <div className="es-dialog-head"><span id="phase-title" className="es-dialog-title">{title}</span></div>
+      <div className="es-dialog-sub">{sub}</div>
+      {children}
+    </div>
+  </div>;
+}
+
+export function ExtraAttackPanel({action,draft,edit,decide,discard,pause}:{
+  action:ExtraAction; draft:ExtraDraft; edit:(next:ExtraDraft)=>void; decide:(choice:ExtraChoice)=>void;
+  discard?:()=>void; pause?:()=>Promise<boolean>;
+}){
+  const [error,setError]=useState("");
+  const prompt=extraPrompt(action)!;
+  const target=draft.target??(prompt.targets.length===1?prompt.targets[0].id:undefined);
+  const dice=prompt.inputDice;
+  const valid=!dice || (/^([1-9]|1[0-9]|20)$/.test(draft.d20) && (!draft.damage || /^\d{1,6}$/.test(draft.damage)));
+  return <ResponseFrame title="触发裁决 · 额外攻击" sub={prompt.title}>
+    <div style={{overflowY:"auto",padding:"0 18px",overflowWrap:"anywhere"}}>
+      <p>{prompt.source}</p>
+      {prompt.reason && <p role="status">待 DM 裁决 · {prompt.reason}</p>}
+      {!!prompt.targets.length && <>
+        <strong>这次额外攻击打谁？</strong>
+        {prompt.targets.map((t,i)=><label key={t.id} style={{display:"flex",gap:8,padding:"10px 0",alignItems:"center"}}>
+          <input type="radio" name="extra-target" checked={t.id===target} onChange={()=>edit({...draft,target:t.id})}/>
+          {t.name==="隐藏单位"?"隐藏单位 "+(i+1):t.name}
+        </label>)}
+        {dice && <p>
+          <label>d20 <input style={{width:55}} inputMode="numeric" value={draft.d20}
+            onChange={e=>edit({...draft,d20:e.target.value})}/></label>{" "}
+          <label>伤害 <input style={{width:125}} inputMode="numeric" value={draft.damage} placeholder="留空按卡掷骰"
+            onChange={e=>edit({...draft,damage:e.target.value})}/></label>
+        </p>}
+      </>}
+      {error && <p role="alert">{error}</p>}
+    </div>
+    <div className="es-dialog-actions" style={{flexWrap:"wrap"}}>
+      {pause && <button className="es-btn-cancel" onClick={async()=>{if (!await pause()) setError("未能保存，请在当前窗口继续。")}}>保存并暂停</button>}
+      {discard && <button className="es-btn-cancel" onClick={discard}>整笔放弃</button>}
+      <button className="es-btn-cancel" onClick={()=>decide("decline")}>
+        {action.steps.at(-1)?.kind==="review"?"放弃此项响应":"放弃这次额外攻击"}</button>
+      {prompt.targets.length ? <button className="es-btn-apply" disabled={!target || !valid}
+        onClick={()=>decide({target:target!,input:dice?{d20:+draft.d20,damage:draft.damage?+draft.damage:undefined}:undefined})}>
+        {prompt.reason?"已裁决，结算攻击":"结算额外攻击"}</button> :
+        <button className="es-btn-apply" onClick={()=>decide("review")}>交由 DM 处理</button>}
+    </div>
+  </ResponseFrame>;
+}
 
 export default function TurnStartOrderDialog({prompt,onChoose}:{
   prompt: PhasePrompt; onChoose: (choice:PhaseChoice)=>void;
@@ -21,12 +75,8 @@ export default function TurnStartOrderDialog({prompt,onChoose}:{
     [copy[i],copy[i+by]] = [copy[i+by],copy[i]];
     setItems(copy);
   }
-  return <div className="es-overlay" style={{zIndex:400}}>
-    <div className="es-dialog" role="dialog" aria-modal="true" aria-labelledby="phase-title"
-      style={{width:560,maxWidth:"96vw",maxHeight:"90vh",display:"flex",flexDirection:"column"}}>
-      <div className="es-dialog-head"><span id="phase-title" className="es-dialog-title">
-        {current ? "触发裁决 · "+(index+1)+" / "+reviews.length : prompt.name+" · 回合"+(prompt.at==="start"?"开始":"结束")}</span></div>
-      <div className="es-dialog-sub">{current ? "请核对触发条件。交由 DM 处理只记录待办，取消将跳过此条。" : "按从上到下的顺序结算，触发项保留卡面顺序。标注“人工”的效果由 DM 执行。"}</div>
+  return <ResponseFrame title={current ? "触发裁决 · "+(index+1)+" / "+reviews.length : prompt.name+" · 回合"+(prompt.at==="start"?"开始":"结束")}
+      sub={current ? "请核对触发条件。交由 DM 处理只记录待办，取消将跳过此条。" : "按从上到下的顺序结算，触发项保留卡面顺序。标注“人工”的效果由 DM 执行。"}>
       <div style={{overflowY:"auto",padding:"0 18px"}}>
         {visible.map((x,i)=><div key={x.id} style={{display:"flex",gap:8,alignItems:"center",borderBottom:"1px solid #8884",padding:"12px 0"}}>
           {!current && <b>{i+1}</b>}
@@ -51,6 +101,5 @@ export default function TurnStartOrderDialog({prompt,onChoose}:{
             onClick={()=>reviews.length ? setIndex(0) : onChoose(choice)}>{reviews.length?"逐条裁决":"确认结算"}</button>
         </>}
       </div>
-    </div>
-  </div>;
+  </ResponseFrame>;
 }

@@ -294,7 +294,7 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
       if (power.kind==="aura" && (!auto.trigger.aura || !actor.pos || holderId===cur ||
           !spaceIntersects(actor.pos,actor.size,auraCellsOf(holder,power,mapCols,mapRows,obstacles)))) continue;
       const {hidden,label,evidence} = responseLabel(hit,field);
-      const action = {removeCondition:"终止状态",condition:"施加状态",modifier:"数值修正",heal:"治疗"};
+      const action = {removeCondition:"终止状态",condition:"施加状态",modifier:"数值修正",heal:"治疗",attack:"额外攻击"};
       add(hidden ? label : label+" · "+rule.effects.map(e=>action[e.op]).join(" → "),evidence,({field,node,change,log,refreshed})=>{
         const result = resolveTurnResponse(hit,field);
         if (!result) {

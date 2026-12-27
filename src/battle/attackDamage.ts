@@ -86,17 +86,21 @@ export function prepareAttackDamage(scene:Scene,skips=new Set<string>()){
   return {receipts,changes,reviews}
 }
 
+/** 仅保存伤害回执。响应有待裁决时不能把试算的资源、治疗等变化提前写入。 */
+export function originalAttackDamage(scene:Scene){
+  return prepareAttackDamage({...scene,bindings:undefined,units:scene.units.map(withoutRules),
+    hurt:scene.hurt.map(h=>({...h,c:withoutRules(h.c)}))})
+}
+
 /** 与现有威能确认相同的同步 DM 窗口。跳过后重新报价，最终按相同输入复核资格和目标。 */
 export function reviewAttackDamage(scene:Scene,confirm:(message:string)=>boolean,notify:(message:string)=>void){
   const skips=new Set<string>(),approved=new Set<string>()
   let plan=prepareAttackDamage(scene)
   if(!plan.reviews.length)return plan
-  const original=()=>prepareAttackDamage({...scene,bindings:undefined,units:scene.units.map(withoutRules),
-    hurt:scene.hurt.map(h=>({...h,c:withoutRules(h.c)}))})
   for(;;){
     if(plan.reviews.length>128 || approved.size>128){
       notify("响应超过 128 项，只结算原伤害，请 DM 人工处理。")
-      return original()
+      return originalAttackDamage(scene)
     }
     const prompt=plan.reviews.find(r=>!approved.has(r.key))
     if(!prompt)break
@@ -110,7 +114,7 @@ export function reviewAttackDamage(scene:Scene,confirm:(message:string)=>boolean
   const checked=prepareAttackDamage(scene,skips)
   if(JSON.stringify(checked.receipts)===JSON.stringify(plan.receipts))return checked
   notify("响应资格或目标已变化，只结算原伤害，请 DM 重新核对。")
-  return original()
+  return originalAttackDamage(scene)
 }
 function withoutRules(c:Combatant):Combatant{
   return {...c,damageTrigger:undefined,damageTriggers:undefined,damageResponses:undefined}

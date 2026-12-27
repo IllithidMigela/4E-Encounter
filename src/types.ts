@@ -343,17 +343,29 @@ export interface LegacyTurnResponse {
   effect: { op: "removeCondition"; conditions: ConditionKey[] };
 }
 
+export type ResponseRelation = "holder" | "ally" | "enemy";
+export type AttackEffect = {
+  op:"attack";
+  /** 只按同一张卡上的唯一 key 解引用。event 为事件承受者，source 为致伤者。 */
+  key:string;
+  target:"event"|"source"|ResponseRelation;
+  maxAttacks?:number;
+};
 export type TurnEffect =
+    | AttackEffect
     | { op:"modifier"; stat:DefenseKey|"attack"|"damage"|"speed"; value:number }
     | { op:"condition"; condition:ConditionKey }
     | { op:"removeCondition"; conditions:ConditionKey[] }
     | { op:"heal"; amount:number };
 
 export interface TurnResponse {
-  event: "turnStart" | "turnEnd" | "targetStart" | "targetEnd" | "enterAura" | "takeDamage" | "hit" | "hpZero";
-  when?: { bloodied?:boolean; creature?:"活体"|"不死"|"构装"|"植物"; range?:number };
+  event: "turnStart" | "turnEnd" | "targetStart" | "targetEnd" | "enterAura" | "takeDamage" | "hit" | "hpZero" | "bloodied" | "firstBloodied";
+  when?: { bloodied?:boolean; creature?:"活体"|"不死"|"构装"|"植物"; range?:number;
+    source?:ResponseRelation; attackType?:"melee"|"ranged" };
   /** 单一事件参与者相对于持有者的关系。盟友不含自己。 */
-  target: "holder" | "ally" | "enemy";
+  target: ResponseRelation;
+  limit?: "round"|"encounter"|"recharge";
+  action?: "free"|"immediate"|"none";
   effects: TurnEffect[];
   /** 持续效果共用期限，即时操作不挂期限。 */
   duration: "turnEnd" | "targetTurnEnd" | "encounter" | "keep";
@@ -365,6 +377,8 @@ export interface AttackOption {
   /** 由攻击来源明确提供，不能从攻击者脚下的地形推定。 */
   sourceType?: string;
   turnResponse?: TurnResponse | LegacyTurnResponse | (Omit<TurnResponse,"effects"> & {effect:TurnEffect});
+  /** 时点已知，引用或执行条件不唯一。只开裁决，不能据此扣次。 */
+  attackReview?: Pick<TurnResponse,"event"|"target"|"when"> & {reason:string};
   /** 原文标题序号在同一张卡内唯一。位置为 rawText 的 UTF-16 半开区间。 */
   monsterSource?: { ordinal: number; start: number; end: number; section: string; continuations?: number[] };
   roundLimit?: number;
@@ -689,7 +703,9 @@ export interface Combatant extends CombatantStats {
   /** 威能使用计数：key=attack.key → 已使用次数（遭遇=本遭遇、每日=本长休；短休清遭遇/充能、长休清全部） */
   powerUses?: Record<string, number>;
   /** 每个特性保留本轮已响应的事件、最后一次身份和本场实际生效次数，随棋子一起撤回。 */
-  turnResponseHistory?: Record<string, { last: string; count: number; round?:number; seen?:string[] }>;
+  turnResponseHistory?: Record<string, { last: string; count: number; round?:number; seen?:string[]; participants?:string[]; hidden?:boolean }>;
+  /** 事件事实独立于是否有人接受反击，随整笔撤回和遭遇重置。 */
+  bloodiedThisEncounter?: boolean;
   manualTurn?: { round:number; done:string[]; opening?:string[] };
   /** 行动点是否已在本回合使用（每回合最多 1 次；回合开始重置） */
   apUsedThisRound?: boolean;

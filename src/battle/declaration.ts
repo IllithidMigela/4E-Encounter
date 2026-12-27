@@ -3,7 +3,7 @@ import { freqKindOf, freqLimitOf } from "../engine";
 import type { AttackOption, Combatant } from "../types";
 
 export type PowerCharge = {
-  role:"original"|"opportunity"|"reaction"|"protection"
+  role:"original"|"opportunity"|"reaction"|"protection"|"extra"
   actor:string
   key:string
   before:number

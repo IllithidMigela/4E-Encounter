@@ -6,7 +6,10 @@ import type {OAProvoker,OAResult} from "./triggers"
 import {paymentIntact} from "./declaration"
 import {recoverAttack} from "../rollBranches"
 import {matchesSavedReaction,planReactions} from "./reactionOrder"
-import {assertJson} from "./actionStack"
+import {assertJson,snapshotData} from "./actionStack"
+import {extraPrompt,restoreExtra,type ExtraAction} from "./extraAttack"
+import {hitEvent} from "./extraStrike"
+import {damageResponseEvents,type ResponseEvent} from "./turnResponse"
 import {appliedLife,reactionView,startHitReaction,type HitAction} from "./hitReaction"
 
 export type PowerJob={id:string; attack:AttackResolution; actor:string; basis:Map<string,string>}
@@ -70,12 +73,69 @@ type PauseContext={
 
 type LegacyPause=({version:1;job:PowerJob}|{version:2;job:HitReactionJob}|{version:3;job:PowerJob|HitReactionJob})
   & PauseContext & {draft:OADraft;provokers:OAProvoker[]}
-export type PowerPause=LegacyPause | (PauseContext & {version:4;action:HitAction})
+export type ExtraDraft={target?:string;d20:string;damage:string}
+type ExtraPause=PauseContext & {version:5;action:ExtraAction;draft:ExtraDraft}
+export type PowerPause=LegacyPause | (PauseContext & {version:4;action:HitAction}) | ExtraPause
+
+/** 只从原攻击回执重建发生过的事件，不能拿结算后（可能已治疗）的 HP 猜致伤者或重伤时点。 */
+export function attackEvents(unit:UndoUnit,parent:AttackResolution) {
+  const record=unit.powerRecord!
+  const events:ResponseEvent[]=[]
+  for(const receipt of unit.damages??[]){
+    const cid=receipt.operation.target, before=unit.before[cid]
+    if(!before || receipt.source!==record.actor || receipt.actionId!==record.id)continue
+    const amount=receipt.result.parts.reduce((sum,p)=>sum+p.afterMods,0)
+    events.push(...damageResponseEvents({...before,hp:receipt.before.hp},
+      {...before,hp:receipt.after.hp},record.moment.round,amount,record.actor))
+  }
+  for(const t of parent.targets)if(t.hit)events.push(hitEvent(t.cid,record.actor,record.moment.round,parent.attack.range))
+  return events
+}
+
+function readExtra(p:ExtraPause,snapshot:unknown,history:UndoUnit[],auto:AutoSettings) {
+  const s=snapshot as {version:number;map:{cols:number;rows:number};combatants:Combatant[];round:number;
+    turnIndex:number;turnOrder:string[];phase:string;obstacles:string[];difficult?:string[];water?:string[]}
+  const {unit,action,draft}=p
+  assertJson(action)
+  const {parent,events}=action.input
+  const record=unit.powerRecord, prompt=extraPrompt(action)
+  const same=(a:unknown,b:unknown)=>JSON.stringify(a)===JSON.stringify(b)
+  if(!record || !prompt || !parent?.dice?.length || !p.frame || !draft || typeof draft.d20!=="string" ||
+    typeof draft.damage!=="string" || (draft.target!=null && !prompt.targets.some(t=>t.id===draft.target)) ||
+    s.version!==1 || !Number.isSafeInteger(unit.id) || history.some(u=>u.id>=unit.id) ||
+    !same(p.auto,auto) || record.outcome!=="resolved" || !same(snapshotData(record),action.input.record) ||
+    !same(snapshotData(attackEvents(unit,parent)),events) || record.moment.round!==s.round ||
+    record.moment.active!==s.turnOrder[s.turnIndex] || record.moment.phase!==s.phase ||
+    record.key!==parent.attack.key || parent.dice[0].actor!==record.actor || parent.dice[0].power!==record.key)return null
+  const units=new Map(s.combatants.map(c=>[c.cid,c]))
+  const actor=units.get(record.actor)
+  const ids=record.targets.filter(id=>!record.invalidTargets?.includes(id))
+  if(!actor?.pos || units.size!==s.combatants.length || !ids.length || new Set(ids).size!==ids.length ||
+    !same(ids,parent.targets.map(t=>t.cid)) || !actor.attacks.some(a=>a.key===record.key) ||
+    record.charges.some(c=>!unit.before[c.actor] || (unit.before[c.actor].powerUses?.[c.key]??0)!==c.before ||
+      c.after!==c.before+1 || c.after>c.limit || units.get(c.actor)?.powerUses?.[c.key]!==c.after))return null
+  const dice=recoverAttack(parent.dice)
+  for(const t of parent.targets){
+    const c=units.get(t.cid),before=unit.before[t.cid]
+    if(!c || t.cid===actor.cid || t.segments?.length || !Number.isInteger(t.roll) ||
+       !Number.isFinite(t.damageTotal) || t.damageTotal<0 ||
+       dice.current(JSON.stringify(["攻击",t.cid,1]))?.total!==t.roll)return null
+    const loss=attackLoss(unit.damages,t.cid)
+    if(before?!matchesLife(unit,{target:t.cid,hp:c.hp,tempHp:c.tempHp,...loss},before):
+       ((t.hit || t.half) && t.damageTotal>0) || loss.hpLoss || loss.absorbed)return null
+    if(events.some(e=>e.type==="firstBloodied" && e.cid===c.cid) && !c.bloodiedThisEncounter)return null
+  }
+  restoreExtra(action,{units:s.combatants,cols:s.map.cols,rows:s.map.rows,walls:new Set(s.obstacles),
+    facts:{auras:auto.trigger.aura,terrain:{水域:new Set(s.water),困难地形:new Set(s.difficult)}},
+    enforce:auto.turn.actionBudget,noMod:!auto.life.damageMods,manual:false,inputDice:!auto.trigger.oppResolve})
+  return {kind:"extra" as const,action,draft,parent}
+}
 
 // Validate the same scene, dice, payments and damage receipts for both formats.
 // V4 keeps only the stack. Never take a second copy of the job from storage.
 export function readPowerPause(saved:PowerPause,snapshot:unknown,history:UndoUnit[],auto:AutoSettings){
   try{
+    if(saved.version===5)return readExtra(saved,snapshot,history,auto)
     if(saved.version!==4){
       if(!checkLegacy(saved,snapshot,history,auto))return null
       const {job,unit,draft,provokers}=saved

@@ -12,7 +12,7 @@ import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggered
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
 import { planSelfMove } from "./battle/selfMove";
 import { beginPowerUse, powerAction, powerEntry, triggeredCost } from "./battle/powerEntry";
-import {forkTimeline,readBranches,type RollBranch} from "./rollBranches";
+import {forkTimeline,readBranches,replayableAttack,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
 // 战斗引擎与交互保留；界面框架改为 六视图(遭遇/怪物/角色卡/万律/设置/导出) + 顶部操作栏 + 左导航。
 import {claim,type Moment} from "./core/preview/commit";
@@ -108,7 +108,7 @@ import { canAct, canMove, maxActionsPerTurn, flankingAllyOf } from "./battle/con
 import DebugConsole from "./battle/DebugConsole";
 import { parseDebugCommand, debugHelpText } from "./battle/debugCommands";
 import { battleBus } from "./battle/events";
-import { applyResponses, damageResponseEvents, responseName, reviewResponse, type ResponseEvent, type ResponseNote } from "./battle/turnResponse";
+import { applyResponses, damageResponseEvents, isAttackResponse, responseName, reviewResponse, type ResponseEvent, type ResponseNote } from "./battle/turnResponse";
 import { undoKey } from "./battle/undoKey";
 import { restoreCombatants, snapshotBefore } from "./battle/combatantUndo";
 import { diagnosticSnapshot, restoreDiagnostics, logEvt, resetDiagLog } from "./diagLog";
@@ -119,7 +119,7 @@ import { effectText } from "./battle/effectiveStats";
 import SurpriseDialog from "./battle/SurpriseDialog";
 import ManualInitiativeDialog from "./battle/ManualInitiativeDialog";
 import type { ManualInitValue } from "./battle/ManualInitiativeDialog";
-import TurnStartOrderDialog from "./battle/TurnStartOrderDialog";
+import TurnStartOrderDialog, {ExtraAttackPanel} from "./battle/TurnStartOrderDialog";
 import { arrange, type PhaseChoice, type PhasePrompt } from "./battle/phaseOrder";
 import EncounterTitle from "./battle/EncounterTitle";
 import AppShell from "./main-shell/AppShell";
@@ -138,7 +138,9 @@ import { CELL } from "./MapGrid";
 import { rotateBgAlignCW, rotateBgAlignCCW, type EncounterMeta, type EncounterSnapshot, type MapBgAlign } from "./battle/encounterLib";
 import { monsterKeyOf, resolveTeamColor, syncTeamTokenColors } from "./battle/monsterTeams";
 import { legacyPending, putEncounter, deleteEncounter, migrateLegacyEncounterLib } from "./storage/encounterDb";
-import {attackLoss,checkPause,readPowerPause,type OADraft,type PowerJob,type PowerPause} from "./battle/powerPause";
+import {attackEvents,attackLoss,checkPause,readPowerPause,type ExtraDraft,type OADraft,type PowerJob,type PowerPause} from "./battle/powerPause";
+import {answerExtra,extraPrompt,hasExtra,startExtra,type ExtraAction,type ExtraBatch,type ExtraChoice,type ExtraRoot} from "./battle/extraAttack";
+import {hitEvent,type ExtraScene} from "./battle/extraStrike";
 import {startHitReaction,reactionView,saveDecision,finishHitReaction} from "./battle/hitReaction";
 import { saveHotSession, loadHotSession, clearHotSession } from "./storage/hotSession";
 import {
@@ -586,6 +588,15 @@ export default function App() {
     | ReturnType<typeof reactionView>
   );
   const [pendingOA, setPendingOA] = useState<PendingOA|null>(null);
+  type ManualParent={rows:ManualEntry[]; proof?:DamageReceipt; units:Combatant[]; basis:string};
+  type WaitingExtra={action:ExtraAction;draft:ExtraDraft;manualParent?:ManualParent};
+  const [pendingExtra,setPendingExtra]=useState<WaitingExtra|null>(null);
+  const openingExtra=useRef<ExtraRoot|null>(null);
+  const liveExtra=useRef<WaitingExtra|null>(null);
+  useLayoutEffect(()=>{
+    liveExtra.current=pendingExtra;
+    return ()=>{liveExtra.current=null};
+  },[pendingExtra]);
   const liveAttack=useRef<typeof pendingAttack>(null);
   useLayoutEffect(()=>{
     liveAttack.current=pendingAttack;
@@ -1084,7 +1095,7 @@ export default function App() {
   /** 旋转整张地图 90°（dir=1 顺时针，dir=-1 逆时针）：网格宽高互换，地形/迷雾/涂色/区域/物体/棋子/背景图一起旋转。
    *  旧撤回快照同步换算到新坐标系，保证旋转前操作仍能正确撤回；旋转本身可用「再转 3 次」还原。 */
   const rotateMap = useCallback(async (dir: 1 | -1) => {
-    if (liveOA.current || oaDeferredRef.current || resumePower.current || moveSessionRef.current) {
+    if (liveExtra.current || liveOA.current || oaDeferredRef.current || resumePower.current || moveSessionRef.current) {
       pushLog("请先完成当前移动或触发裁决，再旋转地图。", "warn");
       return;
     }
@@ -1138,7 +1149,7 @@ export default function App() {
     }
 
     // 撤销栈里的快照仍是旧坐标系：全部换算，避免撤回把旧坐标写回旋转后的地图
-    if (liveOA.current || oaDeferredRef.current || resumePower.current || moveSessionRef.current) return;
+    if (liveExtra.current || liveOA.current || oaDeferredRef.current || resumePower.current || moveSessionRef.current) return;
     setUndoStack((prev) =>
       prev.map((u) => ({
         ...u,
@@ -1278,8 +1289,8 @@ export default function App() {
       steps: steps ?? lines.map((line) => ({ label: line })),
     });
     // 先攻之前不应存在任何战斗节点；以本节点作为时间线起点
-    setCombatants(prev=>prev.some(c=>c.turnResponseHistory)
-      ? prev.map(c=>c.turnResponseHistory ? {...c,turnResponseHistory:undefined} : c) : prev);
+    setCombatants(prev=>prev.map(c=>({...c,turnResponseHistory:undefined,
+      bloodiedThisEncounter:c.hp>0 && c.hp<=c.bloodied || undefined})));
     setBranches([]);
     setFlowNodes([node]);
   }, [setCombatants]);
@@ -2752,13 +2763,15 @@ export default function App() {
   },[askResponses,pushTurnLog,turnOrder,turnIndex]);
 
   // 只在正式结算提交点派发。与动作共享写集、日志和撤回单元，不在 React 更新函数内派发。
-  const respond = useCallback((changed:Map<string,Combatant>,events:ResponseEvent[])=>{
+  const respond = useCallback((changed:Map<string,Combatant>,events:ResponseEvent[],stacked=false)=>{
     const notes:ResponseNote[]=[];
     if (!events.length) return notes;
     const field = new Map(combatants.map(c=>[c.cid,changed.get(c.cid)??c]));
     for (const event of events) {
       battleBus.emit(event);
-      if (!settings.manualMode) notes.push(...applyResponses(event,field));
+      if (!settings.manualMode) notes.push(...applyResponses(event,field,undefined,stacked));
+      else if(event.type==="firstBloodied" && field.has(event.cid))
+        field.set(event.cid,{...field.get(event.cid)!,bloodiedThisEncounter:true});
     }
     for (const c of combatants) {
       const next=field.get(c.cid)!;
@@ -2780,7 +2793,7 @@ export default function App() {
         if (next[key]!==before?.[key]) merged[key]=next[key];
       };
       for (const key of ["hp","tempHp","conditions","condUntil","effects","deathSaveFails","customResources",
-        "ongoingDamage","regeneration","turnResponseHistory"] as const) copy(key);
+        "ongoingDamage","regeneration","turnResponseHistory","bloodiedThisEncounter"] as const) copy(key);
       return merged;
     }));
   },[setCombatants,snapBefore,combatants]);
@@ -3858,7 +3871,7 @@ export default function App() {
       pushLog("请先确认或取消本次手动记录。","warn");
       return;
     }
-    if (liveOA.current || oaDeferredRef.current || resumePower.current || moveSessionRef.current) return;
+    if (liveExtra.current || liveOA.current || oaDeferredRef.current || resumePower.current || moveSessionRef.current) return;
     if (startOrderPrompt || phase==="start") return;
     const active=combatants.find(c=>c.cid===turnOrder[turnIndex]);
     if(settings.manualMode && phase==="action" && active && (tasks(active,round).length ||
@@ -4183,7 +4196,7 @@ export default function App() {
   },[follow,combatants,mapCols,mapRows,obstacles,pendingAttack,manual,pushLog,settleAttack]);
 
   // Both live and restored hit reactions continue here, after damage and action costs.
-  const finishAttack=useCallback((attacker:Combatant,r:AttackResolution)=>{
+  const completeAttack=useCallback((attacker:Combatant,r:AttackResolution)=>{
     commitUndo();
     setPendingAttack(null);
     // 攻击命中 + 含推拉滑 → 进入强制移动方向模式（仅命中目标，批 1-8）；无推拉滑 → 直接语义化挂载效果
@@ -4208,6 +4221,20 @@ export default function App() {
       afterResolveApplyEffects(attacker, r.attack, missCids, missSpecs);
     }
   },[commitUndo,afterResolveApplyEffects]);
+
+  // 先让原攻击的费用、伤害以及既有受击反应落到战场。下一帧再读取实际剩余资格。
+  const finishAttack=useCallback((attacker:Combatant,r:AttackResolution)=>{
+    const unit=undoRef.current;
+    if (unit?.powerRecord && combatants.some(c=>c.attacks.some(isAttackResponse))) {
+      const events=attackEvents(unit,r);
+      if (events.length) {
+        openingExtra.current={record:unit.powerRecord,events,parent:r};
+        setPendingAttack(prev=>prev && {...prev});
+        return;
+      }
+    }
+    completeAttack(attacker,r);
+  },[combatants,completeAttack]);
 
   /** 攻击结算主体（批 2-3：handleResolve 的 defer 目标；威能借机先独立结算后再进入此函数） */
   const resolveAttackBody = useCallback(
@@ -4409,8 +4436,8 @@ export default function App() {
         if (before) events.push(...damageResponseEvents(before,h.c,round,h.result.actual,attacker.cid));
       }
       for (const t of r.targets) if (t.hit && !isObjectCid(t.cid))
-        events.push({type:"hit",cid:t.cid,source:attacker.cid,round});
-      finishResponses(respond(changed,events),()=>{
+        events.push(hitEvent(t.cid,attacker.cid,round,r.attack.range));
+      finishResponses(respond(changed,events,true),()=>{
       const hurt=outcomes.map(h=>({...h,c:changed.get(h.c.cid)??h.c}));
       flowSeqRef.current += 1;
       const flowId = flowSeqRef.current;
@@ -4540,6 +4567,67 @@ export default function App() {
   }, [pendingOA, pendingAttack, checkSegments, combatants, objects, obstacles, coverForTargets,flankForTargets,concealForTargets,resolveAttackBody, pushLog, pushTurnLog, commitUndo]);
 
   const reviewed=useRef(new WeakSet<object>());
+  function extraScene(units:Combatant[]=combatants):ExtraScene {
+    return {units,walls:obstacles,cols:mapCols,rows:mapRows,facts:fieldFacts,bindings:damageBindings,
+      enforce:settings.auto.turn.actionBudget,noMod:!settings.auto.life.damageMods,
+      manual,inputDice:manual || !settings.auto.trigger.oppResolve};
+  }
+  function writeExtra(batch:ExtraBatch) {
+    const unit=undoRef.current;
+    if (!unit || extraPrompt(batch.action)) return;
+    if (batch.receipts.length) unit.damages=[...(unit.damages??(unit.damage?[unit.damage]:[])),...batch.receipts];
+    const changed=new Map(batch.changes.map(c=>[c.cid,c]));
+    for (const next of batch.changes) {
+      snapBefore(next.cid);
+      if (next.actionBudget) writeEconomy(next.cid,{actionBudget:next.actionBudget});
+    }
+    if (changed.size) setCombatants(prev=>prev.map(c=>changed.get(c.cid)??c));
+    for (const {text,tone,...meta} of batch.logs) pushTurnLog(text,tone,"interrupt",turnOrder[turnIndex],meta);
+    for (const event of batch.events) battleBus.emit(event);
+    for (const c of batch.changes) {
+      const old=combatants.find(x=>x.cid===c.cid);
+      if (old && !isDead(old) && isDead(c)) {
+        pushTurnLog(deathLogText(responseName(c),c),"crit","interrupt",turnOrder[turnIndex]);
+        onCombatantDied(c,"interrupt");
+      }
+    }
+  }
+  function continueExtra(batch:ExtraBatch,manualParent?:ManualParent) {
+    if (extraPrompt(batch.action)) {
+      setPendingExtra({action:batch.action,draft:{d20:"",damage:""},manualParent});
+      return;
+    }
+    setPendingExtra(null);
+    if (manualParent) {
+      recordManual(manualParent.rows,[],undefined,manualParent.proof,batch);
+      return;
+    }
+    const actor=combatants.find(c=>c.cid===batch.action.actor);
+    if (!actor || undoRef.current?.powerRecord?.id!==batch.action.id) return;
+    writeExtra(batch);
+    completeAttack(actor,batch.action.input.parent!);
+  }
+  function decideExtra(choice:ExtraChoice) {
+    if (!pendingExtra || liveExtra.current!==pendingExtra || pausing.current) return;
+    const {action,manualParent}=pendingExtra;
+    if (manualParent && manualParent.basis!==JSON.stringify(combatants)) {
+      setPendingExtra(null);
+      return;
+    }
+    liveExtra.current=null;
+    try {
+      continueExtra(answerExtra(action,extraScene(manualParent?.units),choice,branches),manualParent);
+    } catch {
+      liveExtra.current=pendingExtra;
+      window.alert("额外攻击的目标、费用或骰值已变化，请重新核对。");
+    }
+  }
+  useLayoutEffect(()=>{
+    const root=openingExtra.current;
+    if (!root || pendingOA || !pendingAttack || root.record!==undoRef.current?.powerRecord) return;
+    openingExtra.current=null;
+    continueExtra(startExtra(root,extraScene(),branches));
+  });
   function manualPlan(row:ManualEntry,id:string){
     if(!manual || !pendingAttack || pendingAttack.manualDamage!==undefined || pendingAttack.review ||
       pendingAttack.targetIds.length!==1 || pendingAttack.targetIds[0]!==row.cid ||
@@ -4548,7 +4636,7 @@ export default function App() {
     const actor=combatants.find(c=>c.cid===pendingAttack.attackerId);
     if(actor)return previewPower(combatants,actor,pendingAttack.attack,row,moment,id);
   }
-  function recordManual(rows:ManualEntry[],picks:import("./battle/manualResponses").ResponsePick[],response?:import("./battle/manualResponses").ResponsePick,proof?:DamageReceipt) {
+  function recordManual(rows:ManualEntry[],picks:import("./battle/manualResponses").ResponsePick[],response?:import("./battle/manualResponses").ResponsePick,proof?:DamageReceipt,extra?:ExtraBatch) {
     if (!pendingAttack || liveAttack.current!==pendingAttack || (!manual && !response && pendingAttack.manualDamage===undefined)) return;
     const {attackerId,attack}=response?.power?{attackerId:response.cid,attack:response.power}:pendingAttack;
     const actor=combatants.find(c=>c.cid===attackerId);
@@ -4563,6 +4651,40 @@ export default function App() {
     }
     const plan=proof && !response && !picks.length && rows.length===1
       ?manualPlan(rows[0],proof.operation.id):undefined;
+    const title=tokenName(actor,combatants)+" · "+KIND_LABEL[attack.kind]+"【"+attack.name+"】";
+    // 手动输入先投影在局部战场。整笔放弃发生在 claim、宣告、写入和日志之前。
+    const crossed=new Set<string>();
+    if (manual && !response && !picks.length && !extra) {
+      const projected=new Map(combatants.map(c=>[c.cid,c]));
+      const events:ResponseEvent[]=[];
+      const payment=powerPayment(attack,actor.powerUses,round);
+      if (payment.status==="accepted" && payment.charges.length)
+        projected.set(actor.cid,{...actor,powerUses:paidUses(actor.powerUses,payment)});
+      for (const row of rows) {
+        const before=projected.get(row.cid);
+        if (!before) continue;
+        const next=plan?.next??manualResult(before,row,attackerId,turnOrder[turnIndex],title);
+        const facts=damageResponseEvents(before,next,round,Math.max(0,before.hp-next.hp),attackerId);
+        events.push(...facts);
+        if (row.result==="命中" || row.result==="重击") events.push(hitEvent(row.cid,attackerId,round,attack.range));
+        if (facts.some(e=>e.type==="firstBloodied")) crossed.add(row.cid);
+        projected.set(row.cid,crossed.has(row.cid)?{...next,bloodiedThisEncounter:true}:next);
+      }
+      const units=[...projected.values()];
+      if (payment.status==="accepted" && hasExtra(events,units)) {
+        const batch=startExtra({record:{id:crypto.randomUUID(),actor:attackerId,moment,key:attack.key,
+          targets:rows.map(r=>r.cid),charges:payment.charges.map(({key,count,limit})=>({
+            role:"original",actor:attackerId,key,before:count-1,after:count,limit})),outcome:"resolved"},events},extraScene(units));
+        if (extraPrompt(batch.action)) {
+          continueExtra(batch,{rows,proof,units,basis:JSON.stringify(combatants)});
+          return;
+        }
+      }
+    }
+    if (extra) {
+      for (const e of extra.action.input.events) if(e.type==="firstBloodied") crossed.add(e.cid);
+      if (proof) proof={...proof,moment};
+    }
     if(proof && (!plan || plan.receipt.blocked || !claim(liveMoment,proof,plan.receipt,id=>undoStack.some(u=>u.damage?.operation.id===id)))){
       if(liveMoment.current)pushLog("战场或威能已变化，请重新核对。","warn");
       return;
@@ -4574,7 +4696,6 @@ export default function App() {
       if(!response)setPendingAttack(null);
       return;
     }
-    const title=tokenName(actor,combatants)+" · "+KIND_LABEL[attack.kind]+"【"+attack.name+"】";
     beginUndo(round,response?turnOrder[turnIndex]:attackerId,title);
     if(plan && undoRef.current)undoRef.current.damage=plan.receipt;
     const immediate=response?.slot==="immediate" || attack.kind==="immediate" || rows.some(r=>r.followup==="即时动作");
@@ -4610,7 +4731,10 @@ export default function App() {
       const object=objects[row.cid];
       if (target) {
         snapBefore(row.cid);
-        patchCombatant(row.cid,c=>plan?.next??manualResult(c,row,attackerId,turnOrder[turnIndex],origin));
+        patchCombatant(row.cid,c=>{
+          const next=plan?.next??manualResult(c,row,attackerId,turnOrder[turnIndex],origin);
+          return crossed.has(row.cid)?{...next,bloodiedThisEncounter:true}:next;
+        });
       } else if (object && Number(row.damage)>0) {
         setObjects(prev=>{
           const next={...prev}, hp=object.hp-Number(row.damage);
@@ -4623,6 +4747,7 @@ export default function App() {
       pushTurnLog((response?"响应【"+pendingAttack.attack.name+"】 · ":"")+title+(row.segment===undefined?"":" · 追加 "+segment)+" → "+name+" · "+describeManual(row),row.result==="仅效果"?"normal":row.result==="未命中"?"miss":row.result==="重击"?"crit":"hit",
         response?"interrupt":"action",response?turnOrder[turnIndex]:attackerId,{actorId:attackerId,act:row.followup==="自由动作"?"free":row.followup==="即时动作"?"immediate":row.followup==="借机动作"?"none":attack.kind,power:row.segment?.trim()||attack.name,targetIds:[row.cid]});
     }
+    if (extra) writeExtra(extra);
     commitUndo();
     if(!response)setPendingAttack(null);
     else if(!manual)setPendingAttack(prev=>prev && {...prev,responses:[...prev.responses??[],response]});
@@ -5919,7 +6044,7 @@ export default function App() {
   /** 校验并应用遭遇数据到当前状态；成功返回 true */
   const applyEncounterData = useCallback(
     (data: ParsedEncounter): boolean => {
-      if (liveOA.current || oaDeferredRef.current || resumePower.current || moveSessionRef.current) {
+      if (liveExtra.current || liveOA.current || oaDeferredRef.current || resumePower.current || moveSessionRef.current) {
         pushLog("当前动作尚未完成，请先结束裁决再切换遭遇。","warn");
         return false;
       }
@@ -6372,12 +6497,28 @@ export default function App() {
   }, [settings.auto,undoStack,flowNodes,initReview, buildSnapshot, currentEnc, stage, log, pendingOA, pendingAttack, pendingEffect, effectMove, zoneBuild, startOrderPrompt, notices]);
 
   useLayoutEffect(() => {
-    window.__FIGHTFLOW_HOT__ = { save: () => pendingOA?.kind==="reaction"
+    window.__FIGHTFLOW_HOT__ = { save: () => pendingExtra ? pauseExtra() : pendingOA?.kind==="reaction"
       ? pausePower(pendingOA.restored) : hotSaveRef.current() };
     return () => {
       delete window.__FIGHTFLOW_HOT__;
     };
   });
+
+  async function pauseExtra(){
+    const unit=undoRef.current;
+    if (!pendingAttack || !pendingExtra || pendingExtra.manualParent || manual || stage!=="run" ||
+        liveExtra.current!==pendingExtra || pausing.current || !unit || pendingAttack.footprint ||
+        unit.powerRecord?.id!==pendingExtra.action.id) return false;
+    pausing.current=true;
+    const {anchor,rangeText,forced,coverByTarget,flankByTarget,concealByTarget}=pendingAttack;
+    try {
+      const saved=await hotSaveRef.current({version:5,action:pendingExtra.action,draft:pendingExtra.draft,
+        unit,auto:settings.auto,frame:{anchor,rangeText,forced,coverByTarget,flankByTarget,concealByTarget}});
+      if (saved) { setPaused(true); return true; }
+    } catch { /* 保存失败仍在原步骤 */ }
+    pausing.current=false;
+    return false;
+  }
 
   async function pausePower(draft:OADraft){
     const unit=undoRef.current;
@@ -6439,6 +6580,13 @@ export default function App() {
       if (Array.isArray(saved.log)) setLog((saved.log as LogEntry[]).map(e=>({...e,id:makeLog("").id,undo:e.undo && ids.has(e.undo)?e.undo:undefined})));
       if(pause && continuation){
         const {unit,frame,protectedOnce}=pause;
+        if (continuation.kind==="extra") {
+          const {action,parent,draft}=continuation;
+          undoRef.current=unit;
+          setPendingAttack({...frame,attack:parent.attack,attackerId:action.actor,targetIds:parent.targets.map(t=>t.cid)});
+          setPendingExtra({action,draft});
+          return;
+        }
         const reaction=continuation.kind==="reaction";
         const actor=reaction?continuation.action.actor:continuation.job.actor;
         const attack=reaction?continuation.action.input:continuation.job.attack;
@@ -6700,7 +6848,7 @@ export default function App() {
     return ()=>{liveMoment.current=null};
   });
   if(paused)return <div className="es-overlay"><section className="es-dialog" style={{padding:24,maxWidth:420}} role="status">
-    <strong>{pendingOA?.kind==="reaction"?"被命中反应":"借机裁决"}已保存，可以关闭窗口</strong>
+    <strong>{pendingExtra?"额外攻击":pendingOA?.kind==="reaction"?"被命中反应":"借机裁决"}已保存，可以关闭窗口</strong>
     <p>下次在本机同一应用或浏览器打开时，自动恢复这次裁决。请只在一个窗口继续。</p>
     <button className="md-btn" onClick={()=>window.location.reload()}>现在继续</button>
   </section></div>;
@@ -7195,7 +7343,15 @@ export default function App() {
         }}/>}
 
       {/* 攻击结算条（底部固定、非模态；瞄准点选目标后出现）。借机结算条弹出时隐藏，避免双条重叠 */}
-      {pendingAttack && !pendingOA && !resumePower.current && combatants.some(c=>c.cid===pendingAttack.attackerId) && (
+      {pendingExtra && <ExtraAttackPanel action={pendingExtra.action} draft={pendingExtra.draft}
+        edit={draft=>{if(liveExtra.current===pendingExtra && !pausing.current)setPendingExtra({...pendingExtra,draft})}}
+        decide={decideExtra} pause={!pendingExtra.manualParent && !pendingAttack?.footprint ? pauseExtra : undefined}
+        discard={pendingExtra.manualParent?()=>{
+          liveExtra.current=null;
+          setPendingExtra(null);
+          setPendingAttack(null);
+        }:undefined}/>}
+      {pendingAttack && !pendingOA && !pendingExtra && !openingExtra.current && !resumePower.current && combatants.some(c=>c.cid===pendingAttack.attackerId) && (
           effectPreview && effectActor && effectTarget ?
           <section className="manual-attack ff-resolution" aria-label="威能效果预览">
             <header><strong>{effectActor.name} · {pendingAttack.attack.name}</strong></header>
@@ -7239,6 +7395,8 @@ export default function App() {
           })}
           onClose={()=>setPendingAttack(null)} onApply={recordManual}/> :
         <AttackDialog
+          prior={pendingAttack.review?undefined:replayableAttack(branches,round,pendingAttack.attackerId,
+            pendingAttack.attack.key,pendingAttack.targetIds)}
           responses={pendingAttack.review?undefined:{
             ctx:{combatants:checkCombatants,cols:mapCols,rows:mapRows,obstacles},current:turnOrder[turnIndex],
             enforce:settings.auto.turn.actionBudget,used:pendingAttack.responses,onApply:recordManual,

@@ -5,6 +5,7 @@ import type {Entry as CardEntry} from "../4ebuild/data/types";
 import type {Combatant,AttackOption} from "../types";
 import {sameTeam,parseRange,tokenDistance} from "../engine";
 import {detectPowerOA} from "./triggers";
+import {isAttackResponse} from "./turnResponse";
 import type {Entry} from "./ManualAttack";
 export type Power={id:string;fields:{details?:string;actionType?:string}};
 let library:Promise<Map<string,Power>>|undefined;
@@ -42,7 +43,9 @@ export function responseOptions(actor:Combatant,attack:AttackOption,rows:Pick<En
   const marker=markerOf(actor,all);
   for(const c of all){
     if(!c.pos || c.cid===current || c.cid===actor.cid || c.hp<=0 || sameTeam(c,actor,byId))continue;
-    const powers:{name:string;details:string;power:AttackOption}[]=c.attacks.filter(a=>a.kind==="immediate").map(a=>({name:a.name,details:a.trigger||a.effectText,power:a}));
+    // 由实际命中、重伤或归零事件开启的攻击不能在宣告面板再提前发动一次。
+    const powers:{name:string;details:string;power:AttackOption}[]=c.attacks.filter(a=>a.kind==="immediate" && !isAttackResponse(a))
+      .map(a=>({name:a.name,details:a.trigger||a.effectText,power:a}));
     for(const id of c.char?.equipmentNames??[]){
       const item=book?.get("item:"+id) as CardEntry|undefined;
       if(!item)continue;

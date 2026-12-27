@@ -7,6 +7,7 @@ import { DAMAGE_TYPE_ZH } from "./types.ts";
 import { readAura } from "./battle/auraSpec.ts";
 import { completeAuraRange, readStatRule, type AuraReference } from "./battle/statRules.ts";
 import { plainReference } from "./monsterReference.ts";
+import { bindAttackResponses } from "./battle/readAttackResponse.ts";
 
 export interface Entry {
   id: string;
@@ -1637,7 +1638,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       // 与「重击，则目标昏迷」等附加效果从句区分：只收括号内紧接「重击为/重击则」且内容为骰式/纯数值的从句。
       let critExpr = "";
       {
-        const cm = desc.match(/（(?:若\s*)?重击\s*(?:为|则)\s*([^）)]*?)\s*(?:伤害)?）/);
+        const cm = desc.match(/（(?:若\s*)?重击\s*(?:时则为|为|则)\s*([^）)]*?)\s*(?:伤害)?）/);
         if (cm) {
           const cand = cm[1].replace(/[，。]/g, "").replace(/\s+/g, "").replace(/＋/g, "+").replace(/−|－/g, "-");
           if (DAMAGE_EXPR_RE.test(cand) || /^[+-]?\d+$/.test(cand)) critExpr = cand;
@@ -1893,6 +1894,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       a.unparsed=[a.effectText];
     }
   }
+  bindAttackResponses(stats.attacks,entry.name,html);
   const regen = cardRegeneration(stats.attacks);
   if (regen) stats.regeneration = regen;
   fixCreatureXP(stats);

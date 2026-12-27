@@ -15,14 +15,17 @@ export type BattleEvent =
   /** 受到伤害（damageType 为修正后主类型；source 为攻击者 cid 或威能名） */
   | { type: "takeDamage"; cid: string; amount: number; hpLoss?:number; beforeHp?:number; damageType?: string; source?: string }
   /** 命中不要求造成伤害。cid 是被命中者。 */
-  | { type: "hit"; cid:string; source:string }
+  | { type: "hit"; cid:string; source:string; attackType?:"melee"|"ranged" }
+  /** 每次实际跨线与本遭遇首次跨线。source 缺失时不能推断为当前行动者。 */
+  | { type: "bloodied"; cid:string; source?:string }
+  | { type: "firstBloodied"; cid:string; source?:string }
   /** 同一回合边界分别通知持有者和以行动者为目标的规则。 */
   | { type: "turnStart"; cid: string; round: number }
   | { type: "targetStart"; cid: string; round: number }
   | { type: "targetEnd"; cid: string; round: number }
   | { type: "turnEnd"; cid: string; round: number }
   /** HP 归零（濒死/死亡联动，批 3 死亡豁免倒计时） */
-  | { type: "hpZero"; cid: string; hp: number }
+  | { type: "hpZero"; cid: string; hp: number; source?:string }
   /** 进入灵气范围（批 2 灵气自动结算） */
   | { type: "enterAura"; cid: string; auraOwner: string; power: AttackOption }
   /** 状态获得/移除（批 2 可挂钩状态触发条件） */

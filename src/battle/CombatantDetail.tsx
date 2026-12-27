@@ -4,7 +4,7 @@ import { isBloodied, isMinion } from "../core/rules/hp";
 import { useEffect, useRef, useState } from "react";
 import type { ActiveEffect, Combatant, ConditionKey, DamageType } from "../types";
 import { effectiveStatsOf, isRangeEffect } from "./effectiveStats";
-import { responseEffectText } from "./turnResponse";
+import { isAttackResponse, responseEffectText } from "./turnResponse";
 import { closeStance, currentStance, withoutEffectAt } from "./powerEffects";
 import { StatValue } from "./StatValue";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "../types";
@@ -95,7 +95,10 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
   const stance = currentStance(c);
   // 即时治疗、解除不会留下 ActiveEffect，按原持有者的计次显示来源。
   const responses = !c.rosterHidden && c.turnResponseHistory ? c.attacks.flatMap(p=>{
-    const count=c.turnResponseHistory?.[p.key]?.count;
+    const item=c.turnResponseHistory?.[p.key];
+    if (item?.hidden || item?.participants?.some(id=>all.find(unit=>unit.cid===id)?.rosterHidden))
+      return [<div key={p.key} className="es-detail-sec-sub">【隐藏特性】 · {item.count} 次</div>];
+    const count=item?.count;
     return count ? [<div key={p.key} className="es-detail-sec-sub">【{p.name}】 · {count} 次 · {p.effectText}</div>] : [];
   }) : [];
   const editableEffects = (c.effects ?? []).filter(e => !isRangeEffect(e));
@@ -534,7 +537,7 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
 
           {/* 正在生效（灵气/特性）：只列常驻生效项；纯动作威能（标准/移动/次要/触发等）属「等待使用」，不入此页 */}
           {(() => {
-            const active = (c.attacks ?? []).filter((a) => a.kind === "trait" || a.kind === "aura");
+            const active = (c.attacks ?? []).filter(a=>(a.kind==="trait" || a.kind==="aura") && !isAttackResponse(a));
             if (active.length === 0) return null;
             return (
               <section className="es-detail-sec">
