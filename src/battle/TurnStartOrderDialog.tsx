@@ -14,9 +14,9 @@ function ResponseFrame({title,sub,children}:{title:string;sub:string;children:Re
   </div>;
 }
 
-export function ExtraAttackPanel({action,draft,edit,decide,discard,pause}:{
+export function ExtraAttackPanel({action,draft,edit,decide,discard,pause,pauseBlocked}:{
   action:ExtraAction; draft:ExtraDraft; edit:(next:ExtraDraft)=>void; decide:(choice:ExtraChoice)=>void;
-  discard?:()=>void; pause?:()=>Promise<boolean>;
+  discard?:()=>void; pause?:()=>Promise<boolean>; pauseBlocked?:string;
 }){
   const [error,setError]=useState("");
   const prompt=extraPrompt(action)!;
@@ -41,6 +41,7 @@ export function ExtraAttackPanel({action,draft,edit,decide,discard,pause}:{
         </p>}
       </>}
       {error && <p role="alert">{error}</p>}
+      {!pause && pauseBlocked && <p role="note">{pauseBlocked}</p>}
     </div>
     <div className="es-dialog-actions" style={{flexWrap:"wrap"}}>
       {pause && <button className="es-btn-cancel" onClick={async()=>{if (!await pause()) setError("未能保存，请在当前窗口继续。")}}>保存并暂停</button>}

@@ -305,6 +305,19 @@ it("MM1 原卡 · 自身归零一次基本攻击，首次重伤的充能喷吐�
   }
 });
 
+it("手动父攻击的裁决框不给保存按钮，但必须把不能暂停的原因写在面板上",()=>{
+  const a=token("a",2,"red",onHit),b=token("b",3);
+  const {action}=startExtra(root([hit]),{...scene(a,b),manual:true});
+  const blocked=renderToStaticMarkup(createElement(ExtraAttackPanel,{action,draft:{d20:"",damage:""},
+    edit:()=>{},decide:()=>{},pauseBlocked:"手动结算不支持暂停"}));
+  expect(blocked).not.toContain("保存并暂停");
+  expect(blocked).toContain("手动结算不支持暂停");
+  const askable=renderToStaticMarkup(createElement(ExtraAttackPanel,{action,draft:{d20:"",damage:""},
+    edit:()=>{},decide:()=>{},pause:async()=>true}));
+  expect(askable).toContain("保存并暂停");
+  expect(askable).not.toContain("手动结算不支持暂停");
+});
+
 it("MM2 原卡 · 仅被近战命中时可反击致伤者，未命中不触发，主动方不是攻击者",()=>{
   const dragon=real("幼年青足龙蛇"), b=token("b",4), data=scene(dragon,b);
   const run=(range:string)=>startExtra(root([hitEvent("r","b",1,range)],"b"),data);

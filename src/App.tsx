@@ -6514,10 +6514,10 @@ export default function App() {
     try {
       const saved=await hotSaveRef.current({version:5,action:pendingExtra.action,draft:pendingExtra.draft,
         unit,auto:settings.auto,frame:{anchor,rangeText,forced,coverByTarget,flankByTarget,concealByTarget}});
-      if (saved) { setPaused(true); return true; }
-    } catch { /* 保存失败仍在原步骤 */ }
-    pausing.current=false;
-    return false;
+      if (saved) setPaused(true);
+      return saved;
+    } catch { return false; }
+    finally { pausing.current=false; }
   }
 
   async function pausePower(draft:OADraft){
@@ -6533,10 +6533,10 @@ export default function App() {
       const saved=await hotSaveRef.current(pendingOA.kind==="reaction"
         ? {...context,version:4,action:pendingOA.action}
         : {...context,version:(unit.powerRecord?.targets.length??0)>1?3:1,job:pendingOA.job!,draft,provokers:pendingOA.provokers});
-      if(saved){setPaused(true);return true}
-    }catch{/* keep the open decision on storage failure */}
-    pausing.current=false;
-    return false;
+      if(saved)setPaused(true);
+      return saved;
+    }catch{return false}
+    finally{pausing.current=false}
   }
 
   const hotRestoreStartedRef = useRef(false);
@@ -7345,7 +7345,10 @@ export default function App() {
       {/* 攻击结算条（底部固定、非模态；瞄准点选目标后出现）。借机结算条弹出时隐藏，避免双条重叠 */}
       {pendingExtra && <ExtraAttackPanel action={pendingExtra.action} draft={pendingExtra.draft}
         edit={draft=>{if(liveExtra.current===pendingExtra && !pausing.current)setPendingExtra({...pendingExtra,draft})}}
-        decide={decideExtra} pause={!pendingExtra.manualParent && !pendingAttack?.footprint ? pauseExtra : undefined}
+        decide={decideExtra} pause={!pendingExtra.manualParent && !manual && !pendingAttack?.footprint ? pauseExtra : undefined}
+        pauseBlocked={pendingExtra.manualParent || manual
+          ? "本次裁决不能保存暂停：手动模式下的手动结算攻击不支持暂停，请裁决完这次额外攻击或整笔放弃。"
+          : pendingAttack?.footprint ? "本次裁决不能保存暂停：这次攻击包含自动移动，刷新会丢掉落点。" : undefined}
         discard={pendingExtra.manualParent?()=>{
           liveExtra.current=null;
           setPendingExtra(null);
