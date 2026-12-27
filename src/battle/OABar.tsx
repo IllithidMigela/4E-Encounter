@@ -1,5 +1,5 @@
 // 选择和排序完成后才掷骰。手填值绑定原始序号，不随位置改变。
-import { useCallback, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { planReactions, settleReactions } from "./reactionOrder";
 import type { Combatant } from "../types";
 import type { OAProvoker, OAResult, TriggerCtx } from "./triggers";
@@ -15,6 +15,7 @@ import type {OADraft} from "./powerPause";
 
 interface Props {
   restored?:OADraft;
+  onDraft?:(draft:OADraft)=>void;
   onPause?:(draft:OADraft)=>Promise<boolean>;
   previewProtection?:(choice:Omit<ProtectionChoice,"reason">)=>string;
   onProtect?: (choice:ProtectionChoice)=>string | undefined;
@@ -35,28 +36,26 @@ interface Props {
   onCancel: () => void;
 }
 
-export default function OABar({ restored,onPause,previewProtection,declared,onProtect,kind, mover, provokers, ctx, autoResolve, enforceBudget, onApply, onSkip, onCancel }: Props) {
-  const [declined, setDeclined] = useState<number[]>(restored?.declined??[]);
-  const [autoResults, setAutoResults] = useState<OAResult[] | null>(restored?.autoResults??null);
-  // 多触发排序：多个借机/反应同时发生，由 DM 决定结算顺序（▲/▼ 调整，应用时按此顺序写入）
-  const [order, setOrder] = useState<number[]>(() => restored?.order??provokers.map((_, i) => i));
-  // 手填值按原始序号保存。
-  const [manualD20, setManualD20] = useState<Record<string, string>>(restored?.manualD20??{});
-  const [manualDmg, setManualDmg] = useState<Record<string, string>>(restored?.manualDmg??{});
+export default function OABar({ restored,onDraft,onPause,previewProtection,declared,onProtect,kind, mover, provokers, ctx, autoResolve, enforceBudget, onApply, onSkip, onCancel }: Props) {
+  // 受击反应由行动栈持有草稿。其他借机仍在面板内编辑。
+  const [local,setLocal]=useState<OADraft>(()=>restored??{
+    declined:[],autoResults:null,order:provokers.map((_,i)=>i),manualD20:{},manualDmg:{},
+  });
+  const draft=onDraft && restored ? restored : local;
+  const {declined,autoResults,order,manualD20,manualDmg}=draft;
+  const edit=(patch:Partial<OADraft>)=>(onDraft??setLocal)({...draft,...patch});
 
   const ordered = useMemo(
     () => order.map((i) => provokers[i]).filter((p): p is OAProvoker => !!p),
     [order, provokers],
   );
-  const moveOrder = useCallback((pos: number, dir: -1 | 1) => {
-    setOrder((prev) => {
-      const j = pos + dir;
-      if (j < 0 || j >= prev.length) return prev;
-      const next = [...prev];
-      [next[pos], next[j]] = [next[j], next[pos]];
-      return next;
-    });
-  }, []);
+  function moveOrder(pos:number,dir:-1|1){
+    const j=pos+dir;
+    if(j<0 || j>=order.length)return;
+    const next=[...order];
+    [next[pos],next[j]]=[next[j],next[pos]];
+    edit({order:next});
+  }
   const plan = planReactions(provokers, order, declined);
   const selected = plan?.filter(x => !x.skipped) ?? [];
   const duplicate = enforceBudget && new Set(selected.map(x=>x.p.enemyCid)).size !== selected.length;
@@ -72,7 +71,7 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
     if (!plan || invalid || duplicate || !selected.length) return;
     if (autoResults) return onApply(autoResults);
     const results = settleReactions(plan, mover, ctx, autoResolve ? undefined : {manualD20,manualDmg},kind);
-    if (autoResolve) setAutoResults(results);
+    if (autoResolve) edit({autoResults:results});
     else onApply(results);
   }
 
@@ -164,7 +163,7 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
               <div key={index} className={"es-settle-row" + (res ? (hit ? " hit" : " miss") : "")}>
                 <div className="es-settle-row-line">
                   <label><input type="checkbox" checked={!skipped} disabled={!!autoResults}
-                    onChange={e=>setDeclined(e.target.checked ? declined.filter(i=>i!==index) : [...declined,index])}/>发动</label>
+                    onChange={e=>edit({declined:e.target.checked ? declined.filter(i=>i!==index) : [...declined,index]})}/>发动</label>
                   {provokers.length > 1 && !autoResults && (
                     <span className="es-oa-order">
                       <button onClick={() => moveOrder(pos, -1)} disabled={pos === 0} title="提前结算">
@@ -201,7 +200,7 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
                         max={20}
                         value={manualD20[index] ?? ""}
                         placeholder="1–20"
-                        onChange={(e) => setManualD20((prev) => ({ ...prev, [index]: e.target.value }))}
+                        onChange={(e) => edit({manualD20:{...manualD20,[index]:e.target.value}})}
                       />
                     </label>
                     <label>
@@ -210,7 +209,7 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
                         type="text"
                         value={manualDmg[index] ?? p.power.damageExpr}
                         placeholder={p.power.damageExpr || "点数"}
-                        onChange={(e) => setManualDmg((prev) => ({ ...prev, [index]: e.target.value }))}
+                        onChange={(e) => edit({manualDmg:{...manualDmg,[index]:e.target.value}})}
                       />
                     </label>
                   </div>
@@ -228,7 +227,7 @@ export default function OABar({ restored,onPause,previewProtection,declared,onPr
           <div className="es-settle-actions-left">
             {onPause && <button className="es-settle-manual" onClick={async()=>{
               setSaving(true);
-              if(!await onPause({order,declined,manualDmg,manualD20,autoResults})){
+              if(!await onPause(draft)){
                 setSaving(false);setFailed(true);
               }
             }}>保存并暂停</button>}

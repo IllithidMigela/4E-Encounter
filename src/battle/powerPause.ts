@@ -6,6 +6,8 @@ import type {OAProvoker,OAResult} from "./triggers"
 import {paymentIntact} from "./declaration"
 import {recoverAttack} from "../rollBranches"
 import {matchesSavedReaction,planReactions} from "./reactionOrder"
+import {assertJson} from "./actionStack"
+import {appliedLife,reactionView,startHitReaction,type HitAction} from "./hitReaction"
 
 export type PowerJob={id:string; attack:AttackResolution; actor:string; basis:Map<string,string>}
 export type AppliedLife={target:string; hp:number; tempHp:number; hpLoss:number; absorbed:number}
@@ -52,11 +54,9 @@ export type OADraft={
 // IndexedDB preserves Map and shared references, including result.provoker. Never store a callback.
 // V1 and V2 are single-target saves. V3 preserves the original declaration order,
 // including targets invalidated during a pre-damage interruption.
-export type PowerPause=({version:1;job:PowerJob}|{version:2;job:HitReactionJob}|{version:3;job:PowerJob|HitReactionJob}) & {
+type PauseContext={
   unit:UndoUnit
-  draft:OADraft
   auto:AutoSettings
-  provokers:OAProvoker[]
   protectedOnce?:boolean
   frame:{
     anchor?:Point
@@ -68,7 +68,39 @@ export type PowerPause=({version:1;job:PowerJob}|{version:2;job:HitReactionJob}|
   }
 }
 
+type LegacyPause=({version:1;job:PowerJob}|{version:2;job:HitReactionJob}|{version:3;job:PowerJob|HitReactionJob})
+  & PauseContext & {draft:OADraft;provokers:OAProvoker[]}
+export type PowerPause=LegacyPause | (PauseContext & {version:4;action:HitAction})
+
+// Validate the same scene, dice, payments and damage receipts for both formats.
+// V4 keeps only the stack. Never take a second copy of the job from storage.
+export function readPowerPause(saved:PowerPause,snapshot:unknown,history:UndoUnit[],auto:AutoSettings){
+  try{
+    if(saved.version!==4){
+      if(!checkLegacy(saved,snapshot,history,auto))return null
+      const {job,unit,draft,provokers}=saved
+      return "applied" in job
+        ? reactionView(startHitReaction(unit.powerRecord!,job,provokers,draft))
+        : {kind:"power" as const,job,provokers,restored:draft}
+    }
+    const {action,unit}=saved
+    assertJson(action)
+    const view=reactionView(action)
+    const record=unit.powerRecord!
+    const job={id:action.id,actor:action.actor,attack:action.input,applied:appliedLife(action)}
+    const legacy:LegacyPause={...saved,version:record.targets.length>1?3:2,job,
+      draft:view.restored,provokers:view.provokers}
+    if(!checkLegacy(legacy,snapshot,history,auto))return null
+    const expected=startHitReaction(record,job,view.provokers,view.restored)
+    return JSON.stringify(expected)===JSON.stringify(action)?view:null
+  }catch{return null}
+}
+
 export function checkPause(p:PowerPause,snapshot:unknown,history:UndoUnit[],auto:AutoSettings){
+  return !!readPowerPause(p,snapshot,history,auto)
+}
+
+function checkLegacy(p:LegacyPause,snapshot:unknown,history:UndoUnit[],auto:AutoSettings){
   try{
     const scene=snapshot as {version:number;map?:{cols:number;rows:number};combatants:Combatant[];round:number;turnIndex:number;turnOrder:string[];phase:string}
     const {unit,job,draft,provokers}=p
