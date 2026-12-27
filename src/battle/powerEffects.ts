@@ -2,6 +2,7 @@ import type { ActiveEffect, AttackOption, Combatant, DefenseKey } from '../types
 import { grantTempHp } from '../core/rules/hp'
 import { fmtMod, heal, isDead, losBlocked, sameTeam, tokenDistance } from '../engine'
 import { DEFENSE_LABEL } from '../types'
+import { withAuraEffects } from './auraStatus'
 
 type Amount = { base: 'fixed' | 'modifier' | 'bloodied' | 'surgeValue'; factor:number; add:number; modifier?:number; text:string }
 type StatKey = DefenseKey | 'attack' | 'damage' | 'speed'
@@ -173,8 +174,9 @@ export function closeStance(c:Combatant):Combatant {
 export function endEncounterEffects(c:Combatant):Combatant {
   const next=closeStance(c)
   if (!next.effects) return next
-  const effects=next.effects.filter(e=>!(e.kind==='buff' && e.speedMod!=null && e.duration===encounterDuration))
-  return effects.length===next.effects.length ? next : {...next,effects}
+  const effects=next.effects.filter(e=>!e.response?.encounter &&
+    !(e.kind==='buff' && e.speedMod!=null && e.duration===encounterDuration))
+  return effects.length===next.effects.length ? next : withAuraEffects(next,effects)
 }
 
 export function withoutEffectAt(c:Combatant,index:number) {

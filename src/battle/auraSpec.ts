@@ -108,7 +108,11 @@ const livingSpecies = new Set([
 
 /** undefined 表示目标资料不足，交给 DM。界域或类别不能单独证明活体。 */
 export function matchesAuraCondition(rule: AuraRule, target: Combatant): boolean | undefined {
-  const {without, creature, minLevel, maxLevel} = rule.condition;
+  return matchesCreature(rule.condition,target);
+}
+
+export function matchesCreature({without, creature, minLevel, maxLevel}: Omit<AuraRule["condition"],"inside">,
+  target: Combatant): boolean | undefined {
   if (without && target.conditions.includes(without)) return false;
   const {level, species, category, origin} = target;
   let missingLevel = false;

@@ -66,7 +66,7 @@ async function verify(monster,label,status) {
     const {snapshot,undo,log} = await loadHotSession()
     const a = snapshot.combatants.find(c=>c.kind==='monster')
     const power = a.attacks.find(p=>p.turnResponse)
-    return {id:a.id,raw:a.rawText,actor:snapshot.turnOrder[snapshot.turnIndex],depth:undo.length,
+    return {id:a.id,cid:a.cid,rule:power.turnResponse,raw:a.rawText,actor:snapshot.turnOrder[snapshot.turnIndex],depth:undo.length,
       conditions:a.conditions,count:a.turnResponseHistory?.[power.key]?.count,source:power.effectText,
       logs:log.filter(e=>e.text.includes('【行动恢复】 回合结束第')).map(e=>e.text)}
   })
@@ -78,6 +78,9 @@ async function verify(monster,label,status) {
   const before = await state()
   assert.equal(before.id,monster.id)
   assert.equal(before.raw,monster.sourceText)
+  assert.equal(before.actor,before.cid)
+  assert.deepEqual(before.rule,{event:'turnEnd',when:{},target:'holder',
+    effect:{op:'removeCondition',conditions:['dazed','stunned','dominated']},duration:'keep'})
   assert.deepEqual(before.conditions,[status,'prone'])
   assert.ok((await cell.innerText()).includes(label))
   const finish = async()=>{
@@ -99,6 +102,6 @@ async function verify(monster,label,status) {
   await reload(before)
   assert.deepEqual(await finish(),after)
   assert.deepEqual(errors,[])
-  console.log(monster.id,after.logs[0],'保留倒地，重载、撤回、重载、重结算一致')
+  console.log(monster.id,after.rule.event,after.rule.target,after.rule.effect.op,after.logs[0],'保留倒地，重载、撤回、重载、重结算一致')
   await page.close()
 }

@@ -4,6 +4,7 @@ import { CONDITION_LABEL, DAMAGE_TYPE_LABEL, type Combatant, type ConditionKey, 
 import type { Settings } from "../uiPrefs";
 import type { TraceNode } from "../flow/types";
 import { applyAuraHit } from "../battle/auraRunner";
+import { effectStatus } from "../battle/auraStatus";
 import { saveModOf } from "../battle/conditionRules";
 import { effectText } from "../battle/effectiveStats";
 import { tickNotes } from "../battle/ManualAttack";
@@ -11,8 +12,8 @@ import { areaReminders, liveAreas } from "../battle/manualAreas";
 import { done, saveId, tasks } from "../battle/ManualTurn";
 import { arrange, needsChoice, type PhaseChoice, type PhaseItem } from "../battle/phaseOrder";
 import { applyEffectToCombatant, effectApplyParts, applyOngoingAtTurnStart, applyRegenAtTurnStart,
-  removeConditions, rollConditionSaves, rollDeathSave, rollSavesAtTurnEnd } from "../battle/resolve";
-import { turnResponses } from "../battle/triggers";
+  rollConditionSaves, rollDeathSave, rollSavesAtTurnEnd } from "../battle/resolve";
+import { resolveTurnResponse, turnResponses } from "../battle/turnResponse";
 import type { saveRoll } from "../battle/saveRoll";
 import { expiredConditionTargets } from "../battle/turn";
 import { planPhaseTriggers, resolvePhaseHit } from "./phaseTriggers";
@@ -34,6 +35,7 @@ type BoundaryEvent =
 
 interface Step {
   node:TraceNode;
+  field:Map<string,Combatant>;
   get:(id?:string)=>Combatant;
   change:(id:string,fn:(x:Combatant)=>Combatant)=>void;
   log:(text:string,tone?:Tone,id?:string)=>void;
@@ -107,7 +109,10 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
             const until = {...x.condUntil};
             if (JSON.stringify(until[k]) !== JSON.stringify(original.condUntil?.[k])) return x;
             if (meta) until[k]=meta;
-            else { delete until[k]; x.conditions = x.conditions.filter(v=>v!==k); }
+            else {
+              delete until[k];
+              if (!x.effects?.some(e=>effectStatus(e)===k)) x.conditions = x.conditions.filter(v=>v!==k);
+            }
             return {...x,condUntil:until};
           });
           log(original.name+" · "+node.label,"normal",target.cid);
@@ -141,7 +146,7 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
         if (roll.ok) change(cur,c=>{
           const until = {...c.condUntil};
           removeSavedCondition(until,k);
-          return {...c,condUntil:until,conditions:c.conditions.filter(v=>v!==k || until[k])};
+          return {...c,condUntil:until,conditions:c.conditions.filter(v=>v!==k || until[k] || c.effects?.some(e=>effectStatus(e)===k))};
         });
         saveResult(check,roll.ok,label);
       });
@@ -249,23 +254,27 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
   }
   if (!start) {
     if (!settings.manualMode && auto.turn.stateExpire) {
-      for (const {id,power,target,effect} of turnResponses({type:"turnEnd",cid:cur,round},actor)) {
-        if (!actor.conditions.some(k=>effect.conditions.includes(k))) continue;
-        const label = actor.name+(actor.rosterHidden ? "【隐藏特性】" : "【"+power.name+"】");
-        const evidence = actor.rosterHidden ? "" : "原文「"+power.effectText+"」";
-        add(label+" · 终止自身状态",evidence,({get,node,change,log})=>{
-          const c = get(target);
-          const previous = c.turnResponseHistory?.[power.key];
-          const {next,removed} = removeConditions(c,effect.conditions);
-          if (isDead(c) || previous?.last===id || !removed.length) {
+      const field = new Map(combatants.map(c=>[c.cid,c]));
+      const occurrence = turnOrder.slice(0,turnIndex).filter(cid=>cid===cur).length;
+      const event = {type:"turnEnd",cid:cur,round,occurrence} as const;
+      for (const holder of combatants) for (const hit of turnResponses(event,holder,field)) {
+        const {power,target,holderId,rule} = hit;
+        const hidden = holder.rosterHidden || actor.rosterHidden;
+        const label = holder.name+(hidden ? "【隐藏特性】" : "【"+power.name+"】")+
+          (holderId===target ? "" : " → "+actor.name);
+        const evidence = hidden ? "" : "原文「"+power.effectText+"」";
+        const action = {removeCondition:"终止状态",condition:"施加状态",modifier:"数值修正",heal:"治疗"};
+        add(label+" · "+action[rule.effect.op],evidence,({field,node,change,log,refreshed})=>{
+          const result = resolveTurnResponse(hit,field);
+          if (!result) {
             node.status="skipped";
             return log(label+" · 已无适用状态或触发条件不再满足，跳过。");
           }
-          const count = (previous?.count ?? 0)+1;
-          change(target,()=>({...next,turnResponseHistory:{...c.turnResponseHistory,[power.key]:{last:id,count}}}));
-          const detail = c.rosterHidden ? "" : "，终止"+removed.map(k=>CONDITION_LABEL[k]).join("、");
-          log(label+" 回合结束第 "+count+" 次触发"+detail+"。"+evidence);
-        },{scope:target});
+          if (result.refreshed) refreshed.push(result.refreshed);
+          if (holderId!==target) change(target,()=>result.next);
+          change(holderId,c=>({...(holderId===target ? result.next : c),turnResponseHistory:result.history}));
+          log(label+" 回合结束第 "+result.count+" 次触发"+(hidden ? "" : "，"+result.detail)+"。"+evidence);
+        },holderId===target ? {scope:target} : {});
       }
     }
     saves();
@@ -341,7 +350,7 @@ export function applyBoundary(plan:Ready, seq:number, draw:typeof saveRoll) {
     if (choice?.declined.includes(row.id)) {
       node.status="skipped"; log("放弃发动 "+row.label); continue;
     }
-    row.run({node,get,change,log,roll,saveResult,deathSave,refreshed,died:target=>events.push({kind:"death",target})});
+    row.run({node,field:local,get,change,log,roll,saveResult,deathSave,refreshed,died:target=>events.push({kind:"death",target})});
     for (const [id,c] of local) {
       const old = before.get(id)!;
       if (old.hp!==c.hp) node.changes.push({kind:"hp",cid:id,text:c.name+" HP "+old.hp+" → "+c.hp,before:old.hp,after:c.hp});

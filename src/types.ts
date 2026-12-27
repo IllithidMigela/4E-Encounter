@@ -302,6 +302,8 @@ export interface PhaseTriggerHit {
 
 /** 已挂载到棋子上的效果（当前效果列表：数据栏/右栏/hover 卡集中显示） */
 export interface ActiveEffect {
+  /** 按持有者和特性实例刷新，独立于灵气离场清理。 */
+  response?: { id:string; status?:ConditionKey; encounter:boolean };
   /** 灵气归属。仅范围内生效的条目由当前占格投影生成，不写回棋子。 */
   aura?: { ownerCid: string; powerKey: string; status?: ConditionKey | "grantCA" };
   bonusType?: "power" | "item" | "untyped";
@@ -332,16 +334,30 @@ export interface ActiveEffect {
   untilNextTurn?: boolean;
 }
 
-export interface TurnResponse {
+export interface LegacyTurnResponse {
   event: "turnEnd";
   when: { actor: "holder" };
   target: "holder";
   effect: { op: "removeCondition"; conditions: ConditionKey[] };
 }
 
+export interface TurnResponse {
+  event: "turnStart" | "turnEnd" | "enterAura";
+  when?: { bloodied?:boolean; creature?:"活体"|"不死"|"构装"|"植物"; range?:number };
+  /** 单一事件参与者相对于持有者的关系。盟友不含自己。 */
+  target: "holder" | "ally" | "enemy";
+  effect:
+    | { op:"modifier"; stat:DefenseKey|"attack"|"damage"|"speed"; value:number }
+    | { op:"condition"; condition:ConditionKey }
+    | { op:"removeCondition"; conditions:ConditionKey[] }
+    | { op:"heal"; amount:number };
+  /** 两种回合期限均指施加之后的下一次对应边界。即时操作用 keep。 */
+  duration: "turnEnd" | "targetTurnEnd" | "encounter" | "keep";
+}
+
 /** 一条攻击/特性选项 */
 export interface AttackOption {
-  turnResponse?: TurnResponse;
+  turnResponse?: TurnResponse | LegacyTurnResponse;
   /** 原文标题序号在同一张卡内唯一。位置为 rawText 的 UTF-16 半开区间。 */
   monsterSource?: { ordinal: number; start: number; end: number; section: string; continuations?: number[] };
   roundLimit?: number;

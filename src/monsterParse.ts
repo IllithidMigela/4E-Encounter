@@ -1232,7 +1232,7 @@ function readTurnResponse(text: string, owner: string): AttackOption["turnRespon
     if (!key || conditions.includes(key)) return;
     conditions.push(key);
   }
-  return {event:"turnEnd",when:{actor:"holder"},target:"holder",effect:{op:"removeCondition",conditions}};
+  return {event:"turnEnd",when:{},target:"holder",effect:{op:"removeCondition",conditions},duration:"keep"};
 }
 
 /** 只读完整标题和正文。不能从某个分句的距离反推使用者、动作或触发条件。 */

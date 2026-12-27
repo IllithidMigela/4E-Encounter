@@ -26,15 +26,19 @@ export function auraStatusTarget(holder:Combatant, power:AttackOption, target:Co
   }]};
 }
 
-/** 灵气只负责自己的状态。多来源共用一个可见状态，普通状态仍由原有期限或 DM 解除。 */
+export function effectStatus(e:ActiveEffect) {
+  return e.response?.status ?? e.aura?.status;
+}
+
+/** 灵气和回合特性分别计时。多来源共用一个可见状态，普通状态仍由原有期限或 DM 解除。 */
 export function withAuraEffects(c:Combatant, effects:ActiveEffect[]):Combatant {
   const next = {...c,effects};
   const previous = c.effects ?? [];
-  const keys = new Set([...previous,...effects].map(e=>e.aura?.status));
+  const keys = new Set([...previous,...effects].map(effectStatus));
   for (const k of keys) {
     if (!k || k === "grantCA") continue;
-    const old = previous.find(e=>e.aura?.status===k);
-    const active = effects.find(e=>e.aura?.status===k);
+    const old = previous.find(e=>effectStatus(e)===k);
+    const active = effects.find(e=>effectStatus(e)===k);
     const meta = c.condUntil?.[k];
     if (active) {
       if (!next.conditions.includes(k)) next.conditions = [...next.conditions,k];
@@ -42,13 +46,13 @@ export function withAuraEffects(c:Combatant, effects:ActiveEffect[]):Combatant {
         // 原先手勾且没有时限的同名状态，不能随最后一份灵气消失。
         next.condUntil = {...next.condUntil,[k]:{at:"end",manualRemoval:true}};
       }
-      if (k==="marked" && active!==old) {
+      if (k==="marked" && active.aura && active!==old) {
         // 标记者与到期锚点可能不同。这里只记标记者，到期只走 manualTimer。
         next.condUntil = {...next.condUntil,marked:{at:"end",manualRemoval:true,
           markerId:active.aura!.ownerCid,dur:active.duration}};
       }
     } else if (old) {
-      if (k==="marked" && meta?.manualRemoval && meta.markerId===old.aura!.ownerCid) {
+      if (k==="marked" && old.aura && meta?.manualRemoval && meta.markerId===old.aura.ownerCid) {
         next.condUntil = {...next.condUntil};
         delete next.condUntil.marked;
       } else if (meta) continue;

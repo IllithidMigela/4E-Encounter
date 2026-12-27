@@ -37,6 +37,7 @@ export function tickNotes(c:Combatant,owner:string,at:"start"|"end",refreshed:Ef
   return withAuraEffects(c,c.effects.flatMap(e=>{
     const t=e.manualTimer;
     if (!t || t.owner!==owner || t.at!==at) return [e];
+    if (e.response && refreshed.some(r=>r.cid===c.cid && r.effects?.some(x=>x.response?.id===e.response!.id))) return [e];
     if (e.aura?.status && refreshed.some(r=>r.cid===c.cid && r.effects?.some(x=>sameAuraEffect(x,e)))) return [e];
     return t.skip?[{...e,manualTimer:{...t,skip:false}}]:[];
   }));

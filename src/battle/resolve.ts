@@ -8,7 +8,7 @@ import { DAMAGE_TYPE_LABEL, CONDITION_LABEL } from "../types";
 import type { DamageOpts, DamageResult } from "../engine";
 import { addOngoingDamage, dealDamage, dealDamageDetailed, fmtMod, heal, isDead, mergeDeadline, removeSavedCondition, setTempHp, syncBloodied, syncDying } from "../engine";
 import { saveModOf } from "./conditionRules";
-import { sameAuraEffect, withAuraEffects } from "./auraStatus";
+import { effectStatus, sameAuraEffect, withAuraEffects } from "./auraStatus";
 import { executeWorkflow } from "../flow/runtime";
 import type { FlowToken, FlowWorld, TraceNode } from "../flow/types";
 
@@ -113,9 +113,8 @@ export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget, damag
     let list = [...(next.effects ?? [])];
     for (const e of t.effects) {
       if (e.aura?.status==="marked") list = list.filter(x=>x.aura?.status!=="marked");
-      const i = list.findIndex(x => e.aura
-        ? sameAuraEffect(x,e)
-        : !x.aura && x.label === e.label && x.source === e.source);
+      const i = list.findIndex(x => e.response ? x.response?.id===e.response.id :
+        e.aura ? sameAuraEffect(x,e) : !x.aura && !x.response && x.label === e.label && x.source === e.source);
       if (i >= 0) list[i] = e;
       else list.push(e);
     }
@@ -134,7 +133,7 @@ export function removeConditions(c:Combatant, keys:readonly ConditionKey[]) {
   for (const k of removed) delete condUntil[k];
   const next = {...c,conditions:c.conditions.filter(k=>!removed.includes(k)),condUntil};
   if (c.effects) next.effects = c.effects.filter(e=>{
-    const status = e.aura?.status;
+    const status = effectStatus(e);
     return !status || status==="grantCA" || !removed.includes(status);
   });
   return {next,removed};
