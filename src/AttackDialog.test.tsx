@@ -1,4 +1,5 @@
 import {it,expect} from "vitest";
+import {readFileSync} from "node:fs";
 import {renderToStaticMarkup} from "react-dom/server";
 import type {ComponentProps} from "react";
 import AttackDialog from "./AttackDialog";
@@ -35,4 +36,19 @@ it("旧分支与本次攻击相同也直接打开结算面板",()=>{
   expect(html).toContain("射击");
   expect(html).not.toContain("选择撤回后的处理方式");
   expect(html).not.toContain("纠正第1轮操作");
+});
+// 选中待裁决响应后会提前返回响应威能的面板。该返回一旦排到 Hook 之前，点击响应即整页白屏
+// （adc7a22 的现场报错：Rendered fewer hooks than expected）。这里守住「返回在全部 Hook 之后」。
+it("响应结算面板的提前返回排在全部 Hook 之后",()=>{
+  const src=readFileSync(new URL("./AttackDialog.tsx",import.meta.url),"utf8");
+  const start=src.indexOf("function AttackPanel(");
+  expect(start).toBeGreaterThan(-1);
+  const next=src.indexOf("\nfunction ",start+1);
+  const body=src.slice(start,next<0?undefined:next);
+  const hooks=[...body.matchAll(/use(?:State|Reducer|Effect|LayoutEffect|Ref|Memo|Callback|Transition|DeferredValue|ImperativeHandle|Id)\s*[<(]/g)]
+    .map(m=>m.index??0);
+  expect(hooks.length).toBeGreaterThan(5);
+  const earlyReturn=body.indexOf("if(responses && responder && reply?.power)");
+  expect(earlyReturn).toBeGreaterThan(-1);
+  expect(earlyReturn).toBeGreaterThan(Math.max(...hooks));
 });
