@@ -1,0 +1,23 @@
+import type {Combatant,TargetResolution} from "../types";
+import {applyEffectToCombatant,effectApplyParts,splitAttackSpecs} from "./resolve";
+import {specsToApplyTarget} from "./triggers";
+
+/** 在伤害后的副本上依次挂载已核准的段效果，同次提交保留攻击前的撤回快照。 */
+export function applySegmentEffects(targets:TargetResolution[],changed:Map<string,Combatant>,
+  units:Combatant[],actor:Combatant,activeId:string) {
+  const notes=[];
+  for (const t of targets) for (const s of t.segments??[]) {
+    const {hitSpecs,missSpecs}=splitAttackSpecs(s.effectSpecs??[]);
+    for (const spec of s.hit?hitSpecs:missSpecs) {
+      if (spec.kind!=="ongoing" && spec.kind!=="condition" && spec.kind!=="prone") continue;
+      const before=changed.get(t.cid)??units.find(c=>c.cid===t.cid);
+      if (!before) continue;
+      const effect=specsToApplyTarget(before,[spec],actor.rosterHidden?"隐藏单位":actor.name,
+        {sourceId:actor.cid,activeId});
+      if (!effect) continue;
+      changed.set(t.cid,applyEffectToCombatant(before,effect));
+      notes.push({cid:t.cid,label:s.label,parts:effectApplyParts(effect)});
+    }
+  }
+  return notes;
+}

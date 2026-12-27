@@ -387,6 +387,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
               return {
                 n: gi + 1,
                 label: sp.label,
+                damageType:sp.damageType, effectSpecs:attack.monsterSource ? sp.effectSpecs : undefined,
                 roll: rollVal,
                 attackBonus: sp.attackBonus,
                 modTotal: totalMod,
@@ -565,11 +566,11 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
   // 批 3 · 伤害修正：复用 engine.computeDamage 对每个命中/半伤目标做「类型→抗力/易伤/免疫→虚弱/虚体」结算，
   // 在结算条直接显示「裸伤害 → 实扣」；与 App 实际应用共用同一函数与同一组参数（B1）。
   const effDamage = useMemo<Record<string, { raw: number; eff: number; adj: string[]; type?: string; dmgMod?: number; absorbed?: number }>>(() => {
-    const type = workingAttack.damageType;
     const weakened = attacker.conditions.includes("weakened");
     const noMod = !auto.life.damageMods;
     const out: Record<string, { raw: number; eff: number; adj: string[]; type?: string; dmgMod?: number; absorbed?: number }> = {};
     for (const t of previewTargets) {
+      const type = t.segments?.[0]?.damageType ?? workingAttack.damageType;
       const raw = dmgResults[t.cid] ?? 0;
       const effectDmgMod=byTarget.find(x=>x.cid===t.cid)!.stats.damage.delta;
       const applies = raw > 0 && (t.hit || halfOnMiss);
@@ -584,7 +585,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
         continue;
       }
       const r=sumDamage(packets
-        .map(packet=>computeDamage(target,packet.damageTotal,{type,weakened,noMod,halfAfterMods:packet.halfAfterMods})));
+        .map(packet=>computeDamage(target,packet.damageTotal,{type:packet.damageType ?? type,weakened,noMod,halfAfterMods:packet.halfAfterMods})));
       const adj: string[] = [];
       if (r.immune) adj.push("免疫");
       if (r.resisted > 0) adj.push(`抗性-${r.resisted}`);
@@ -968,7 +969,8 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
                             {sg.crit ? "⚡重击" : sg.fumble ? "✗失手" : sg.hit ? "命中" : "未命中"}
                           </b>
                           {!sg.hit && halfOnMiss && text && <i>失手半伤</i>}
-                          {sg.damage > 0 && <i className="es-settle-seg-dmg">{sg.damage} 伤害</i>}
+                          {sg.damage > 0 && <i className="es-settle-seg-dmg">{sg.damage} {DAMAGE_TYPE_LABEL[sg.damageType as DamageType] ?? sg.damageType}伤害</i>}
+                          {!attacker.rosterHidden && sg.hit && sg.effectSpecs?.map((s,i)=><i key={i}>{s.raw}</i>)}
                         </span>
                       ))}
                     </div>

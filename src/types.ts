@@ -474,6 +474,8 @@ export interface AttackSegment {
   n: number;
   /** 该段引用的攻击名（效果型引用不同威能时显示；同威能多次为 undefined） */
   label?: string;
+  damageType?: string;
+  effectSpecs?: EffectSpec[];
   /** 该段 d20 */
   roll: number;
   attackBonus: number;
@@ -929,6 +931,7 @@ export interface DiceResult {
 
 /** 攻击结算中单个目标的命中判定结果（每个目标独立掷攻击骰） */
 export interface TargetResolution {
+  damageType?: string;
   cid: string;
   name: string;
   hit: boolean;

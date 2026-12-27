@@ -9,6 +9,7 @@ import {inspectDestination,retainedOpportunities,planProtection,type ProtectionC
 import {BranchHistory} from "./battle/BranchHistory";
 import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
 import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
+import { applySegmentEffects } from "./battle/segmentEffects";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
 import MoveStopDialog,{type Waypoint} from "./battle/MoveStopDialog";
 import {countAttempts,leavingOA,left,modeName,moveLimit,nextEntry,onEntry,skipReason,type Journey,type MoveStop} from "./battle/movingAttack";
@@ -4511,6 +4512,10 @@ export default function App() {
       },text=>window.confirm(text),text=>window.alert(text)):undefined;
       if(plan && undoRef.current)undoRef.current.damages=plan.receipts;
       const changed=new Map((plan?.changes??outcomes.map(h=>h.c)).map(c=>[c.cid,c]));
+      for (const {cid,label,parts} of applySegmentEffects(r.targets,changed,combatants,attacker,turnOrder[turnIndex])) {
+        pushTurnLog(responseName(changed.get(cid)!)+" 受【"+label+"】影响："+parts.join("；")+"。","normal","action",attacker.cid,
+          {act:atkKind,power:atkName,targetIds:[cid]});
+      }
       const events:ResponseEvent[]=[];
       for (const h of outcomes) {
         const before=combatants.find(c=>c.cid===h.c.cid);
@@ -4533,9 +4538,10 @@ export default function App() {
       for (const h of outcomes) {
         // 阶段 0 重构：命中伤害文案（含吸收/掷骰注记、伤势推导）由纯函数算出（battle/resolve.hitDamageLogText）
         // B1/B4：附上修正链（裸伤害→类型→抗力/易伤→虚弱/虚体→实扣）与临时生命吸收量
-        const dmgTypeLabel = r.attack.damageType ? DAMAGE_TYPE_LABEL[r.attack.damageType as DamageType] ?? r.attack.damageType : "";
+        const type=h.t.segments?.find(s=>s.damage>0)?.damageType ?? r.attack.damageType;
+        const dmgTypeLabel = type ? DAMAGE_TYPE_LABEL[type as DamageType] ?? type : "";
         pushTurnLog(
-          hitDamageLogText(h.c.rosterHidden ? "隐藏单位" : h.t.name, h.result.actual, h.result.absorbed, h.c, r.damageParts, {
+          hitDamageLogText(h.c.rosterHidden ? "隐藏单位" : h.t.name, h.result.actual, h.result.absorbed, h.c, h.t.segments?.flatMap(s=>s.damageParts) ?? r.damageParts, {
             half: h.half,
             detail: damageDetailText(h.t.damageTotal, h.result, dmgTypeLabel),
           }),
@@ -7551,7 +7557,7 @@ export default function App() {
           onClose={()=>setPendingAttack(null)} onApply={recordManual}/> :
         <AttackDialog
           prior={pendingAttack.review?undefined:replayableAttack(branches,round,pendingAttack.attackerId,
-            pendingAttack.attack.key,pendingAttack.targetIds)}
+            pendingAttack.attack.key,pendingAttack.targetIds,pendingAttack.segmentTargets)}
           responses={pendingAttack.review?undefined:{
             ctx:{combatants:checkCombatants,cols:mapCols,rows:mapRows,obstacles},current:turnOrder[turnIndex],
             enforce:settings.auto.turn.actionBudget,used:pendingAttack.responses,onApply:recordManual,

@@ -285,7 +285,7 @@ function applyCombatantHitDamageFor(
   let current=c;
   const parts:DamageResult[]=[];
   for(const packet of damagePackets(t,c)){
-    const hit=applyCombatantHitDamage(current,packet.damageTotal,halfDamage,{...damageOpts,halfAfterMods:packet.halfAfterMods});
+    const hit=applyCombatantHitDamage(current,packet.damageTotal,halfDamage,{...damageOpts,type:packet.damageType ?? damageOpts?.type,halfAfterMods:packet.halfAfterMods});
     current=hit.next;
     parts.push(hit.result);
   }
@@ -364,8 +364,9 @@ export function resolveCombatantHitDamagesWithFlow(
       trigger: t.hit ? "onHit" : "onMiss",
       steps: packets.map(packet=>{
         const amount=halfDamage(c,packet.damageTotal)??packet.damageTotal;
+        const type=packet.damageType ?? damageOpts?.type;
         return {op:"dealDamage" as const,target:"$target" as const,expr:String(amount),manual:amount,
-          halfAfterMods:packet.halfAfterMods,...(damageOpts?.type?{type:[damageOpts.type]}:{})};
+          halfAfterMods:packet.halfAfterMods,...(type?{type:[type]}:{})};
       }),
     }, { source: attacker.cid, target: c.cid, noMod: damageOpts?.noMod });
     const token = run.world.tokens[c.cid];

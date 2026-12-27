@@ -6,7 +6,7 @@ import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey
 import { DAMAGE_TYPE_ZH } from "./types.ts";
 import { readAura } from "./battle/auraSpec.ts";
 import { completeAuraRange, readStatRule, type AuraReference } from "./battle/statRules.ts";
-import { plainReference } from "./monsterReference.ts";
+import { plainReference, repeatedHit } from "./monsterReference.ts";
 import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
 import { bindAttackResponses } from "./battle/readAttackResponse.ts";
 
@@ -1641,7 +1641,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       {
         const cm = desc.match(/（(?:若\s*)?重击\s*(?:时则为|为|则)\s*([^）)]*?)\s*(?:伤害)?）/);
         if (cm) {
-          const cand = cm[1].replace(/[，。]/g, "").replace(/\s+/g, "").replace(/＋/g, "+").replace(/−|－/g, "-");
+          const cand = cm[1].replace(/点\s*$/, "").replace(/[，。]/g, "").replace(/\s+/g, "").replace(/＋/g, "+").replace(/−|－/g, "-");
           if (DAMAGE_EXPR_RE.test(cand) || /^[+-]?\d+$/.test(cand)) critExpr = cand;
         }
       }
@@ -1778,6 +1778,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
           else multiRefs.push({ name: n, count });
         };
         const cntOf = (t: string): number => {
+          if (t.includes("四")) return 4;
           if (t.includes("三")) return 3;
           if (t.includes("两") || t.includes("二")) return 2;
           const n = parseInt(t, 10);
@@ -1890,7 +1891,11 @@ export function parseCreature(entry: Entry): CombatantStats | null {
   for (const a of stats.attacks) {
     if (!a.multiRefs || a.attack!=null || a.attackVar || a.effectSpecs?.some(e=>e.kind!=="manual")) continue;
     const header=entry.sourceText.slice(a.monsterSource!.start).split("</div>",1)[0].replace(/<[^>]*>|\{\{[^}]*\}\}|\s/g,"");
-    if (!plainReference(a,stats.attacks,header)) {
+    if (repeatedHit(a,stats.attacks,header)) {
+      a.coverage="fully";
+      a.unparsed=undefined;
+      a.effectSpecs=undefined;
+    } else if (!plainReference(a,stats.attacks,header)) {
       a.coverage="manual";
       a.unparsed=[a.effectText];
     }

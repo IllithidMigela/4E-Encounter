@@ -7,6 +7,8 @@ export interface SegStats {
   defense: DefenseKey;
   damageExpr: string;
   critExpr?: string;
+  damageType?: string;
+  effectSpecs?: AttackOption["effectSpecs"];
 }
 export type PlannedAttack = AttackOption & { segRefs?: SegStats[] };
 
@@ -56,7 +58,8 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
     if (found.range !== first.range) sameRange = false;
     for(let i=0; i<ref.count; i++) segRefs.push({
       label:found.name, attackBonus:found.attack!, defense:found.defense,
-      damageExpr:found.damageExpr, critExpr:found.critExpr
+      damageExpr:found.damageExpr, critExpr:found.critExpr,
+      damageType:found.damageType, effectSpecs:found.effectSpecs
     });
   }
   if (!first) return "引用攻击为空。";

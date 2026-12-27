@@ -45,13 +45,15 @@ export function priorAttacks(branches:RollBranch[],actor:string,power:string){
 }
 
 /** 纠正时只沿用同轮、同人、同招、同一组目标的有效原骰。新尝试仍然另掷。 */
-export function replayableAttack(branches:RollBranch[],round:number,actor:string,power:string,targets:string[]){
+export function replayableAttack(branches:RollBranch[],round:number,actor:string,power:string,targets:string[],order?:readonly string[]){
   for(const prior of priorAttacks(branches,actor,power)){
     if(prior.round!==round)continue;
     try {
       const book=recoverAttack(prior.dice);
       const ids=new Set(prior.dice.map(e=>JSON.parse(e.key)).filter(k=>k[0]==="攻击").map(k=>k[1]));
-      if(ids.size===targets.length && targets.every(id=>book.current(JSON.stringify(["攻击",id,1]))))return prior;
+      const slots=order?.length ? order.map((id,i)=>[id,i+1]) : targets.map(id=>[id,1]);
+      if(ids.size===targets.length && targets.every(id=>ids.has(id)) &&
+          slots.every(([id,n])=>book.current(JSON.stringify(["攻击",id,n]))))return prior;
     } catch { /* 损坏的旧分支只可查看 */ }
   }
 }

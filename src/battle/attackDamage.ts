@@ -14,7 +14,7 @@ type Review={key:string; text:string; manual?:boolean}
 function fromFlow(scene:Scene,h:HitDamageOutcome,i:number,before:Combatant):DamageReceipt{
   const {record,damageType}=scene
   const id=JSON.stringify([record.id,i,h.c.cid])
-  const damageTypes=damageTypesOf(damageType)
+  const damageTypes=damageTypesOf(h.t.segments?.find(s=>s.damage>0)?.damageType ?? damageType)
   const single=damageTypes.length===1?damageTypes[0]:undefined
   const type=single==="untyped"?single:single && Object.hasOwn(DAMAGE_TYPE_LABEL,single)?single as DamageType:null
   const packets=h.packets!

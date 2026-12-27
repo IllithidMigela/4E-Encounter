@@ -10,7 +10,7 @@ export function damagePackets(t:TargetResolution, target: Pick<Combatant, "tier"
   return t.segments.flatMap(s=>{
     const value=s.fullDamage!;
     if(value<=0 || (minion && !s.hit))return [];
-    return [{...t,segments:undefined,hit:s.hit,crit:s.crit,fumble:s.fumble,
+    return [{...t,segments:undefined,damageType:s.damageType,hit:s.hit,crit:s.crit,fumble:s.fumble,
       half:!s.hit,halfAfterMods:!s.hit,damageTotal:value}];
   });
 }
