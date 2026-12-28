@@ -84,6 +84,15 @@ export class RollHistory {
     return result;
   }
 
+  /** 同一次检定的两枚候选骰。恢复或重复渲染时沿用原骰及已作的选择。 */
+  either(key:string) {
+    if (!this.current(key)) {
+      this.read(key,"1d20");
+      this.reroll(key,"new","威能的第二枚候选骰");
+    }
+    const events=this.events.filter(e=>e.key===key);
+    return {faces:structuredClone(events.slice(0,2)),selected:events.length>2 ? this.current(key) : undefined};
+  }
   history(){return structuredClone(this.events)}
   current(key:string){const e=this.last.get(key);return e && structuredClone(e)}
   private append(e:Omit<RollEvent,"id"|"parent">){

@@ -1,7 +1,7 @@
 import { parseDiceExpr } from "./dice.ts";
 import type { AttackOption, ConditionKey } from "./types.ts";
 
-// 核对的是一次检定的取值规则。现有怪物卡尚无这个原语，不能用 multiHits 代替。
+// 一次检定的候选骰与多段攻击独立。
 type RollChoice = { count: number; keep: "either" | "higher" | "lower" };
 type Pattern = {
   name: string;

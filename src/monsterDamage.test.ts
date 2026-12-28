@@ -84,6 +84,21 @@ it("重伤来源、目标和持续数值分别判断，替换不会叠加",()=>{
   t.hp=50;
   expect(strike(bite,a,t).expr).toBe("1d10+10");
 });
+it.each([["罗刹妖弓箭手","基本远程：长弓（武器）"],["罗刹妖战士","长剑（武器）"]])("%s 任选同一次检定的较低骰面", (name,power)=>{
+  const p=original("MM",name,power);
+  expect(p.attackRoll).toEqual({count:2,keep:"either"});
+  expect(p.multiHits).toBeUndefined();
+  const values=[0.95,0.05];
+  const dice=new RollHistory(()=>values.shift()!);
+  const key=JSON.stringify(["攻击","t",1]);
+  const {faces,selected}=dice.either(key);
+  expect(selected).toBeUndefined();
+  expect(faces.map(f=>f.total)).toEqual([20,2]);
+  dice.selectFace(key,faces[1].id,"选第二枚");
+  const restored=recoverAttack(dice.history()).either(key);
+  expect(restored.faces).toEqual(faces);
+  expect(restored.selected?.total).toBe(2);
+});
 it("重击范围、附加伤害和歧义保留边界",()=>{
   expect(original("MM","巴洛炎魔","枭首斩（闪电，武器）").criticalFrom).toBe(15);
   expect(original("MM2","地亚空地震先锋","战镐（雷鸣，武器）").coverage).toBe("partial");

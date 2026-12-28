@@ -431,6 +431,7 @@ export interface AttackOption {
   critExpr?: string;
   rollCritical?: boolean;
   criticalFrom?: number;
+  attackRoll?: {count:2;keep:"either"};
   damageReplacement?: { ifState:HitState; expr:string };
   /** 命中效果/特性说明（整段原文，用于展示与效果型威能） */
   effectText: string;

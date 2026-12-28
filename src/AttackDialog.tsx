@@ -366,7 +366,9 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
     const maxHits = workingAttack.multiHits ?? 1;
     const seg: Record<string, TargetRoll[]> = {};
     const roll = (cid:string,i:number) => {
-      const d = initialFace(attackKey(cid,i+1));
+      const key=attackKey(cid,i+1);
+      const d = A.roll && workingAttack.attackRoll?.keep==="either"
+        ? book.either(key).selected?.total : initialFace(key);
       if (d === undefined) return;
       const face = {roll:d,isCrit:d===20,isFumble:d===1};
       if (i===0) r[cid]=face;
@@ -907,6 +909,19 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
 
         {attack.primary?.onHit && <div>命中后对主目标周围 {attack.primary.onHit.radius} 格内的其他敌人进行次攻击。</div>}
         {attack.secondaryOf && <div>次攻击沿用主段费用。取消后请 DM 手动处理，撤回时先撤次段。</div>}
+        {A.roll && workingAttack.attackRoll?.keep==="either" && targets.filter(c=>checked.has(c.cid)).map(c=>{
+          const key=attackKey(c.cid);
+          const faces=audit.filter(e=>e.key===key).slice(0,2);
+          return <div key={c.cid} className="es-settle-actions-left" role="group" aria-label={c.name+"攻击骰择一"}>
+            <strong>{c.name} · 任选一枚攻击骰</strong>
+            {faces.map((face,i)=><button key={face.id}
+              className={"es-settle-manual"+(book.current(key)?.selectedFrom===face.id?" on":"")}
+              aria-pressed={book.current(key)?.selectedFrom===face.id}
+              onClick={()=>displayFace(c.cid,1,book.selectFace(key,face.id,"威能任选一枚攻击骰").total)}>
+              第 {i+1} 枚 · {face.total}
+            </button>)}
+          </div>;
+        })}
         {/* 效果型威能：直接显示语义化效果列表 */}
         {isEffect && (
           <div className="es-settle-effect">
@@ -1144,7 +1159,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
                   ? "无勾选目标"
                   : `应用效果（${effCount} 个目标）`
                 : incomplete || targetResults.length === 0
-                  ? invalidSlots ? "原攻击段号缺失或冲突，请中止原动作" : missingAmount ? "待填伤害（非负整数）" : "待填骰值"
+                  ? invalidSlots ? "原攻击段号缺失或冲突，请中止原动作" : missingAmount ? "待填伤害（非负整数）" : A.roll && workingAttack.attackRoll ? "请选择攻击骰" : "待填骰值"
                   : hitTargets.length > 0 && dmgInvalid
                     ? `应用（伤害手动 · ${hitTargets.length}/${targetResults.length} 命中）`
                     : `应用（${previewTotal != null && previewTotal > 0 ? `${previewTotal} 伤害 · ` : ""}${hitTargets.length}/${targetResults.length} 命中）`}

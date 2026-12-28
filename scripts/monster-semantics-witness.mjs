@@ -48,7 +48,7 @@ try {
         name:'怪物语义.enc.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))})
       await token(0).waitFor({timeout:30000})
       const before=await snapshot()
-      let first
+      let first, pair, chosen
       for(const replay of [false,true]){
         await token(0).click()
         await page.locator('.estk-phead').filter({has:page.getByText(power,{exact:true})}).locator('.estk-attack').click()
@@ -61,19 +61,38 @@ try {
           const apply=page.locator('.es-settle-apply')
           await apply.waitFor()
           if(replay)await click('沿用撤回骰值')
-          else {
+          else if(attack.attackRoll){
+            assert(await apply.isDisabled())
+            const group=page.getByRole('group',{name:'木靶攻击骰择一'})
+            const buttons=group.getByRole('button')
+            pair=(await buttons.allTextContents()).map(s=>Number(s.split('·')[1]))
+            assert.equal(pair.length,2)
+            chosen=face==='low'?Math.min(...pair):Math.max(...pair)
+            await buttons.nth(pair.indexOf(chosen)).click()
+          } else {
             await click('调整')
             const field=page.locator('input[placeholder="1–20"]').first()
             await field.fill(String(face))
             await field.press('Enter')
           }
           rolls=await page.locator('.es-settle-row').allInnerTexts()
+          if(attack.attackRoll){
+            const group=page.getByRole('group',{name:'木靶攻击骰择一'})
+            assert.deepEqual((await group.getByRole('button').allTextContents()).map(s=>Number(s.split('·')[1])),pair)
+            assert.equal(Number((await group.locator('[aria-pressed=true]').innerText()).split('·')[1]),chosen)
+            assert.equal(rolls.length,1)
+            console.log(power,pair,chosen)
+          }
           await apply.click()
           if(power==='镰爪')await click('取消此条') // 不发动独立的弹跳步反应
           await apply.waitFor({state:'hidden'})
         }
         const after=await snapshot()
-        verify(...after)
+        if(attack.attackRoll){
+          const hit=chosen!==1 && chosen+attack.attack>=30
+          assert.equal(after[1].hp<100,hit)
+          assert.equal(after[1].conditions.includes('marked'),hit && !!attack.effectSpecs?.length)
+        }else verify(...after)
         if(replay)assert.deepEqual(after,first)
         else {
           console.log(power,face,rolls,JSON.stringify(after.slice(0,2)))
@@ -89,6 +108,8 @@ try {
       throw e
     } finally {await page.close()}
   }
+  await run('MM','罗刹妖弓箭手','基本远程：长弓（武器）','low',null,(_,t)=>{t.pos.x=7})
+  await run('MM','罗刹妖战士','长剑（武器）','high',null)
   const prone=(_,t)=>{t.conditions=['prone']}
   await run('MM2','镰爪龙兽','镰爪',16,(_,t)=>{
     assert(t.hp>=87 && t.hp<=94 && t.conditions.includes('prone') && !t.ongoingDamage?.length)

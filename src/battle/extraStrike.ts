@@ -59,7 +59,7 @@ export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,act
   if (("rule" in match && match.rule.limit==="recharge") || ("stop" in match?[ref]:[ref,power]).some(p=>freqKindOf(p.freq)==="recharge"))
     return {reason:"缺少可靠的充能骰值"};
   const type=parseRange(ref.range).type;
-  if (power.usageReview || ref.usageReview || ref.multiHits || ref.multiRefs || ref.primary || ref.secondaryOf ||
+  if (power.usageReview || ref.usageReview || ref.attackRoll || ref.multiHits || ref.multiRefs || ref.primary || ref.secondaryOf ||
       ref.second || ref.trigger || ref.triggerAction || ref.attackVar || ref.miss || ref.halfDamageOnMiss ||
       (ref.critExpr && !parseDiceExpr(ref.critExpr)) || ref.conditionalBasic || ref.coverage==="partial" || ref.coverage==="manual" ||
       !["melee","ranged"].includes(type) || /所有|每个|或|两个|多个|范围内/.test(ref.target) ||
@@ -121,7 +121,7 @@ export function strike(scene:ExtraScene,field:Field,parent:PowerRecord,match:Str
     {cols,rows,obstacles,combatants:view,noDamageMods:scene.noMod},
     {d20:()=>value("攻击","1d20",input?.d20),damage:expr=>value("伤害",expr,input?.damage)}).results;
   const rolls=saved??book.history().map(e=>({...e,reactionKey:key}));
-  if (rolls.length!==(r.hit&&!r.crit?2:1) || rolls[0].key!=="攻击" || (rolls[1] && rolls[1].key!=="伤害"))
+  if (rolls.length!==(r.hit && (!r.crit || ref.rollCritical && ref.critExpr) ? 2 : 1) || rolls[0].key!=="攻击" || (rolls[1] && rolls[1].key!=="伤害"))
     throw Error("额外攻击骰值与检定不一致");
   const damageTotal=r.hit?Math.max(0,r.rawDamage!+("stop" in match?match.bonus:0)):0;
   const t:TargetResolution={cid:target,name:before.name,hit:r.hit,crit:r.crit,fumble:r.fumble,roll:r.d20,

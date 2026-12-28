@@ -1905,8 +1905,19 @@ export function parseCreature(entry: Entry): CombatantStats | null {
   bindMovingAttacks(stats.attacks,entry.name,entry.sourceText,CONDITION_ZH);
   bindAttackResponses(stats.attacks,entry.name,html);
   for (const power of stats.attacks) {
+    if (power.attack!==null && !power.multiHits && !power.multiRefs && power.target==="一个生物" &&
+        /（该[^，。；（）]+进行两次攻击骰并使用任一结果）/.test(power.effectText.replace(/\s/g,""))) {
+      power.attackRoll={count:2,keep:"either"};
+      for (const spec of power.effectSpecs??[]) {
+        if (spec.kind==="mark" && spec.when==="hit" && /标记目标直到该.+下回合结束/.test(spec.raw)) {
+          spec.kind="condition";
+          spec.onResolve=true;
+          spec.untilSourceEnd=true;
+        }
+      }
+    }
     const choice=readDamageChoice(power,entry.name);
-    reviewMonsterCoverage(power,undefined,choice);
+    reviewMonsterCoverage(power,power.attackRoll,choice);
   }
   const regen = cardRegeneration(stats.attacks);
   if (regen) stats.regeneration = regen;
