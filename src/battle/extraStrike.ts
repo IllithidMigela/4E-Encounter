@@ -1,5 +1,6 @@
 import {parseDiceExpr} from "../dice";
-import {fmtMod,freqKindOf,isDead,parseRange} from "../engine";
+import {fmtMod,freqKindOf,isDead,parseRange,tokenDistance} from "../engine";
+import {checkRequirements} from "./monsterAttack";
 import {RollHistory,type RollEvent} from "../rollHistory";
 import {DEFENSE_LABEL,isObjectCid,type AttackOption,type Combatant,type TargetResolution} from "../types";
 import {originalAttackDamage,prepareAttackDamage} from "./attackDamage";
@@ -56,6 +57,9 @@ export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,act
   if (holder.attacks.filter(a=>a.key===power.key).length!==1 || refs.length!==1 ||
       ref===power || ref.attack==null || !Number.isSafeInteger(ref.attack) || ref.attackVar)
     return {reason:"同卡攻击缺失、重名或攻值不确定"};
+  const {unmet,unknown}=checkRequirements(holder,ref);
+  if (unmet.length || unknown.length || ref.charge || ref.otherDamage || ref.criticalReview)
+    return {reason:"引用攻击的前提、移动、另选目标或重击需人工核对"};
   if (("rule" in match && match.rule.limit==="recharge") || ("stop" in match?[ref]:[ref,power]).some(p=>freqKindOf(p.freq)==="recharge"))
     return {reason:"缺少可靠的充能骰值"};
   const type=parseRange(ref.range).type;
@@ -75,8 +79,9 @@ export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,act
   if (!cost) return;
   const source="source" in event ? event.source : undefined;
   if (attack.target==="source" && (!source || !field.has(source))) return {reason:"无法确认致伤者"};
+  const range=weaponRange(ref);
   const targets=[...field.values()].filter(t=>{
-    if (isObjectCid(t.cid) || isDead(t) || t.hp<=0 || !t.pos || recheckAttack(ref.range,holder,t,scene.walls)) return false;
+    if (isObjectCid(t.cid) || isDead(t) || t.hp<=0 || !t.pos || recheckAttack(range?.maximum??ref.range,holder,t,scene.walls)) return false;
     if ("stop" in match && match.stop.journey.target && t.cid!==match.stop.journey.target) return false;
     if ("stop" in match && match.stop.journey.entries && t.cid!==event.cid) return false;
     const relation=relationOf(holder,t,field);
@@ -90,6 +95,12 @@ export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,act
   // 先核准原招的完整性，避免引用附效掩盖原攻击未解析的效果栏。
   const added="stop" in match?match.attack.effectSpecs:undefined;
   return {ref:added?.length?{...ref,effectSpecs:[...specs,...added]}:ref,cost,targets,prelude};
+}
+
+/** 怪物引用武器的近、远两档。保留原文供记录和恢复时重新校验。 */
+function weaponRange(ref:AttackOption) {
+  const m=ref.monsterSource && /^(?:射程|远程)\s*(\d+)\s*\/\s*(\d+)$/.exec(ref.range);
+  if (m && +m[1]>0 && +m[2]>+m[1]) return {normal:+m[1],maximum:"远程"+m[2]};
 }
 
 export function rollIdentity(parent:PowerRecord,match:StrikeMatch,target:string,step:string,index:number) {
@@ -118,7 +129,10 @@ export function strike(scene:ExtraScene,field:Field,parent:PowerRecord,match:Str
     if (manual!=null) return (name==="攻击"?book.input(name,manual):book.amount(name,manual,"DM 手填伤害")).total;
     return book.read(name,expr)!.total;
   }
-  const [r]=settleOABatch([{enemyCid:holder.cid,power:ref,fromCell:holder.pos!,atIndex:0}],victim,
+  const range=weaponRange(ref);
+  const far=range && tokenDistance(holder.pos!,holder.size,victim.pos!,victim.size)>range.normal;
+  const power=far?{...ref,attack:ref.attack!-2}:ref;
+  const [r]=settleOABatch([{enemyCid:holder.cid,power,fromCell:holder.pos!,atIndex:0}],victim,
     {cols,rows,obstacles,combatants:view,noDamageMods:scene.noMod},
     {d20:()=>value("攻击","1d20",input?.d20),damage:expr=>value("伤害",expr,input?.damage)}).results;
   const rolls=saved??book.history().map(e=>({...e,reactionKey:key}));
@@ -154,7 +168,7 @@ export function strike(scene:ExtraScene,field:Field,parent:PowerRecord,match:Str
   if (changes) field.set(target,applyEffectToCombatant(after,changes));
   const amount=outcome?.result.actual??0;
   const result=r.crit?"重击":r.hit?"命中":"未命中";
-  const text="d20 "+r.d20+fmtMod(r.attackBonus)+"="+r.total+" 对 "+DEFENSE_LABEL[ref.defense]+" "+r.defense+
+  const text=(far?"远射程 -2 · ":"")+"d20 "+r.d20+fmtMod(r.attackBonus)+"="+r.total+" 对 "+DEFENSE_LABEL[ref.defense]+" "+r.defense+
     "，"+result+"，伤害 "+amount+"，HP "+before.hp+" → "+after.hp+
     (outcome?.result.absorbed?"（临时生命吸收 "+outcome.result.absorbed+"）":"");
   return {events,rolls,receipts:plan.receipts,text,hit:r.hit,damage:amount,reviews};

@@ -85,7 +85,8 @@ export interface OAResult {
 
 /** 借机威能选择：优先 kind=immediate 且 trigger 含「借机」条目；回退近战基本攻击；无 → null（DM 裁决）。 */
 export function oaPowerOf(c: Pick<Combatant, "attacks">): AttackOption | null {
-  const attacks = (c.attacks ?? []).filter(a=>!a.triggerAction && !a.usageReview);
+  const attacks = (c.attacks ?? []).filter(a=>!a.triggerAction && !a.usageReview &&
+    !a.charge && !a.requirements?.length && !a.criticalReview);
   const imm = attacks.find((a) => a.kind === "immediate" && (a.trigger ?? "").includes("借机") && a.attack !== null);
   if (imm) return imm;
   // 回退：射程最近战、有攻加的威能（视作基本攻击）；射程大的优先
@@ -106,7 +107,8 @@ function opportunityPower(e:Combatant, reach:number, pos:Point, size:number) {
   const distance=tokenDistance(e.pos!,e.size,pos,size);
   return e.attacks.find(a=>{
     const source=a.monsterSource;
-    return source && e.rawText?.slice(source.start,source.end).split("</div>",1)[0].includes("{{$:/dnd/images/meleebasic}}") &&
+    return source && !a.charge && !a.requirements?.length && !a.criticalReview &&
+      e.rawText?.slice(source.start,source.end).split("</div>",1)[0].includes("{{$:/dnd/images/meleebasic}}") &&
       a.kind==="standard" && a.freq==="随意" && !a.trigger && !a.triggerAction && !a.usageReview && !a.roundLimit &&
       a.attack!=null && Number(/^近战\s*(\d+)$/.exec(a.range)?.[1])>=distance;
   }) ?? null;
@@ -332,6 +334,7 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
       case "ongoing":
         if ((s.value ?? 0) > 0) {
           out.ongoingDamage = { value: s.value!, saveOn: s.saveOn ?? "end", ...(s.type ? { type: s.type } : {}),
+            ...(s.linkedCondition ? {linkedCondition:s.linkedCondition,sourceId:turn?.sourceId} : {}),
             ...(s.failures ? {failures:s.failures,sourceId:turn?.sourceId} : {}) };
           has = true;
         }

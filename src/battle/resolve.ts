@@ -7,7 +7,7 @@ import {damagePackets,sumDamage} from "./damagePackets";
 import type { AttackKind, Combatant, ConditionKey, DamageType, EffectApplyTarget, EffectSpec, OngoingDamage, TargetResolution } from "../types";
 import { DAMAGE_TYPE_LABEL, CONDITION_LABEL } from "../types";
 import type { DamageOpts, DamageResult } from "../engine";
-import { addOngoingDamage, dealDamage, dealDamageDetailed, fmtMod, heal, isDead, mergeDeadline, removeSavedCondition, setTempHp, syncBloodied, syncDying } from "../engine";
+import { addOngoingDamage, clearLinkedCondition, dealDamage, dealDamageDetailed, fmtMod, heal, isDead, mergeDeadline, removeSavedCondition, setTempHp, syncBloodied, syncDying } from "../engine";
 import { saveModOf } from "./conditionRules";
 import { effectStatus, sameAuraEffect, withAuraEffects } from "./auraStatus";
 import { executeWorkflow } from "../flow/runtime";
@@ -155,6 +155,7 @@ export function effectApplyParts(t: EffectApplyTarget): string[] {
         .join("、"),
     );
   if (t.ongoingDamage) {
+    if (t.ongoingDamage.linkedCondition) parts.push(CONDITION_LABEL[t.ongoingDamage.linkedCondition]+"（与持续伤害共同豁免）");
     const t0 = t.ongoingDamage.type ? DAMAGE_TYPE_LABEL[t.ongoingDamage.type as DamageType] ?? t.ongoingDamage.type : "";
     parts.push(`持续${t0}伤害 ${t.ongoingDamage.value}（${t.ongoingDamage.saveOn === "start" ? "回合开始豁免" : "豁免终止"}）`);
   }
@@ -525,6 +526,7 @@ export function rollSavesAtTurnEnd(
     else kept.push(v);
   }
   const next = success > 0 ? { ...c, ongoingDamage: kept } : c;
+  for (const od of c.ongoingDamage??[]) if (od.linkedCondition && !kept.includes(od)) clearLinkedCondition(next,od);
   return { next, success, rolls };
 }
 

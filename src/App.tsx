@@ -11,6 +11,7 @@ import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
 import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
 import { isBloodied } from "./core/rules/hp";
 import { applySegmentEffects } from "./battle/segmentEffects";
+import {chargeDefense,checkRequirements,otherDamageTargets,replacementCharge} from "./battle/monsterAttack";
 import { grantedOptions, grantedSlide, recipients, type PendingGrant } from "./battle/grantedAction";
 import { ongoingSave } from "./battle/ongoingSave";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
@@ -2022,8 +2023,19 @@ export default function App() {
       const obj = fresh?.id === id ? fresh : objects[id];
       return obj ? {pos:{x:obj.x,y:obj.y},size:1} : combatants.find(c=>c.cid===id);
     }),[combatants,objects]);
+  const confirmRequirements=useCallback((actor:Combatant,power:AttackOption)=>{
+    const {unknown,unmet}=checkRequirements(actor,power);
+    if (unmet.length) return false;
+    return !unknown.length || window.confirm(actor.rosterHidden?"请 DM 核对隐藏卡片，确认当前满足发动前提。":
+      "请 DM 确认使用者当前满足以下前提\n"+unknown.join("\n"));
+  },[]);
   const settleAttack = useCallback(
     (attacker: Combatant, attack: AttackOption, targetIds: string[], rangeText: string, anchorOverride?: Point, footprint?:Set<string>) => {
+      if (attack.key!=="es-act-charge" && !confirmRequirements(attacker,attack)) {
+        pushLog("发动前提未满足或未经确认，取消攻击。","warn");
+        setAim(null);
+        return;
+      }
       const segmentTargets = aimTargetSpec(attack).perSegment ? targetIds : undefined;
       if (segmentTargets) {
         if (segmentTargets.length !== attack.multiHits) {
@@ -2044,7 +2056,7 @@ export default function App() {
       setAimSel([]);
       setAimArea(null);
     },
-    [coverForTargets, flankForTargets, concealForTargets, pushLog],
+    [coverForTargets, flankForTargets, concealForTargets, pushLog,confirmRequirements],
   );
 
   // 多目标（近战/远程 / 选择性近程区域）确认：在 min≤已选<max 时由确认按钮触发
@@ -2212,9 +2224,20 @@ export default function App() {
           }
           const pay=paySlot(attacker,"standard");
           if(!pay){pushLog("冲锋需要标准动作。","warn");return;}
+          if (!confirmRequirements(attacker,aim.attack)) {
+            pushLog("冲锋攻击的前提未满足或未经确认。","warn");return;
+          }
+          const original=aim.attack.charge && attacker.attacks.find(p=>p.key===aim.attack.charge?.powerKey);
+          const payment=original && powerPayment(original,attacker.powerUses,round);
+          if (aim.attack.charge && (!original || !payment || payment.status!=="accepted" ||
+              !replacementCharge(original,attacker.attacks))) {
+            pushLog("冲锋威能已失效或次数已用尽。","warn");return;
+          }
           const actionBudget={...pay,standard:false,move:false,minor:false};
           beginUndo(round,attacker.cid,attacker.name+" 冲锋 "+target.name);
           snapBefore(attacker.cid);
+          if (payment?.status==="accepted" && payment.charges.length)
+            patchCombatant(attacker.cid,c=>({...c,powerUses:paidUses(c.powerUses,payment)}));
           writeEconomy(attacker.cid,{actionBudget});
           setAim(null);
           moveSessionRef.current={mover:{...attacker,actionBudget},remaining:cp.path,traveled:[],startPos:attacker.pos,
@@ -3411,7 +3434,7 @@ export default function App() {
         if(!target || isDead(target) || !reach?.ok || reach.losBlocked){
           pushLog("冲锋目标已失效或不在触及范围，取消攻击。","warn");return;
         }
-        settleAttack(mover,attack,[targetId],"冲锋 · 攻击骰 +1，本回合仅余自由动作");
+        settleAttack(mover,attack,[targetId],attack.charge?"冲锋 · 使用原文替代攻击，本回合仅余自由动作":"冲锋 · 攻击骰 +1，本回合仅余自由动作");
       }
     },
     [commitUndo, pushTurnLog,combatants,obstacles,pushLog,settleAttack],
@@ -4569,8 +4592,15 @@ export default function App() {
         ...(checkCombatants.find(c=>c.cid===attacker.cid)?.conditions.includes("weakened") ? { weakened: true } : {}),
         ...(settings.auto.life.damageMods ? {} : { noMod: true }),
       };
+      const extra=otherDamageTargets(r.attack,attacker,r.targets,combatants,obstacles,(choices,value)=>{
+        const names=choices.map(c=>responseName(c)+" ("+(c.pos!.x+1)+","+(c.pos!.y+1)+")");
+        const id=choices.find((_,i)=>window.confirm("选择 "+names[i]+" 承受 "+value+" 点伤害？\n"+
+          (i+1<names.length?"取消可查看下一个目标。剩余候选为 "+names.slice(i+1).join("、"):"取消则交 DM 手动处理。")))?.cid;
+        if (!id) pushLog("另一个目标的 "+value+" 点伤害未结算，请 DM 裁决。","warn");
+        return id;
+      });
       const { outcomes, trace: flowTrace } = resolveCombatantHitDamagesWithFlow(
-        r.targets.filter((t) => !isObjectCid(t.cid)),
+        [...r.targets.filter((t) => !isObjectCid(t.cid)),...extra],
         (cid) => combatants.find((x) => x.cid === cid),
         masterHalfDamage,
         attacker,
@@ -4610,7 +4640,7 @@ export default function App() {
         const type=h.t.segments?.find(s=>s.damage>0)?.damageType ?? r.attack.damageType;
         const dmgTypeLabel = type ? DAMAGE_TYPE_LABEL[type as DamageType] ?? type : "";
         pushTurnLog(
-          hitDamageLogText(h.c.rosterHidden ? "隐藏单位" : h.t.name, h.result.actual, h.result.absorbed, h.c, h.t.segments?.flatMap(s=>s.damageParts) ?? r.damageParts, {
+          hitDamageLogText(h.c.rosterHidden ? "隐藏单位" : h.t.name, h.result.actual, h.result.absorbed, h.c, extra.includes(h.t)?[]:h.t.segments?.flatMap(s=>s.damageParts) ?? r.damageParts, {
             half: h.half,
             detail: damageDetailText(h.t.damageTotal, h.result, dmgTypeLabel),
           }),
@@ -4665,6 +4695,11 @@ export default function App() {
       return;
     }
     const actor = combatants.find(c => c.cid === job.actor);
+    if (actor && checkRequirements(actor,job.attack.attack).unmet.length) {
+      pushLog("借机后发动前提已不满足，原威能中止。","warn");
+      resolveAttackBody(job.attack,true);
+      return;
+    }
     if(actor && !paymentIntact(record,actor,job.attack.attack.key)){
       pushLog("原威能的扣次记录已变化，停止结算，请 DM 核对。","warn");
       resolveAttackBody(job.attack,true);
@@ -4849,6 +4884,10 @@ export default function App() {
       if(!response)setPendingAttack(null);
       return;
     }
+    if (checkRequirements(actor,attack).unmet.length || (response && !confirmRequirements(actor,attack))) {
+      pushLog("发动前提未满足或未经确认，未扣费。","warn");
+      return;
+    }
     if(response && !manual){
       const reason=responseUnavailable(response,actor,settings.auto.turn.actionBudget,pendingAttack.responses);
       if(reason){pushLog(actor.name+" · "+response.name+"："+reason,"warn");return;}
@@ -4965,6 +5004,15 @@ export default function App() {
         setPendingAttack(null);
         return;
       }
+      if (checkRequirements(attacker,r.attack).unmet.length) {
+        pushLog("发动前提未满足或未经确认，取消攻击。","warn");
+        if (pendingAttack.review) resolveAttackBody(pendingAttack.review,true);
+        else setPendingAttack(null);
+        return;
+      }
+      if (r.attack.criticalReview && r.targets.some(t=>t.crit) &&
+          !window.confirm("重击骰式有歧义，未自动替换。请核对原文和面板伤害后确认，取消可返回修正。\n"+
+            (attacker.rosterHidden?"请 DM 核对隐藏卡片。":r.attack.criticalReview))) return;
       if (r.attack.requiresBloodied && !isBloodied(attacker) && !pendingAttack.review) {
         pushLog("重伤前提已不满足，未扣费。","warn");
         setPendingAttack(null);
@@ -5534,6 +5582,11 @@ export default function App() {
         review(entry.reason);
         return;
       }
+      const {unmet}=checkRequirements(attacker,attack);
+      if (unmet.length) {
+        review("发动前提未满足，使用者必须"+unmet.join("、")+"。");
+        return;
+      }
       if (attack.requiresBloodied && !isBloodied(attacker)) {
         review("发动前提未满足，使用者必须处于重伤。");
         return;
@@ -5721,6 +5774,11 @@ export default function App() {
           pushLog(`【${attack.name}】进入强制移动：点要移动的目标棋子，再点其直线合法落点（可逐个移多个）；完成后点「结算效果」。`, "normal");
         }
         return;
+      }
+      if (attack.charge) {
+        const replacement=replacementCharge(attack,attacker.attacks);
+        if (!replacement) {review("无法唯一确定冲锋替代攻击。");return;}
+        attack=replacement;
       }
       setAim({ attackerId, attack });
       setPendingEffect(null);
@@ -7763,7 +7821,8 @@ export default function App() {
             .map((p) => `${p.enemyCid}@${p.fromCell.x},${p.fromCell.y}#${p.atIndex}`)
             .join(";")}`}
           kind={pendingOA.kind}
-          mover={checkCombatants === combatants ? pendingOA.mover : checkCombatants.find(c=>c.cid===pendingOA.mover.cid) ?? pendingOA.mover}
+          mover={chargeDefense(checkCombatants === combatants ? pendingOA.mover : checkCombatants.find(c=>c.cid===pendingOA.mover.cid) ?? pendingOA.mover,
+            pendingOA.kind==="move"?moveSessionRef.current?.charge?.attack:undefined)}
           provokers={pendingOA.provokers}
           ctx={{ combatants:checkCombatants, cols: mapCols, rows: mapRows, obstacles,noDamageMods:!settings.auto.life.damageMods }}
           autoResolve={settings.auto.trigger.oppResolve}

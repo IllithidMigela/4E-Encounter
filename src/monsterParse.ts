@@ -1528,6 +1528,10 @@ export function parseCreature(entry: Entry): CombatantStats | null {
     const text = stripTags(m[1]);
     if (!text) continue;
 
+    const gear=/^装备[：:]\s*(.+)$/.exec(text);
+    if (gear) stats.equippedItems=gear[1].replace(/。$/,"").split(/[，,、；;]/).map(s=>s.trim());
+    const form=/^当前形态[：:]\s*(.+?)。?$/.exec(text);
+    if (form) stats.currentForm=form[1];
     let mm = text.match(/生命值\s*([\d,]+)/);
     if (mm) {
       stats.maxHp = parseInt(mm[1].replace(/,/g, ""), 10);
@@ -1880,7 +1884,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       };
       const basic=/^\s*\{\{\$:\/dnd\/images\/(melee|ranged)basic\}\}/.exec(headerHtml);
       if (basic) opt.basicMode=basic[1]==="melee"?"melee":"ranged";
-      readCritical(opt,DEFENSE_MAP);
+      readCritical(opt,DEFENSE_MAP,entry.name,CONDITION_ZH);
       readGrant(opt,entry.name);
       readDirections(opt,entry.name);
       readFixedTrait(opt, stripTags(headerHtml).replace(/^(?:\{\{[^}]*\}\}\s*)+/, ""), entry.name);

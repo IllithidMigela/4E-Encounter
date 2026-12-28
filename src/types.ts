@@ -193,6 +193,8 @@ export type HitState = { subject:"source"|"target"; condition:ConditionKey|"bloo
 export type Prohibition = "concealment" | "shift" | "stand" | "teleport";
 
 export interface EffectSpec {
+  /** 与本条持续伤害共掷一次豁免。 */
+  linkedCondition?: ConditionKey;
   failures?: SaveFailure[];
   /** 随攻击结果提交，和伤害共用撤回记录。 */
   onResolve?: boolean;
@@ -434,6 +436,12 @@ export interface AttackOption {
   opportunityReach?: number;
   powerEffects?: import("./battle/powerEffects").PowerEffects;
   chargeRush?: boolean;
+  /** 原威能支付费用，移动结束后用本段替代基本攻击。 */
+  charge?: {powerKey:string; defMods:Partial<Record<DefenseKey,number>>};
+  requirements?: {kind:"equipment"|"form"; name:string}[];
+  criticalReview?: string;
+  /** 命中后另选一个生物，只结算伤害。 */
+  otherDamage?: {origin:"actor"|"target"; relation:"enemy"|"ally"; distance:number; value:number};
   conditionalBasic?: {advAttack:number;advDamage:number;bloodiedDamage:number};
   key: string;
   name: string;
@@ -592,6 +600,9 @@ export type BattleActionKind = "basic" | "run" | "stand" | "prone" | "defend" | 
 
 /** 与战斗相关的静态属性（怪物/角色通用） */
 export interface CombatantStats {
+  /** 怪物当前装备与形态。缺省表示未知，空列表表示未装备。 */
+  equippedItems?: string[];
+  currentForm?: string;
   /** 卡片固定再生作为初值，入场后允许 DM 修改（负数表示扣血）。 */
   regeneration?: number;
   kind: Team;

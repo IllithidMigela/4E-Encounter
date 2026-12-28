@@ -480,17 +480,43 @@ export function dealDamage(c: Combatant, amount: number, opts?: DamageOpts): num
   return dealDamageDetailed(c, amount, opts).dealt;
 }
 
+export const ongoingGroup=(od:OngoingDamage)=>JSON.stringify(["ongoing",od.sourceId,od.type]);
+
+/** 只移除与本条持续伤害绑定的期限，不影响其他来源的同名状态。 */
+export function clearLinkedCondition(c:Combatant,od:OngoingDamage) {
+  const key=od.linkedCondition;
+  if (!key || !c.condUntil?.[key]) return;
+  const entries=deadlineList(c.condUntil[key]!);
+  const remaining=entries.filter(d=>d.saveGroup!==ongoingGroup(od));
+  if (remaining.length===entries.length) return;
+  c.condUntil={...c.condUntil};
+  if (remaining.length) c.condUntil[key]=packDeadlines(remaining);
+  else {
+    delete c.condUntil[key];
+    c.conditions=c.conditions.filter(k=>k!==key);
+  }
+}
+
 /** 追加持续伤害：同类型取最高（不同类型各自生效）；saveOn 缺省 end（豁免终止） */
 export function addOngoingDamage(c: Combatant, od: OngoingDamage): void {
   const list = [...(c.ongoingDamage ?? [])];
   const typeKey = normalizeDamageType(od.type) ?? "none";
   const idx = list.findIndex((x) => (normalizeDamageType(x.type) ?? "none") === typeKey);
   if (idx >= 0) {
-    if (od.value > list[idx].value) list[idx] = { ...od, type: list[idx].type };
+    if (od.value < list[idx].value || (od.value===list[idx].value && (!od.linkedCondition || list[idx].linkedCondition))) return;
+    clearLinkedCondition(c,list[idx]);
+    od = list[idx] = { ...od, type: list[idx].type };
   } else {
     list.push({ ...od, saveOn: od.saveOn ?? "end" });
   }
   c.ongoingDamage = list;
+  const key=od.linkedCondition;
+  if (key) {
+    const old=c.conditions.includes(key)?c.condUntil?.[key]??{at:"end",manualRemoval:true} as const:undefined;
+    if (!old) c.conditions=[...c.conditions,key];
+    c.condUntil={...c.condUntil,[key]:mergeDeadline(old,{at:od.saveOn,manualRemoval:true,
+      appliedBy:od.sourceId,saveGroup:ongoingGroup(od),dur:"与持续伤害共同豁免终止"})};
+  }
 }
 
 // ---------- 批 6d：灵气状态（auraCondition）到期管理 ----------
@@ -545,10 +571,12 @@ function packDeadlines([first, ...parallel]: ReturnType<typeof deadlineList>): D
 export function mergeDeadline(old: Deadline | undefined, incoming: Deadline): Deadline {
   if (!old) return incoming;
   const previous = deadlineList(old);
+  if (incoming.saveGroup)
+    return packDeadlines([...previous.filter(d=>d.saveGroup!==incoming.saveGroup),incoming])!;
   if (incoming.untilSourceEnd) {
     return packDeadlines([...previous.filter(d => !d.untilSourceEnd || d.source !== incoming.source), incoming])!;
   }
-  const fixed = previous.filter(d => d.untilSourceEnd);
+  const fixed = previous.filter(d => d.untilSourceEnd || d.saveGroup);
   return fixed.length ? {...incoming, parallel:fixed} : incoming;
 }
 
@@ -708,11 +736,12 @@ export function longRest(c: Combatant): Combatant {
  * 找不到则合成默认条目（攻加/伤害取攻击列表首个近战威能，否则 0 / 1d8，DM 可在结算条手调）。
  */
 export function basicAttackOf(c: Pick<Combatant, "attacks">): AttackOption {
-  const attacks = (c.attacks ?? []).filter(a=>!a.triggerAction && !a.usageReview && (!a.monsterSource || a.kind === "standard"));
+  const attacks = (c.attacks ?? []).filter(a=>!a.triggerAction && !a.usageReview && !a.charge && (!a.monsterSource || a.kind === "standard"));
   const named = attacks.filter((a) => a.name.includes("基本攻击") || a.name.includes("基本近战") || a.name.includes("基本远程"));
   const melee = named.find((a) => a.range.startsWith("近战")) ?? named[0];
   if (melee) return melee;
   const ref = attacks.find((a) => a.range.startsWith("近战"));
+  if (ref?.requirements || ref?.otherDamage || ref?.criticalReview) return ref;
   return {
     key: "es-act-basic",
     name: "基本攻击",

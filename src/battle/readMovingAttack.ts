@@ -38,7 +38,7 @@ export function bindMovingAttacks(powers:AttackOption[],name:string,raw:string,c
       const choices=after.slice(3).map(label=>powers.filter(a=>
         compact(a.name).replace(/^(?:基本)?(?:近战|远程)[：:]/,"").split(/[（(]/)[0]===label));
       if (choices.every(([a,...rest])=>a && !rest.length && a.kind==="standard" && a.attack!==null &&
-          !a.trigger && !a.triggerAction && !a.usageReview && /^(近战|远程)/.test(a.range))) {
+          !a.trigger && !a.triggerAction && !a.usageReview && /^(近战|远程|射程)\s*\d+/.test(a.range))) {
         const refs=choices.map(([a])=>a);
         p.movingAttack={mode:"shift",distance:Number(after[2]),timing:"after",
           attacks:refs.map(a=>({op:"attack",key:a.key,target:"enemy"}))};

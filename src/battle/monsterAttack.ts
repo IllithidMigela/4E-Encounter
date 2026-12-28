@@ -1,0 +1,60 @@
+import {isDead,losBlocked,sameTeam,tokenDistance} from "../engine";
+import {planAttack} from "../attackPlan";
+import {isObjectCid,type AttackOption,type Combatant,type TargetResolution} from "../types";
+
+/** 未记录的事实由 DM 核实。不能从同名攻击推断持有装备或当前形态。 */
+export function checkRequirements(actor:Pick<Combatant,"equippedItems"|"currentForm">,power:AttackOption) {
+  const unknown:string[]=[],unmet:string[]=[];
+  for (const req of power.requirements??[]) {
+    const gear=req.kind==="equipment";
+    const ok=gear ? actor.equippedItems?.includes(req.name) :
+      actor.currentForm===undefined ? undefined : actor.currentForm.replace(/形态$/,"")===req.name;
+    const label=gear?"装备"+req.name:"处于"+req.name+"形态";
+    if (ok===undefined) unknown.push(label);
+    else if (!ok) unmet.push(label);
+  }
+  return {unknown,unmet};
+}
+
+/** 沿用多段引用的唯一选招及骰式校验。本段使用原文列出的攻值，冲锋费用在起步时支付。 */
+export function replacementCharge(power:AttackOption,powers:AttackOption[]) {
+  const charge=power.charge;
+  const refs=powers.filter(a=>a.key===charge?.powerKey);
+  if (!charge || refs.length!==1 || refs[0].key!==power.key || !/^近战\s*\d+$/.test(power.range) ||
+      power.kind!=="standard" || power.multiHits || power.multiRefs || power.coverage!=="fully") return;
+  const name=refs[0].name.replace(/（[^）]*）/g,"").trim();
+  const plan=planAttack({...power,multiRefs:[{name,count:1}]},powers,1);
+  if (typeof plan==="string" || plan.segRefs?.length!==1) return;
+  const segment=plan.segRefs[0];
+  return {...power,key:"es-act-charge",attack:segment.attackBonus,defense:segment.defense,
+    damageExpr:segment.damageExpr,critExpr:segment.critExpr,rollCritical:segment.rollCritical,
+    freq:undefined,roundLimit:undefined};
+}
+
+/** 仅投影到移动借机的检定副本，中断、取消和正常结束均无须清理棋子。 */
+export function chargeDefense(mover:Combatant,attack?:AttackOption):Combatant {
+  if (!attack?.charge) return mover;
+  return {...mover,effects:[...mover.effects??[],{kind:"buff",label:"冲锋期间",source:attack.name,
+    defMods:attack.charge.defMods}]};
+}
+
+/** 另选目标只进入伤害管线，不向原攻击添加命中、重击、附效或反应目标。 */
+export function otherDamageTargets(power:AttackOption,actor:Combatant,targets:TargetResolution[],
+  units:Combatant[],walls:Set<string>,pick:(choices:Combatant[],value:number)=>string|undefined):TargetResolution[] {
+  const rule=power.otherDamage,primary=targets[0];
+  if (!rule || targets.length!==1 || !primary.hit || isObjectCid(primary.cid) ||
+      !Number.isSafeInteger(rule.value) || rule.value<=0) return [];
+  const field=new Map(units.map(c=>[c.cid,c]));
+  const origin=rule.origin==="actor"?actor:field.get(primary.cid);
+  if (!origin?.pos) return [];
+  const choices=units.filter(c=>c.cid!==actor.cid && c.cid!==primary.cid && c.pos && c.hp>0 &&
+    !isDead(c) && !isObjectCid(c.cid) && sameTeam(actor,c,field)===(rule.relation==="ally") &&
+    tokenDistance(origin.pos!,origin.size,c.pos,c.size)===rule.distance &&
+    !losBlocked(origin.pos!,c.pos,walls,origin.size,c.size));
+  if (!choices.length) return [];
+  const id=choices.length===1?choices[0].cid:pick(choices,rule.value);
+  const selected=choices.find(c=>c.cid===id);
+  if (!selected) return [];
+  return [{cid:selected.cid,name:selected.name,damageTotal:rule.value,hit:true,crit:false,fumble:false,
+    roll:0,attackBonus:0,modTotal:0,total:0,defense:0,defenseLabel:"无检定"}];
+}

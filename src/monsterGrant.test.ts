@@ -7,6 +7,7 @@ import {applySegmentEffects} from "./battle/segmentEffects";
 import {powerAction,powerEntry} from "./battle/powerEntry";
 import {planSegment} from "./battle/selfMove";
 import {stopMatch} from "./battle/movingAttack";
+import {answerExtra,extraPrompt,startExtra} from "./battle/extraAttack";
 import {settleTask,tasks} from "./battle/ManualTurn";
 import type {AttackOption,Combatant,TargetResolution} from "./types";
 import type {PowerRecord} from "./battle/declaration";
@@ -103,15 +104,32 @@ it("首次失败只攻击最近盟友，第二次附加支配，后续一次成�
 });
 it("快步后只执行选中的引用，缺招不补造攻击",()=>{
   expect(parse(6)[0].coverage).toBe("partial");
-  // 原文仅提供引用名，补最小检定桩来验证停点选招。
-  const powers=parse(6,block("短剑（武器）","攻击：近战 1（一个生物）+5 vs. AC 命中：1d6伤害。")+
-    block("长弓（武器）","攻击：远程 10（一个生物）+5 vs. AC 命中：1d8伤害。"));
+  // MM3 恐怖掠夺者，同卡原文包含「基本远程」标题与双档射程。
+  const sword=block("短剑（武器）","攻击：近战 1（一个生物）+10 vs. AC 命中：2d6 + 6伤害。");
+  const bow=block("基本远程：长弓（武器）","攻击：射程 20/40（一个生物）+10 vs. AC 命中：1d10 + 4伤害。");
+  expect(parse(6,sword)[1].movingAttack).toBeUndefined();
+  expect(parse(6,sword+bow+bow)[3].movingAttack).toBeUndefined();
+  const powers=parse(6,sword+bow);
   const p=powers[2];
   expect(p.coverage).toBe("fully");
   expect(powerEntry(p,powers)).toMatchObject({kind:"movingAttack",move:{timing:"after",distance:3,mode:"shift"}});
-  for(const ref of powers.slice(0,2)){
-    const match=stopMatch({key:p.key,moment:{round:1}} as PowerRecord,{...actor,attacks:powers},
-      {start:{x:1,y:1},key:ref.key,path:[actor.pos!],zones:[],auras:[],journey:{limit:3,spent:1,attacked:false,attempts:[]}});
+  const mover={...actor,attacks:powers};
+  const scene={units:[mover,...[1,20,21,40,41].map(d=>({...unit("e"+d,2+d,"red"),ac:19}))],
+    walls,cols:50,rows:6,enforce:true,noMod:false,manual:false,inputDice:true};
+  const record:PowerRecord={id:"move",actor:"a",key:p.key,targets:[],charges:[],outcome:"declared",
+    moment:{encounter:"enc",branch:"main",phase:"action",round:1,active:"a",version:1}};
+  for(const [i,ref] of powers.slice(0,2).entries()){
+    const stop={start:{x:1,y:1},key:ref.key,path:[actor.pos!],zones:[],auras:[],journey:{limit:3,spent:1,attacked:false,attempts:[]}};
+    const match=stopMatch(record,mover,stop);
     expect(match.attack.key).toBe(ref.key);
+    expect(ref).toMatchObject({attack:10,defense:"ac",damageExpr:i?"1d10+4":"2d6+6"});
+    const {action}=startExtra({record,stop,events:[]},scene);
+    expect(extraPrompt(action)?.targets.map(t=>t.id)).toEqual(i?["e1","e20","e21","e40"]:["e1"]);
+    const batch=answerExtra(action,scene,{target:i?"e20":"e1",input:{d20:10,damage:i?8:12}});
+    expect(batch.receipts).toHaveLength(1);
+    expect(batch.receipts[0].operation.rule.id).toBe(ref.key);
+    expect(batch.changes.find(c=>c.team==="red")?.hp).toBe(i?92:88);
+    if (i) expect(answerExtra(action,scene,{target:"e21",input:{d20:10,damage:8}}).receipts).toEqual([]);
+    expect(scene.units.every(c=>c.hp===100)).toBe(true);
   }
 });

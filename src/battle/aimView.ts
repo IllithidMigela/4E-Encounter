@@ -46,13 +46,14 @@ export function buildAimView({aim,hoverAim,hoverCell,aimOrigin,combatants,obstac
     label: "",
   };
 
-  if(drawAim.attack.key==="es-act-charge"){
-    out.label="冲锋 · 选择目标，逐格靠近至少两格，攻击 +1";
+  if(drawAim.attack.key==="es-act-charge" || drawAim.attack.charge){
+    const bonus=drawAim.attack.charge?"替代攻击，冲锋期间 AC +"+drawAim.attack.charge.defMods.ac:"攻击 +1";
+    out.label="冲锋 · 选择目标，逐格靠近至少两格，"+bonus;
     const target=drawCell && combatants.find(t=>t.pos && drawCell.x>=t.pos.x && drawCell.x<t.pos.x+t.size &&
       drawCell.y>=t.pos.y && drawCell.y<t.pos.y+t.size);
     if(target && target.cid!==attacker.cid){
       const route=planCharge(attacker,target,combatants,cols,rows,blocked,chasm,difficult,water,drawAim.attack);
-      out.label=route?"冲锋 · "+route.path.length+" 格，耗费 "+route.cost+" 点移动力，攻击 +1":"没有合法冲锋路径";
+      out.label=route?"冲锋 · "+route.path.length+" 格，耗费 "+route.cost+" 点移动力，"+bonus:"没有合法冲锋路径";
       for(const p of route?.path??[])out.cells.add(p.x+","+p.y);
     }
   } else if (pr.type === "melee") {

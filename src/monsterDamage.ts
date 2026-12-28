@@ -1,5 +1,5 @@
 import {parseDiceExpr} from "./dice.ts";
-import {DAMAGE_TYPE_ZH,type AttackOption,type DefenseKey} from "./types.ts";
+import {DAMAGE_TYPE_ZH,type AttackOption,type ConditionKey,type DefenseKey} from "./types.ts";
 
 const amount=/(\d+d\d+(?:[+-]\d+)?|\d+)(?![\d格])/;
 const critical=new RegExp(/(?:重击|暴击)(?:时|上的)?，?则?(?:该伤害为|该攻击改为造成|为)?/.source+amount.source);
@@ -54,10 +54,37 @@ function splitSecondary(p:AttackOption,defenses:Record<string,DefenseKey>) {
   }}};
 }
 
+/** 仅绑定同一命中句中明确共用豁免的持续伤害与状态，不从后文借用条件。 */
+function readLinkedSave(p:AttackOption,hit:string,conditions:Record<string,ConditionKey>) {
+  const pair=/^(?:重击上的)?\d+d\d+(?:[+-]\d+)?伤害(?:或\d+d\d+(?:[+-]\d+)?伤害)?，以及目标受到(\d+)点持续(.{1,3})伤害和被(.{1,5})（豁免终止两者）。?$/.exec(hit);
+  const s=p.effectSpecs?.find(e=>e.kind==="ongoing" && e.when==="hit" && e.saveOn==="end");
+  if (!pair || !s || s.value!==Number(pair[1]) || !s.type || s.type!==DAMAGE_TYPE_ZH[pair[2]] || !conditions[pair[3]]) return;
+  p.damageType=undefined;
+  s.linkedCondition=conditions[pair[3]];
+  s.onResolve=true;
+  p.effectSpecs=p.effectSpecs?.filter(e=>e.kind!=="condition" || e.condition!==s.linkedCondition || e.raw!==s.raw);
+}
+
 /** 明示重击数值是替换骰式。先确认普通伤害在前，避免猜测两组数值的顺序。 */
-export function readCritical(p:AttackOption,defenses:Record<string,DefenseKey>) {
-  if (p.attack===null || !p.hit || !p.damageExpr) return;
+export function readCritical(p:AttackOption,defenses:Record<string,DefenseKey>,owner="",conditions:Record<string,ConditionKey>={}) {
+  if (p.attack===null) return;
+  const text=p.effectText.replace(/\s/g,"");
+  const self=(name:string)=>!!name && owner.replace(/\s/g,"").includes(name);
+  const gear=/^需求[：:]([\u4e00-\u9fa5]{1,12})[。；]?攻击[：:]/.exec(text);
+  const form=/^前提[：:]该([^，。；]+?)必须处于([\u4e00-\u9fa5]{1,10})形态。攻击[：:]/.exec(text);
+  if (gear && !/或|且|以及|必须/.test(gear[1])) p.requirements=[{kind:"equipment",name:gear[1]}];
+  if (form && self(form[1]) && !/或|且/.test(form[2])) p.requirements=[{kind:"form",name:form[2]}];
+
+  if (!p.hit || !p.damageExpr) return;
   const hit=p.hit.replace(/\s/g,"").replace(/＋/g,"+").replace(/[−－]/g,"-");
+  readLinkedSave(p,hit,conditions);
+  // 「重击上的 A 或 B」未说明哪一式替换。保留首式及人工核对项。
+  const ambiguous=/^重击上的(\d+d\d+(?:[+-]\d+)?)伤害或(\d+d\d+(?:[+-]\d+)?)伤害/.exec(hit);
+  if (ambiguous && ambiguous[1]===p.damageExpr) {
+    p.criticalReview=ambiguous[0];
+    p.damageType=undefined;
+    return;
+  }
   const m=critical.exec(hit)??suffix.exec(hit);
   if (!m || !hit.slice(0,m.index).includes(p.damageExpr) || !parseDiceExpr(m[1])) return;
   p.critExpr=m[1];
@@ -69,13 +96,21 @@ export function readCritical(p:AttackOption,defenses:Record<string,DefenseKey>) 
   if (type) p.damageType=type[1]==="寒冷"?"cold":DAMAGE_TYPE_ZH[type[1]];
   if (p.coverage!=="fully") return;
   const independentMark=readRiders(p,hit);
-  const text=p.effectText.replace(/\s/g,"");
+  const charge=/^该([^，。]+)冲锋，且在该冲锋中AC获得\+([1-9]\d*)加值，并进行以下攻击代替近战基本攻击。攻击：近战\d+（一个生物）/.exec(text);
+  if (charge && self(charge[1]) && p.kind==="standard" && !p.multiHits && !p.multiRefs && !p.trigger && !p.usageReview)
+    p.charge={powerKey:p.key,defMods:{ac:Number(charge[2])}};
+  const other=/^\d+d\d+(?:[+-]\d+)?伤害（重击则为\d+d\d+(?:[+-]\d+)?），且对邻接该([^，。]+)的另一个敌人造成([1-9]\d*)点伤害。?$/.exec(hit);
+  if (other && self(other[1]) && p.target==="一个生物" && !p.multiHits && !p.multiRefs)
+    p.otherDamage={origin:"actor",relation:"enemy",distance:1,value:Number(other[2])};
+  p.effectSpecs=p.effectSpecs?.filter(s=>!(s.kind==="buff" && s.label==="条件规则" &&
+    /^如果[^，。]+造成了重击，则该攻击改为造成\d+d\d+(?:[+-]\d+)?伤害$/.test(s.raw.replace(/\s/g,""))));
   const flank=/；若[^，。；]+夹击目标，则额外造成(\d+d\d+)伤害。?$/.exec(hit);
   if (flank && parseDiceExpr(flank[1])) p.flankingDamage=flank[1];
   const wounded=/^（\+(\d+)重伤期间）\d+d\d+/.exec(hit);
   if (wounded) p.bloodiedAttack=Number(wounded[1]);
   if (text.includes("次要攻击")) splitSecondary(p,defenses);
-  const unresolved=/前提|需求|冲锋|另一个敌人/.test(text) ||
+  const unresolved=(/前提|需求/.test(text) && !p.requirements) || (text.includes("冲锋") && !p.charge) ||
+    (text.includes("另一个敌人") && !p.otherDamage) ||
     (text.includes("夹击") && !p.flankingDamage) ||
     (text.includes("重伤期间") && !wounded) || (text.includes("次要攻击") && !p.primary?.onHit) ||
     (!p.additionalDamage && /加上|以及\d+d|和\d+d|伤害以及\d+点(?!持续)/.test(text));

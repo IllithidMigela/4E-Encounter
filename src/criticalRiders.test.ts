@@ -3,7 +3,16 @@ import {parseCreature} from "./monsterParse";
 import {initialAttackBonus,riderRoll} from "./attackDamagePreview";
 import {applySegmentEffects} from "./battle/segmentEffects";
 import {resolveCombatantHitDamagesWithFlow} from "./battle/resolve";
-import type {AttackOption,Combatant,TargetResolution} from "./types";
+import {chargeDefense,checkRequirements,otherDamageTargets,replacementCharge} from "./battle/monsterAttack";
+import {planCharge,defModOf,basicAttackOf} from "./engine";
+import {powerAction} from "./battle/powerEntry";
+import {powerEntry} from "./battle/powerEntry";
+import {settleOABatch} from "./battle/triggers";
+import {applyBoundary,planBoundary} from "./app/turnBoundary";
+import {defaultAuto} from "./uiPrefs";
+import {ongoingSave} from "./battle/ongoingSave";
+import {snapshotBefore,restoreCombatants} from "./battle/combatantUndo";
+import type {AttackOption,Combatant,TargetResolution,UndoUnit} from "./types";
 
 // 主管预导出的 MM1–3 正文。仅补上解析器要求的外层标题和生命值。
 const rows=[
@@ -35,6 +44,115 @@ function unit(cid:string) {
   return {cid,name:cid,size:1,hp:100,maxHp:100,bloodied:50,tempHp:0,conditions:[]} as unknown as Combatant;
 }
 const actor=unit("a"),target=unit("b");
+const fighter={...actor,kind:"monster" as const,team:"a",speed:6,ac:20,pos:{x:0,y:0},attacks:[parse(10),parse(14)]};
+const enemy={...target,kind:"monster" as const,team:"b",pos:{x:3,y:0},attacks:[]};
+const walls=new Set<string>();
+it("MM1 装备与 MM3 形态按实例核对，不从攻击名称推断",()=>{
+  const axe=parse(5),blade=parse(11);
+  expect(checkRequirements(actor,axe)).toEqual({unknown:["装备巨斧"],unmet:[]});
+  expect(checkRequirements({equippedItems:["斧","巨斧头"]},axe).unmet).toHaveLength(1);
+  expect(checkRequirements({equippedItems:["巨斧"]},axe)).toEqual({unknown:[],unmet:[]});
+  const gear=parseCreature({source:"MM1",name:rows[4][1],id:"ember",category:"",tags:[],
+    sourceText:'<div>生命值 100</div><div>装备：巨斧、护甲</div><div class="bg-category">标准动作</div>'+
+      '<div class="bold bg-power">'+rows[4][2]+' ✦ 随意</div><div class="description">'+rows[4][3]+'</div>'})!;
+  expect(checkRequirements(gear,gear.attacks[0])).toEqual({unknown:[],unmet:[]});
+  expect(checkRequirements(actor,blade).unknown).toEqual(["处于人类形态"]);
+  expect(checkRequirements({currentForm:"胡狼形态"},blade).unmet).toHaveLength(1);
+  expect(checkRequirements({currentForm:"人类"},blade)).toEqual({unknown:[],unmet:[]});
+  expect(blade.effectSpecs).toEqual([]);
+  expect(blade.critExpr).toBe("2d4+20");
+  const stats=parseCreature({source:"MM3",name:"胡狼人亡命徒",id:"bravo",category:"",tags:[],
+    sourceText:'<div>生命值 100</div><div>当前形态：人类</div><div class="bg-category">标准动作</div>'+
+      '<div class="bold bg-power">啮咬 ✦ 随意</div><div class="description">前提：该胡狼人亡命徒必须处于胡狼形态。攻击：近战 1（一个生物）+8 vs. AC 命中：2d6 + 2伤害，且目标倒地。</div>'})!;
+  expect(checkRequirements(stats,stats.attacks[0]).unmet).toEqual(["处于胡狼形态"]);
+  const repeated=powerEntry({...stats.attacks[0],key:"repeat",attack:null,requirements:undefined,
+    multiRefs:[{name:"啮咬",count:2}]},stats.attacks);
+  expect(repeated).toMatchObject({kind:"reference",attack:{requirements:[{kind:"form",name:"胡狼"}]}});
+});
+it("MM2 冲锋沿用路线及一次标准动作，借机检定期间 AC +3，替代攻击按原文 +11",()=>{
+  const [p,weapon]=fighter.attacks;
+  const attack=replacementCharge(p,fighter.attacks)!;
+  expect(attack).toMatchObject({key:"es-act-charge",attack:11,defense:"ac",damageExpr:"2d8+9",critExpr:"2d8+25",rollCritical:true});
+  expect(basicAttackOf(fighter).key).toBe(weapon.key);
+  expect(replacementCharge(p,[p,{...p,key:"other"}])).toBeUndefined();
+  expect(powerAction(fighter,attack,true)).toBeNull();
+  expect(planCharge(fighter,enemy,[fighter,enemy],8,8,walls,walls,walls,walls,attack)?.path).toHaveLength(2);
+  const guarded=chargeDefense(fighter,attack);
+  const check=(c:Combatant)=>settleOABatch([{enemyCid:enemy.cid,power:weapon,fromCell:fighter.pos,atIndex:0}],c,
+    {combatants:[enemy,c],cols:8,rows:8,obstacles:walls},{d20:()=>11,damage:()=>8}).results[0];
+  expect(check(guarded)).toMatchObject({defense:23,hit:false});
+  expect(defModOf(guarded,"ref")).toBe(0);
+  expect(check(fighter)).toMatchObject({defense:20,hit:true});
+});
+it("MM2 弯刀只在命中后另选邻接敌人，独立扣临时生命，重击不翻倍",()=>{
+  const p=fighter.attacks[1];
+  const first={...enemy,pos:{x:1,y:0}},second={...enemy,cid:"c",tempHp:2,pos:{x:0,y:1}};
+  const units=[fighter,first,second,{...second,cid:"d",pos:{x:1,y:1}},{...second,team:"a",cid:"ally"},
+    {...second,cid:"far",pos:{x:2,y:0}},{...second,cid:"dead",hp:0}];
+  const primary={cid:first.cid,hit:true,crit:true,damageTotal:18} as TargetResolution;
+  const selected=otherDamageTargets(p,fighter,[primary],units,walls,(choices,n)=>{
+    expect(n).toBe(4);
+    expect(choices.map(c=>c.cid)).toEqual(["c","d"]);
+    return "c";
+  });
+  const {outcomes}=resolveCombatantHitDamagesWithFlow([primary,...selected],id=>units.find(c=>c.cid===id),()=>null,fighter);
+  expect(outcomes.map(o=>[o.c.cid,o.c.hp,o.c.tempHp])).toEqual([["b",82,0],["c",98,0]]);
+  const undo={before:{}} as UndoUnit;
+  for (const {c} of outcomes) snapshotBefore(undo,units,c.cid);
+  const next=units.map(c=>outcomes.find(o=>o.c.cid===c.cid)?.c??c);
+  expect(restoreCombatants(next,new Map(Object.entries(undo.before)),new Map())).toEqual(units);
+  expect(second.tempHp).toBe(2);
+  expect(otherDamageTargets(p,fighter,[{...primary,hit:false}],units,walls,()=>"c")).toEqual([]);
+  expect(otherDamageTargets(p,fighter,[primary],units,walls,()=>"ally")).toEqual([]);
+  expect(otherDamageTargets(p,fighter,[primary],[fighter,first],walls,()=>"b")).toEqual([]);
+  // 仅替换数据，验证从目标处另选盟友，不再按攻击者周围的敌人选人。
+  const alternate:AttackOption={...p,otherDamage:{origin:"target",relation:"ally",distance:1,value:6}};
+  const ally={...second,cid:"friend",team:"a",pos:{x:2,y:0}};
+  expect(otherDamageTargets(alternate,fighter,[primary],[fighter,first,second,ally],walls,()=>undefined))
+    .toMatchObject([{cid:"friend",damageTotal:6}]);
+});
+it("MM1 重击上的 A 或 B 未说明哪一式替换，保留首式并交 DM；定身与持续火焰只掷一次",()=>{
+  const p=parse(12);
+  expect(p.damageExpr).toBe("3d10+9");
+  expect(p.damageType).toBeUndefined();
+  expect(p.critExpr).toBeUndefined();
+  expect(p.criticalReview).toContain("6d10+39");
+  expect(effects(p,false,false).next).toBeUndefined();
+  for(const crit of [false,true]){
+    const hit={...enemy,...effects(p,crit).next};
+    expect(hit.conditions).toEqual(["immobilized"]);
+    expect(hit.ongoingDamage).toMatchObject([{type:"fire",value:15,linkedCondition:"immobilized",sourceId:"a"}]);
+    expect(hit.condUntil?.immobilized?.saveOn).toBeUndefined();
+    const save=(c:Combatant,value:number)=>{
+      const plan=planBoundary({turnOrder:["b"],turnIndex:0,round:1,combatants:[c],mapCols:10,mapRows:5,
+        obstacles:walls,zones:[],settings:{auto:defaultAuto(),manualMode:false}},"end");
+      if(plan?.kind!=="ready")throw Error("未进入回合结束豁免");
+      let rolls=0;
+      const result=applyBoundary(plan,1,()=>{
+        rolls++;
+        return {expr:"1d20",value,manual:false,modifier:0,total:value} as ReturnType<typeof import("./battle/saveRoll").saveRoll>;
+      });
+      expect(rolls).toBe(1);
+      return result.combatants[0];
+    };
+    const failed=save(hit,9);
+    expect(failed.conditions).toContain("immobilized");
+    expect(failed.ongoingDamage).toHaveLength(1);
+    expect(save(failed,10)).toMatchObject({conditions:[],ongoingDamage:[]});
+    expect(hit.conditions).toContain("immobilized");
+  }
+  const changed=new Map<string,Combatant>();
+  applySegmentEffects([{cid:"b",hit:true} as TargetResolution],changed,
+    [{...enemy,conditions:["immobilized"],condUntil:{immobilized:{at:"end",source:"other"}}}],actor,"a",p);
+  const saved=ongoingSave(changed.get("b")!,0,true).next;
+  expect(saved.conditions).toContain("immobilized");
+  expect(saved.condUntil?.immobilized).toEqual({at:"end",source:"other"});
+  const prior:Combatant={...enemy,ongoingDamage:[{value:20,type:"fire",saveOn:"end",sourceId:"other"}]};
+  const collision=new Map<string,Combatant>();
+  const notes=applySegmentEffects([{cid:"b",hit:true} as TargetResolution],collision,[prior],actor,"a",p);
+  expect(notes[0].parts.join("")).toContain("DM");
+  expect(collision.get("b")).toEqual(prior);
+});
 function effects(p:AttackOption,crit:boolean,hit=true) {
   const changed=new Map<string,Combatant>();
   const notes=applySegmentEffects([{cid:"b",hit,crit} as TargetResolution],changed,[target],actor,"a",p);
@@ -42,7 +160,7 @@ function effects(p:AttackOption,crit:boolean,hit=true) {
 }
 it.each(rows.map((_,i)=>i+1))("样本 %i 的原文覆盖边界",i=>{
   const p=parse(i);
-  expect(p.coverage,JSON.stringify(p.unparsed)).toBe([5,10,11,12,14].includes(i)?"partial":"fully");
+  expect(p.coverage,JSON.stringify(p.unparsed)).toBe(i===12?"partial":"fully");
   if(i!==12)expect(p.rollCritical).toBe(true);
 });
 it("重击与普通命中各挂一次持续伤害，失手不挂",()=>{

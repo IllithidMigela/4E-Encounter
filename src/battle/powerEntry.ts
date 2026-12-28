@@ -35,7 +35,7 @@ export function powerEntry(attack: AttackOption, attacks: AttackOption[]) {
     if (typeof plan === "string") return {kind:"review", reason:plan} as const;
     if (!plan.segRefs?.length || parseRange(plan.range).type === "none")
       return {kind:"review", reason:"引用攻击缺少可用的共同射程。"} as const;
-    return {kind:"reference", attack:{...attack, range:plan.range, multiHits:plan.multiHits,
+    return {kind:"reference", attack:{...attack, range:plan.range, multiHits:plan.multiHits,requirements:plan.requirements,
       ...(attack.segmentCoverage ? {coverage:attack.segmentCoverage,unparsed:undefined,effectSpecs:undefined} : {})}} as const;
   }
   if (attack.effectSpecs?.some(s => s.kind === "push" || s.kind === "pull" || s.kind === "slide"))

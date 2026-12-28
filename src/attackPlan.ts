@@ -66,6 +66,7 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
     return attack;
   }
   const segRefs:SegStats[] = [];
+  const requirements=[...attack.requirements??[]];
   let first:AttackOption | undefined;
   let sameRange = true;
   for (const ref of refs) {
@@ -76,6 +77,10 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
     const choices = exact.length ? exact : candidates;
     if (choices.length !== 1) return "找不到唯一引用攻击：" + name;
     const found = choices[0];
+    if ((found.charge && (attack.charge?.powerKey!==found.key || count!==1)) || found.otherDamage || found.criticalReview)
+      return "引用攻击另有移动、选目标或伤害裁决，请核对原文。";
+    for (const r of found.requirements??[])
+      if (!requirements.some(x=>x.kind===r.kind && x.name===r.name)) requirements.push(r);
     if (!Number.isSafeInteger(found.attack) || !["ac","fort","ref","will"].includes(found.defense)
         || typeof found.damageExpr !== "string" || !parseDiceExpr(found.damageExpr)
         || (found.critExpr && (typeof found.critExpr !== "string" || !parseDiceExpr(found.critExpr))))
@@ -89,7 +94,7 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
     });
   }
   if (!first) return "引用攻击为空。";
-  return {...attack, range:attack.range || (sameRange ? first.range : ""), attack:first.attack, defense:first.defense, damageExpr:first.damageExpr,
+  return {...attack, ...(requirements.length?{requirements}:{}), range:attack.range || (sameRange ? first.range : ""), attack:first.attack, defense:first.defense, damageExpr:first.damageExpr,
     critExpr:first.critExpr, damageType:segRefs.every(s=>s.damageType===first.damageType)?first.damageType:undefined, multiCond:false, multiHits:count, segRefs};
 }
 
