@@ -38,7 +38,7 @@ function attack(p:AttackOption,confirm=true,hit=true,victim=unit("b",3)) {
   const source=unit("a",2);
   const units=[source,victim];
   const strikes=[{cid:victim.cid,hit,crit:false,damageTotal:p.damageExpr && hit?11:0} as TargetResolution];
-  const {outcomes}=resolveCombatantHitDamagesWithFlow(strikes,()=>victim,()=>null,source);
+  const {outcomes}=resolveCombatantHitDamagesWithFlow(strikes,()=>victim,()=>null,source,{type:p.damageType});
   const changed=new Map(outcomes.map(h=>[h.c.cid,h.c]));
   applySegmentEffects(strikes,changed,units,source,source.cid,p,()=>confirm);
   return units.map(c=>changed.get(c.cid)??c);
@@ -85,6 +85,13 @@ it.each([0,1])("MM1 原文 %i 仅回合末受强酸，按各自 DC 挣脱，返�
   const ended=endRemoval(tick,a,{escape:dc});
   const returned=returnToPlay(ended,field(units),{x:1,y:2});
   expect(returned).toEqual({...victim,hp:59,pos:{x:1,y:2}});
+});
+it.each([0,1])("MM1 原文 %i 强酸抗力仅减免离场期间的强酸伤害",i=>{
+  const victim=unit("b",3);
+  victim.resistances={acid:5};
+  const units=attack(parse(i),true,true,victim);
+  expect(units[1].hp).toBe(89);
+  expect(boundary(units,"end")[1].hp).toBe(64);
 });
 it.each([2,3])("MM3 原文 %i 仅开始受伤，无额外豁免，自由动作或来源归零返场",i=>{
   const p=parse(i);
@@ -177,4 +184,19 @@ it("相同类型的独立持续伤害不能被共同豁免覆盖或误作离场�
   const [a,b]=attack(parse(4),true,true,target);
   expect(a.removal).toBeUndefined();
   expect(b).toEqual(target);
+});
+
+it("原格被占时等待返场，撤回到待返场快照时不能在恢复占位前自动落子",()=>{
+  const [a,b]=attack(parse(2));
+  const away={...b,removal:{...b.removal!,rule:{...b.removal!.rule,returnTo:"original" as const}}};
+  const blocker=unit("c",3);
+  const blocked=syncRemovals(world([{...a,hp:0},away,blocker]));
+  const pending=blocked.combatants[1];
+  expect(pending.removal?.ended).toBeDefined();
+  const returned=returnToPlay(pending,field([a,pending]));
+  expect(returned.pos).toEqual(away.removal.origin);
+  const undo=world([a,returned]);
+  const restored=syncRemovals({...undo,combatants:restoreCombatants(undo.combatants,new Map([["b",pending]]),new Map())});
+  expect(restored.combatants[1]).toEqual(pending);
+  expect(positionsFromWorld(restored).has("b")).toBe(false);
 });

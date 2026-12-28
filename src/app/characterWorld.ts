@@ -93,7 +93,9 @@ export function syncRemovals(world:World):World {
   const units=world.combatants.map(c=>({...c,pos:c.removal?null:positions.get(c.cid)??null}));
   const field={combatants:units,cols:world.map.width,rows:world.map.height,obstacles:world.map.obstacles};
   const combatants=world.combatants.map((c,i)=>{
-    if (!c.removal) return c;
+    // 只在效果刚终止时尝试自动落子。已等待选格的快照由明确的返场操作完成，
+    // 撤回时棋子和位置分两步恢复，不能按中间状态再次结算。
+    if (!c.removal || c.removal.ended) return c;
     const id=anchorId(c.removal);
     const checked=checkRemoval(units[i],units.find(x=>x.cid===id));
     units[i]=returnToPlay(checked,field);

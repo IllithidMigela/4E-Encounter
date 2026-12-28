@@ -76,6 +76,8 @@ export function readRemoval(p:AttackOption,name:string,conditions:Record<string,
   if (!rule.zeroHp && !rule.death && !rule.turns && !rule.saveOn && !rule.escapeDC)
     reviews.push("效果终止时点");
   if (reviews.length) rule.review=reviews.join("、");
+  // 生吞首句只接受无类型的直接伤害。全段扫描到的期间伤害类型不能参与命中减免。
+  if (swallowed && p.damageExpr) delete p.damageType;
   // 期间伤害由离场实例持有，不能再挂一份默认可豁免的持续伤害。
   p.effectSpecs=[...extras,{kind:"removeFromPlay",when:"hit",onResolve:true,raw:p.hit!,removal:rule},
     ...p.effectSpecs?.filter(e=>e.when!=="hit")??[]];
