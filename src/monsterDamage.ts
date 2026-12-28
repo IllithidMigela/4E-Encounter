@@ -77,7 +77,11 @@ export function readCritical(p:AttackOption,defenses:Record<string,DefenseKey>,o
   const gear=/^需求[：:]([\u4e00-\u9fa5]{1,12})[。；]?攻击[：:]/.exec(text);
   const form=/^前提[：:]该([^，。；]+?)必须处于([\u4e00-\u9fa5]{1,10})形态。攻击[：:]/.exec(text);
   if (gear && !/或|且|以及|必须/.test(gear[1])) p.requirements=[{kind:"equipment",name:gear[1]}];
-  if (form && self(form[1]) && !/或|且/.test(form[2])) p.requirements=[{kind:"form",name:form[2]}];
+  if (form && self(form[1]) && !/且|以及|并|和|非|以外/.test(form[2])) {
+    const forms=form[2].split("或");
+    if (forms.every(Boolean)) p.requirements=[{kind:"form",name:form[2],
+      ...(forms.length>1?{alternatives:forms}:{})}];
+  }
 
   if (!p.hit || !p.damageExpr) return;
   const hit=p.hit.replace(/\s/g,"").replace(/＋/g,"+").replace(/[−－]/g,"-");

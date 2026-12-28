@@ -12,7 +12,15 @@ function quantity(text:string) {
 
 function battlefieldTest(text:string,owner:string):BattlefieldCondition|undefined {
   const self=(name:string)=>owner.includes(name);
-  const unseen=/^目标看不见该(.+)$/.exec(text);
+  const charge=/^该(.+?)冲锋目标$/.exec(text);
+  if (text==="冲锋攻击" || (charge && self(charge[1])))
+    return {kind:"attackMode",mode:"charge"};
+  if (text==="借机攻击") return {kind:"attackMode",mode:"opportunity"};
+  if (text==="对处于爆发起始格的目标") return {kind:"burstOrigin"};
+  if (text==="对没有掩蔽的目标") return {kind:"noCover"};
+  const hiding=/^该(.+?)攻击时对目标躲藏$/.exec(text);
+  if (hiding && self(hiding[1])) return {kind:"hiddenFromTarget"};
+  const unseen=/^目标看不见该(.+)$/.exec(text)??/^对看不见该(.+?)的目标$/.exec(text);
   if (unseen && self(unseen[1])) return {kind:"perception",observer:"target",test:"unseen"};
   const hidden=/^该(.+?)攻击时对目标(隐形|具有隐蔽|具有全隐蔽)$/.exec(text);
   if (hidden && self(hidden[1])) return {kind:"perception",observer:"target",
@@ -99,13 +107,85 @@ function readGrab(text:string,owner:string,raw:string):EffectSpec[]|undefined {
   return test ? [ongoing(pair[1],{...test,negate:true}),ongoing(pair[4],test)] : [ongoing(pair[1])];
 }
 
-/** 整段匹配，先读攻击前的状态。作为前提的倒地、定身不写到目标。 */
-export function readDamageChoice(p:AttackOption,owner:string) {
-  if (!p.hit || p.attack===null || p.effect || p.multiHits || p.second || p.trigger || p.conditionalBasic ||
-      p.critExpr || p.coverage!=="fully" || p.miss) return;
+/** 前提、攻击栏、失手栏和独立效果必须各自读完。命中句也成功后才一起提交。 */
+function choiceContext(p:AttackOption,owner:string) {
   const prefix=p.effectText.split("命中")[0].replace(/\s/g,"");
   const free=/^前提：该(.+?)没有擒抱生物。攻击：/.exec(prefix);
-  if ((prefix.includes("前提") && (!free || !owner.includes(free[1]))) || /冲锋|需求|触发|重伤/.test(prefix)) return;
+  const self=(name:string)=>!!name && owner.includes(name);
+  const fields:Partial<AttackOption>={};
+  const effects:EffectSpec[]=[];
+  if (prefix.includes("前提") && !(free && self(free[1])) && !p.requirements?.some(r=>r.kind==="form")) return;
+  if (/需求|触发/.test(prefix) || p.sustain || p.triggerAction) return;
+  const wounded=/\+(\d+)vs\.?(AC|强韧|反射|意志)（在该([^，。]+?)重伤期间则为\+(\d+)vs\.?\2）$/.exec(prefix);
+  if (prefix.includes("重伤")) {
+    if (!wounded || !self(wounded[3]) || p.attack!==Number(wounded[1])) return;
+    fields.bloodiedAttack=Number(wounded[4]);
+  }
+  const before=/^该([^，。]+?)在该攻击前快步([1-9]\d*)格。攻击：/.exec(prefix);
+  if (before && self(before[1])) fields.shiftBefore=Number(before[2]);
+  const effect=p.effect?.replace(/\s/g,"").replace(/。$/,"");
+  if (effect) {
+    const charge=/^该(.+?)冲锋并对它的冲锋目标进行([一二两三四五六七八九十]|\d+)次以下攻击代替近战基本攻击$/.exec(effect);
+    const after=/^(?:在该攻击之后，)?该(.+?)快步最多([一二两三四五六七八九十]|\d+)格$/.exec(effect);
+    const around=/^该(.+?)快步([1-9]\d*)格，进行下述攻击，然后再快步([1-9]\d*)格$/.exec(effect);
+    const grant=/^该(.+?)([1-9]\d*)格内的一个盟友以一个自由动作快步([1-9]\d*)格$/.exec(effect);
+    const mark=/^该(.+?)标记目标直到该\1下回合结束$/.exec(effect);
+    const zone=/^该(.+?)在目标的空间和每个邻接它的格子生成一个结界。该结界是轻度模糊的，且它持续直到该\1下回合结束$/.exec(effect);
+    if (charge && self(charge[1]) && p.kind==="standard" && p.target==="一个生物" &&
+        prefix.startsWith("效果："+effect+"。攻击：") && quantity(charge[2])>0 && quantity(charge[2])<=1000) {
+      fields.charge={powerKey:p.key,defMods:{}};
+      fields.multiHits=quantity(charge[2]);
+    } else if (after && self(after[1]) && quantity(after[2])>0) {
+      fields.shiftAfter={distance:quantity(after[2])};
+    } else if (around && self(around[1]) && prefix.startsWith("效果："+effect+"。攻击：")) {
+      fields.shiftBefore=Number(around[2]);
+      fields.shiftAfter={distance:Number(around[3])};
+    } else if (grant && self(grant[1])) {
+      fields.shiftAfter={distance:Number(grant[3]),allyWithin:Number(grant[2])};
+    } else if (mark && self(mark[1])) {
+      effects.push({kind:"mark",condition:"marked",raw:p.effect!,onResolve:true,
+        untilSourceEnd:true,duration:"直到来源下回合结束"});
+    } else if (zone && self(zone[1]) && p.target==="一个生物") {
+      fields.targetZone={fog:"light",radius:1};
+    } else return;
+  }
+  if ((prefix.includes("冲锋") && !fields.charge) || (prefix.includes("快步") && !fields.shiftBefore)) return;
+  if (p.miss) {
+    const miss=p.miss.replace(/\s/g,"").replace(/。$/,"");
+    const fixed=/^([1-9]\d*)点伤害$/.exec(miss);
+    if (fixed && !p.halfDamageOnMiss) fields.fixedMissDamage=Number(fixed[1]);
+    else if (miss!=="一半伤害" || !p.halfDamageOnMiss) return;
+  }
+  if (fields.shiftBefore && (p.kind!=="standard" || p.target!=="一个生物")) return;
+  if ((fields.multiHits??1)>1 && (fields.fixedMissDamage || fields.shiftAfter || p.miss)) return;
+  return {fields,effects,free};
+}
+
+/** 整段匹配，先读攻击前的状态。作为前提的倒地、定身不写到目标。 */
+export function readDamageChoice(p:AttackOption,owner:string) {
+  // 固定值没有骰式时，初读可能把整句标为手动。仅重试唯一未读的完整命中栏，
+  // 不覆盖使用限制、触发、未知前缀或其他段落的裁决。
+  if (p.coverage==="manual" && p.hit && !p.usageReview && !p.triggerAction && p.kind==="standard" &&
+      p.effectSpecs?.length===1 && p.effectSpecs[0].kind==="manual" && p.effectSpecs[0].when==="hit" &&
+      p.unparsed?.length===1 && p.unparsed[0]===p.hit.replace(/。$/,"") &&
+      /^攻击：(?:近战|射程|远程)\d+（一个生物）\+\d+vs\.?(?:AC|强韧|反射|意志)命中：/.test(p.effectText.replace(/\s/g,""))) {
+    const candidate:AttackOption={...p,coverage:"fully",unparsed:undefined};
+    const matched=parseChoice(candidate,owner);
+    if (matched && candidate.damageReplacement) {
+      Object.assign(p,candidate);
+      return matched;
+    }
+    return;
+  }
+  return parseChoice(p,owner);
+}
+
+function parseChoice(p:AttackOption,owner:string) {
+  if (!p.hit || p.attack===null || p.multiRefs || p.multiHits || p.second || p.trigger || p.conditionalBasic ||
+      p.critExpr || p.coverage!=="fully") return;
+  const context=choiceContext(p,owner);
+  if (!context) return;
+  const {free,fields}=context;
   const raw=p.hit;
   const hit=raw.replace(/\s/g,"").replace(/。$/,"");
   const base=baseHit.exec(hit);
@@ -137,6 +217,24 @@ export function readDamageChoice(p:AttackOption,owner:string) {
     ongoing(persistent[1],persistent[2],{...test,negate:true});
     ongoing(persistent[4],persistent[5],test);
   } else if (rest) {
+    const prone=/。若该([^。，]+?)对目标有战斗优势，?则目标倒地$/.exec(rest);
+    const push=/，且该([^。，]+?)推动目标([1-9]\d*)格$/.exec(rest);
+    const control=/。目标被支配直到它在不邻接该([^。，]+?)的情况下开始回合$/.exec(rest);
+    const extra=prone??push??control;
+    if (extra) {
+      if (!owner.includes(extra[1])) return;
+      rest=rest.slice(0,-extra[0].length);
+      if (prone) effects.push({kind:"prone",condition:"prone",when:"hit",onResolve:true,requiresAdvantage:true,raw});
+      if (push) {
+        fields.forcedDist=Number(push[2]);
+        effects.push({kind:"push",value:fields.forcedDist,when:"hit",raw});
+      }
+      if (control) effects.push({kind:"condition",condition:"dominated",when:"hit",onResolve:true,
+        untilNonAdjacentStart:true,duration:"直到目标在不邻接来源时开始回合",raw});
+    } else if (rest.endsWith("，且目标倒地")) {
+      rest=rest.slice(0,-"，且目标倒地".length);
+      effects.push({kind:"prone",condition:"prone",when:"hit",onResolve:true,raw});
+    }
     const initial=/^，且目标倒地。/.test(rest);
     const clause=rest.replace(/^，且目标倒地。|^[，（]/,"");
     const tail=clause.match(/(?:[。，](?:以及|目标受到)(\d+)点持续伤害（豁免终止）|，且目标被标记直到该(.+?)下回合结束)$/);
@@ -148,7 +246,8 @@ export function readDamageChoice(p:AttackOption,owner:string) {
     const test=stateOf(condition,owner);
     const expr=front?.[2]??back![1];
     if (!parseDiceExpr(expr) || (front ? front[3] : back![2])!==base[2]) return;
-    if ((!test || test.subject==="target") && !/^(近战|射程|远程)/.test(p.range)) return;
+    const single=/^(近战|射程|远程)/.test(p.range);
+    if (test?.subject==="target" && !single) return;
     if (tail?.[2] && !owner.includes(tail[2])) return;
     const alternate=main.includes("改为受到");
     if (test) {
@@ -157,8 +256,12 @@ export function readDamageChoice(p:AttackOption,owner:string) {
       const label=condition.replace(/^(?:如果|若|在)/,"").replace(/，$/,"");
       const ifBattle=battlefieldTest(label,owner);
       if (!ifBattle || alternate) return;
+      if (ifBattle.kind==="burstOrigin") {
+        const a=parseDiceExpr(base[1])!, b=parseDiceExpr(expr)!;
+        if (!/^区域\s*\d+\s*爆发/.test(p.range) || a.diceSides!==b.diceSides || a.diceCount!==b.diceCount) return;
+      } else if (!single) return;
       p.damageReplacement={ifBattle,label,expr};
-      if (ifBattle.kind==="endedForm") {
+      if (ifBattle.kind==="endedForm" || ifBattle.kind==="hiddenFromTarget") {
         p.coverage="partial";
         (p.unparsed??=[]).push("【条件替换伤害】需 DM 确认"+label+"，成立时改用 "+expr);
       }
@@ -173,6 +276,8 @@ export function readDamageChoice(p:AttackOption,owner:string) {
   if (free) p.requirements=[{kind:"noGrab",name:"没有擒抱生物"}];
   p.damageType=damageType(base[2]);
   if (rider) p.additionalDamage={expr:rider[1],type:damageType(rider[2])};
+  Object.assign(p,fields);
+  effects.push(...context.effects);
   p.effectSpecs=effects.length ? effects : undefined;
   return hit;
 }

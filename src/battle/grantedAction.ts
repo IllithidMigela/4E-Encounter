@@ -2,7 +2,15 @@ import type {AttackOption,Combatant,GrantedAction} from "../types";
 import {effectiveMoveLimit,isDead,parseRange,rangeStatus,sameTeam,tokenDistance} from "../engine";
 import {canAct,canMove,prohibited} from "./conditionRules";
 
-export interface PendingGrant {actor:string;source:string;rule:GrantedAction}
+export interface PendingGrant {actor:string;source:string;rule:GrantedAction;allyWithin?:number}
+
+/** 先结算推移，再按最新位置选择一名受令盟友。 */
+export function shiftOrder(power:AttackOption,source:string):PendingGrant|undefined {
+  const move=power.shiftAfter;
+  if (!move) return;
+  return {source,actor:source,allyWithin:move.allyWithin,
+    rule:{basic:[],cost:move.allyWithin?"free":"none",target:"normal",shift:move.distance}};
+}
 
 export function recipients(source:Combatant,rule:NonNullable<AttackOption["recipients"]>,units:Combatant[],walls:Set<string>) {
   const field=new Map(units.map(c=>[c.cid,c]));
@@ -16,10 +24,11 @@ export function recipients(source:Combatant,rule:NonNullable<AttackOption["recip
 /** 只列可回查的基本攻击。先确定最近盟友，再判射程和效果线，不能跳到更远的盟友。 */
 export function grantedOptions(order:PendingGrant,units:Combatant[],walls:Set<string>,enforce:boolean) {
   const {actor,rule,source}=order;
+  if (order.allyWithin!==undefined) return;
   const unit=units.find(c=>c.cid===actor);
   if (!unit?.pos || unit.hp<=0 || !canAct(unit).ok) return;
   const shift=rule.shift && canMove(unit).ok && !unit.conditions.includes("prone") && !prohibited(unit,"shift")
-    ? effectiveMoveLimit(unit) : 0;
+    ? Math.min(effectiveMoveLimit(unit),typeof rule.shift==="number"?rule.shift:Infinity) : 0;
   const field=new Map(units.map(c=>[c.cid,c]));
   const candidates=units.filter(c=>c.cid!==actor && c.pos && !isDead(c) &&
     (rule.target!=="nearestAlly" || sameTeam(unit,c,field)));

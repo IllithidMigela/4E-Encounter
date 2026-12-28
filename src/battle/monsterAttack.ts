@@ -1,5 +1,5 @@
 import {isDead,losBlocked,sameTeam,tokenDistance} from "../engine";
-import {planAttack} from "../attackPlan";
+import {planAttack,validCount} from "../attackPlan";
 import {isObjectCid,type AttackOption,type Combatant,type TargetResolution} from "../types";
 
 /** 未记录的事实由 DM 核实。不能从同名攻击推断持有装备或当前形态。 */
@@ -17,7 +17,7 @@ export function checkRequirements(actor:Pick<Combatant,"equippedItems"|"currentF
     }
     const gear=req.kind==="equipment";
     const ok=gear ? actor.equippedItems?.includes(req.name) :
-      actor.currentForm===undefined ? undefined : actor.currentForm.replace(/形态$/,"")===req.name;
+      !actor.currentForm ? undefined : (req.alternatives??[req.name]).includes(actor.currentForm.replace(/形态$/,""));
     const label=gear?"装备"+req.name:"处于"+req.name+"形态";
     if (ok===undefined) unknown.push(label);
     else if (!ok) unmet.push(label);
@@ -30,9 +30,9 @@ export function replacementCharge(power:AttackOption,powers:AttackOption[]) {
   const charge=power.charge;
   const refs=powers.filter(a=>a.key===charge?.powerKey);
   if (!charge || refs.length!==1 || refs[0].key!==power.key || !/^近战\s*\d+$/.test(power.range) ||
-      power.kind!=="standard" || power.multiHits || power.multiRefs || power.coverage!=="fully") return;
+      power.kind!=="standard" || !validCount(power.multiHits??1) || power.multiRefs || power.multiSplit || power.multiCond || power.coverage!=="fully") return;
   const name=refs[0].name.replace(/（[^）]*）/g,"").trim();
-  const plan=planAttack({...power,multiRefs:[{name,count:1}]},powers,1);
+  const plan=planAttack({...power,multiHits:undefined,multiRefs:[{name,count:1}]},powers,1);
   if (typeof plan==="string" || plan.segRefs?.length!==1) return;
   const segment=plan.segRefs[0];
   return {...power,key:"es-act-charge",attack:segment.attackBonus,defense:segment.defense,
@@ -42,9 +42,30 @@ export function replacementCharge(power:AttackOption,powers:AttackOption[]) {
 
 /** 仅投影到移动借机的检定副本，中断、取消和正常结束均无须清理棋子。 */
 export function chargeDefense(mover:Combatant,attack?:AttackOption):Combatant {
-  if (!attack?.charge) return mover;
+  if (!attack?.charge || !Object.keys(attack.charge.defMods).length) return mover;
   return {...mover,effects:[...mover.effects??[],{kind:"buff",label:"冲锋期间",source:attack.name,
     defMods:attack.charge.defMods}]};
+}
+
+export function monsterHitPush(power:AttackOption) {
+  return power.monsterSource && power.effectSpecs?.find(s=>s.kind==="push" && s.when==="hit");
+}
+
+/** 推动的每一步都必须使目标离来源更远。直线落点也要逐格核对。 */
+export function legalPush(source:Combatant|undefined,mover:Combatant,to:{x:number;y:number},limit:number) {
+  if (!source?.pos || !mover.pos) return false;
+  const from=mover.pos;
+  const steps=tokenDistance(from,1,to,1);
+  if (!Number.isSafeInteger(steps) || steps<1 || steps>limit) return false;
+  const dx=(to.x-from.x)/steps,dy=(to.y-from.y)/steps;
+  if (!Number.isInteger(dx) || !Number.isInteger(dy)) return false;
+  let distance=tokenDistance(source.pos,source.size,from,mover.size);
+  for (let i=1;i<=steps;i++) {
+    const next=tokenDistance(source.pos,source.size,{x:from.x+dx*i,y:from.y+dy*i},mover.size);
+    if (next<=distance) return false;
+    distance=next;
+  }
+  return true;
 }
 
 /** 另选目标只进入伤害管线，不向原攻击添加命中、重击、附效或反应目标。 */

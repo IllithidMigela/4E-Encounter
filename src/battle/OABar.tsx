@@ -7,6 +7,7 @@ import { fmtMod } from "../engine";
 import { effectiveStatsOf } from "./effectiveStats";
 import { StatValue } from "./StatValue";
 import { parseDiceExpr } from "../dice";
+import {initialAttackBonus} from "../attackDamagePreview";
 import {chooseHitDamage} from "./hitState";
 
 import type {ProtectionChoice} from "./protection";
@@ -62,7 +63,7 @@ export default function OABar({ restored,onDraft,onPause,previewProtection,decla
   const [rulings,setRulings]=useState<Record<number,boolean>>({});
   const choices=provokers.map((p,i)=>{
     const actor=ctx.combatants.find(c=>c.cid===p.enemyCid);
-    return actor && chooseHitDamage(p.power,actor,mover,ctx,rulings[i]);
+    return actor && chooseHitDamage(p.power,actor,mover,{...ctx,mode:kind==="reaction"?"normal":"opportunity"},rulings[i]);
   });
   const pending=!autoResults && selected.some(({index})=>choices[index]?.coverage==="partial");
   const duplicate = enforceBudget && new Set(selected.map(x=>x.p.enemyCid)).size !== selected.length;
@@ -163,7 +164,7 @@ export default function OABar({ restored,onDraft,onPause,previewProtection,decla
             const d20 = res ? res.d20 : manualD20[index] ?? "";
             const dmg = res ? res.damage : 0;
             const enemy = byId.get(p.enemyCid);
-            const attack = enemy && effectiveStatsOf(enemy,p.power.attack ?? 0,{...p.power,opponent:mover}).attack;
+            const attack = enemy && effectiveStatsOf(enemy,initialAttackBonus(p.power,enemy),{...p.power,opponent:mover}).attack;
             const defense = effectiveStatsOf(mover,0,{...p.power,opponent:enemy})[p.power.defense];
             const hit = res ? res.hit : false;
             return (

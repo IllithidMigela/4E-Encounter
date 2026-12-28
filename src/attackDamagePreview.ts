@@ -1,12 +1,19 @@
 import type { AttackOption, AttackSegment, Combatant } from "./types";
 import { isBloodied } from "./core/rules/hp";
 import type { SegStats } from "./attackPlan";
-import { maxDamage } from "./dice";
+import { maxDamage, parseDiceExpr } from "./dice";
 
 export interface DamagePreview {total:number;parts:number[];expr?:string;additionalDamage?:AttackSegment["additionalDamage"]}
 
 export function initialAttackBonus(power:AttackOption,actor:Combatant) {
   return power.bloodiedAttack!==undefined && isBloodied(actor) ? power.bloodiedAttack : power.attack??0;
+}
+
+/** 起始格只改变加数，整个爆发共用原式的一组骰面。 */
+export function areaDamageBonus(power:AttackOption,expr:string) {
+  const rule=power.damageReplacement;
+  if (!rule || !("ifBattle" in rule) || rule.ifBattle.kind!=="burstOrigin" || rule.expr!==expr) return 0;
+  return parseDiceExpr(expr)!.bonus-parseDiceExpr(power.damageExpr)!.bonus;
 }
 
 export function riderRoll(power:Pick<AttackOption,"additionalDamage"|"flankingDamage">,crit:boolean,flanking:boolean,read:(expr:string)=>number|undefined) {

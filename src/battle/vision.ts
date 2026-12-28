@@ -1,7 +1,30 @@
 import { tokenDistance, type Point } from "../engine";
-import type { Combatant, FogLevel } from "../types";
+import type { AttackOption, Combatant, FogLevel, Zone } from "../types";
 import { prohibited } from "./conditionRules";
 import { effectLine } from "./effectLine";
+
+/** 结界占地固定在施放时的目标空间，离开后不跟随棋子。 */
+export function zoneAroundTarget(power:AttackOption,ownerCid:string,target:Combatant,
+  cols:number,rows:number,round:number,turnIndex:number,id:string):Zone|undefined {
+  const rule=power.targetZone;
+  if (!rule || !target.pos) return;
+  const cells:string[]=[];
+  const {x,y}=target.pos;
+  for (let i=Math.max(0,x-rule.radius);i<Math.min(cols,x+target.size+rule.radius);i++)
+    for (let j=Math.max(0,y-rule.radius);j<Math.min(rows,y+target.size+rule.radius);j++) cells.push(i+","+j);
+  return {id,kind:"zone",ownerCid,cells,fog:rule.fog,createdRound:round,createdTurnIndex:turnIndex,
+    duration:"untilOwnerTurnEnd",trigger:"none",source:{name:power.name,powerKey:power.key},
+    effect:{kind:"manual",raw:power.effect??power.effectText}};
+}
+
+/** 派生视野层，保留原始地形，重叠结界各自到期。 */
+export function zoneFog(fog:Record<string,FogLevel>,zones:readonly Zone[]) {
+  if (!zones.some(z=>z.fog==="light")) return fog;
+  const view={...fog};
+  for (const z of zones) if (z.fog==="light") for (const k of z.cells)
+    if (!view[k] || view[k]==="dim") view[k]="light";
+  return view;
+}
 
 type Subject = { pos: Point; size: number; unit?: Combatant };
 const names = { light:"轻雾", heavy:"重雾", dim:"昏暗", dark:"黑暗" };

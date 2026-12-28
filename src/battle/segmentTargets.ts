@@ -21,7 +21,7 @@ export function segmentRule(attack: AttackOption): Rule {
 export function aimTargetSpec(attack: AttackOption): ReturnType<typeof parseTargetSpec> & {perSegment?:boolean} {
   const spec = parseTargetSpec(attack.target);
   const n = attack.multiHits ?? 1;
-  if (n < 2 || !validCount(n) || attack.multiCond || spec.forced) return spec;
+  if (attack.charge || n < 2 || !validCount(n) || attack.multiCond || spec.forced) return spec;
   const type = parseRange(attack.range).type;
   if (type !== "melee" && type !== "ranged") return spec;
   return {...spec, min:segmentRule(attack).distinct ? n : 1, max:n, perSegment:true};

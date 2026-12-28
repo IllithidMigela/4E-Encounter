@@ -24,13 +24,14 @@ import {
   type Point,
 } from "../engine";
 import { applyEffectToCombatant,packetDetailText } from "./resolve";
-import {riderRoll} from "../attackDamagePreview";
+import {initialAttackBonus,riderRoll} from "../attackDamagePreview";
 import { effectiveStatsOf } from "./effectiveStats";
 import { maxDamage, parseDiceExpr } from "../dice";
 export { turnResponses } from "./turnResponse";
 
 /** 触发检测上下文（不变数据；App 每次调用时从当前状态装配） */
 export interface TriggerCtx {
+  mode?:HitContext["mode"];
   fog?:HitContext["fog"];
   noDamageMods?:boolean;
   /** 全体参战者（含发起者/移动者） */
@@ -95,15 +96,23 @@ export function oaPowerOf(c: Pick<Combatant, "attacks">): AttackOption | null {
     !a.charge && !a.requirements?.length && !a.criticalReview);
   const imm = attacks.find((a) => a.kind === "immediate" && (a.trigger ?? "").includes("借机") && a.attack !== null);
   if (imm) return imm;
-  // 回退：射程最近战、有攻加的威能（视作基本攻击）；射程大的优先
+  // 明示的怪物基本攻击优先。借机条只结算伤害，不能遗漏位移或附效。
+  const basic=attacks.find(a=>a.monsterSource && a.basicMode==="melee" && a.kind==="standard" && a.attack!==null);
+  if (basic?.damageReplacement) {
+    if (basic.shiftBefore || basic.shiftAfter || basic.targetZone || basic.effectSpecs?.length ||
+        basic.multiHits || basic.trigger || basic.freq!=="随意" || basic.roundLimit) return null;
+    return basic;
+  }
+  // 兼容旧的无空格近战条目，不将普通威能提升为基本攻击。
   const melee = attacks
-    .filter((a) => (!a.monsterSource || a.kind === "standard") && a.attack !== null && /^近战\d+/.test(a.range ?? ""))
+    .filter((a) => (!a.monsterSource || a.kind === "standard") && a.attack !== null && !a.shiftBefore &&
+      /^近战\d+/.test(a.range ?? ""))
     .sort((a, b) => (reachOf(a) - reachOf(b)));
   return melee[0] ?? null;
 }
 
 function reachOf(a: AttackOption): number {
-  const m = (a.range ?? "").match(/近战(\d+)/);
+  const m = (a.range ?? "").match(/近战\s*(\d+)/);
   return m ? parseInt(m[1], 10) : 0;
 }
 
@@ -114,6 +123,7 @@ function opportunityPower(e:Combatant, reach:number, pos:Point, size:number) {
   return e.attacks.find(a=>{
     const source=a.monsterSource;
     return source && !a.charge && !a.requirements?.length && !a.criticalReview &&
+      !a.shiftBefore && !a.shiftAfter && !a.targetZone && !(a.damageReplacement && a.effectSpecs?.length) &&
       e.rawText?.slice(source.start,source.end).split("</div>",1)[0].includes("{{$:/dnd/images/meleebasic}}") &&
       a.kind==="standard" && a.freq==="随意" && !a.trigger && !a.triggerAction && !a.usageReview && !a.roundLimit &&
       a.attack!=null && Number(/^近战\s*(\d+)$/.exec(a.range)?.[1])>=distance;
@@ -252,14 +262,14 @@ export function settleOABatch(
     const markedPenalty =
       enemy.conditions.includes("marked") && markerName && target.cid !== markerName && (markerId || target.name !== markerName) ? 2 : 0;
     // P0-8：借机者自身的攻击骰修正（效果型 buff）一并计入
-    const stats = effectiveStatsOf(enemy,p.power.attack ?? 0,{...p.power,opponent:target});
+    const stats = effectiveStatsOf(enemy,initialAttackBonus(p.power,enemy),{...p.power,opponent:target});
     const attackBonus = stats.attack.effective - markedPenalty;
     const total = d20 + attackBonus;
     const defense = effectiveStatsOf(target,0,{...p.power,opponent:enemy})[p.power.defense].effective;
     const hit = natural || (!fumble && total >= defense);
     const crit = hit && d20 >= (p.power.criticalFrom??20);
     // 伤害：重击取最大；无伤害表达式 → 仍按注入点数（DM 手填）
-    const choice=hit ? chooseHitDamage(p.power,enemy,target,ctx,roll.ruling) : undefined;
+    const choice=hit ? chooseHitDamage(p.power,enemy,target,{...ctx,mode:ctx.mode??"opportunity"},roll.ruling) : undefined;
     const expr = choice?.expr?.trim()??"";
     const exprValid = !!expr && !!parseDiceExpr(expr);
     const rolled = !hit || choice?.coverage==="partial" ? 0 : crit && exprValid
@@ -329,6 +339,8 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
           // P0-5：「豁免终止」写入 condUntil.saveOn，由回合边界掷豁免移除
           if (grabDeadline && s.condition==="grabbed") {
             (out.condUntil??={}).grabbed={...grabDeadline,saveOn:s.saveOn};
+          } else if (s.untilNonAdjacentStart && turn?.sourceId) {
+            (out.condUntil??={})[s.condition]={at:"start",appliedBy:turn.sourceId,untilNonAdjacentStart:true,dur:s.duration};
           } else if (s.untilSourceEnd && !s.saveOn && turn?.sourceId && turn.activeId) {
             (out.condUntil ??= {})[s.condition] = {
               at:"end", source:turn.sourceId, phase:turn.activeId === turn.sourceId ? 2 : 1,

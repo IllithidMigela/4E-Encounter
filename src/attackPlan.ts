@@ -4,6 +4,7 @@ import { parseDiceExpr } from "./dice";
 export interface SegStats {
   label?: string;
   attackBonus: number;
+  bloodiedAttack?: number;
   defense: DefenseKey;
   damageExpr: string;
   critExpr?: string;
@@ -78,7 +79,8 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
     const choices = exact.length ? exact : candidates;
     if (choices.length !== 1) return "找不到唯一引用攻击：" + name;
     const found = choices[0];
-    if ((found.charge && (attack.charge?.powerKey!==found.key || count!==1)) || found.otherDamage || found.criticalReview)
+    if (found.shiftBefore || found.shiftAfter || found.targetZone || found.fixedMissDamage || (found.damageReplacement && found.halfDamageOnMiss) ||
+        (found.charge && (attack.charge?.powerKey!==found.key || count!==1)) || found.otherDamage || found.criticalReview)
       return "引用攻击另有移动、选目标或伤害裁决，请核对原文。";
     for (const r of found.requirements??[])
       if (!requirements.some(x=>x.kind===r.kind && x.name===r.name)) requirements.push(r);
@@ -89,7 +91,7 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
     first ??= found;
     if (found.range !== first.range) sameRange = false;
     for(let i=0; i<ref.count; i++) segRefs.push({
-      label:found.name, attackBonus:found.attack!, defense:found.defense,
+      label:found.name, attackBonus:found.attack!, bloodiedAttack:found.bloodiedAttack, defense:found.defense,
       damageExpr:found.damageExpr, critExpr:found.critExpr, rollCritical:found.rollCritical, criticalFrom:found.criticalFrom, damageReplacement:found.damageReplacement,
       damageType:found.damageType, additionalDamage:found.additionalDamage, effectSpecs:found.effectSpecs
     });

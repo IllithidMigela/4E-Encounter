@@ -155,7 +155,7 @@ function readExtra(p:ExtraPause,snapshot:unknown,history:UndoUnit[],auto:AutoSet
        dice.current(JSON.stringify(["攻击",t.cid,1]))?.total!==t.roll)return null
     const loss=attackLoss(unit.damages,t.cid)
     if(before?!matchesLife(unit,{target:t.cid,hp:c.hp,tempHp:c.tempHp,...loss},before):
-       ((t.hit || t.half) && t.damageTotal>0) || loss.hpLoss || loss.absorbed)return null
+       ((t.hit || t.half || t.fixedMiss) && t.damageTotal>0) || loss.hpLoss || loss.absorbed)return null
     if(events.some(e=>e.type==="firstBloodied" && e.cid===c.cid) && !c.bloodiedThisEncounter)return null
   }
   restoreExtra(action,scene)
@@ -237,7 +237,7 @@ function checkLegacy(p:LegacyPause,snapshot:unknown,history:UndoUnit[],auto:Auto
         if(!target || hit.target!==t.cid || hit.target===actor.cid ||
           target.hp!==hit.hp || target.tempHp!==hit.tempHp)return false
         if(before ? !matchesLife(unit,hit,before) :
-          ((t.hit || t.half) && t.damageTotal>0) || hit.hpLoss!==0 || hit.absorbed!==0)return false
+          ((t.hit || t.half || t.fixedMiss) && t.damageTotal>0) || hit.hpLoss!==0 || hit.absorbed!==0)return false
         const result=record.results?.[i]
         if(multi && (!result || result.target!==t.cid || result.hit!==t.hit ||
           result.roll!==t.roll || result.damageTotal!==t.damageTotal))return false

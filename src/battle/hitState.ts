@@ -1,5 +1,5 @@
 import {isBloodied} from "../core/rules/hp";
-import {isDead,sameTeam,tokenDistance} from "../engine";
+import {isDead,sameTeam,tokenDistance,type CoverLevel,type Point} from "../engine";
 import {isObjectCid,type BattlefieldCondition,type Combatant,type FogLevel,type HitState,type AttackOption} from "../types";
 import {effectLine} from "./effectLine";
 import {visionBetween} from "./vision";
@@ -13,11 +13,21 @@ export function matchesState(test:HitState,source:Combatant,target:Combatant):bo
   return test.negate ? !present : present;
 }
 
-export type HitContext = {combatants:readonly Combatant[]; obstacles:ReadonlySet<string>; fog?:Record<string,FogLevel>};
+export type HitContext = {combatants:readonly Combatant[]; obstacles:ReadonlySet<string>; fog?:Record<string,FogLevel>;
+  mode?:"normal"|"charge"|"opportunity"; anchor?:Point; cover?:Record<string,CoverLevel>};
 
 /** undefined 表示缺少事实。当前形态不能证明正是本次攻击结束了形态。 */
 export function checkBattlefield(test:BattlefieldCondition,source:Combatant,target:Combatant,ctx?:HitContext):boolean|undefined {
-  if (!ctx || test.kind==="endedForm") return;
+  if (!ctx || test.kind==="endedForm" || test.kind==="hiddenFromTarget") return;
+  if (test.kind==="attackMode") return ctx.mode && ctx.mode===test.mode;
+  if (test.kind==="noCover") {
+    const cover=ctx.cover?.[target.cid];
+    return cover===undefined ? undefined : cover==="none";
+  }
+  if (test.kind==="burstOrigin") {
+    if (!ctx.anchor || !target.pos) return;
+    return tokenDistance(ctx.anchor,1,target.pos,target.size)===0;
+  }
   if (test.kind==="perception") {
     const [observer,subject]=test.observer==="target"?[target,source]:[source,target];
     if (!observer.pos || !subject.pos || isObjectCid(observer.cid)) return;

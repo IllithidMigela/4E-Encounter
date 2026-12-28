@@ -14,7 +14,8 @@ export type MoveField = {
 
 /** 选格时按现状复算。快步按移动力寻路，瞬移只检查视线和落点。 */
 export function planSelfMove(actor:Combatant, attack:AttackOption, dest:Point, field:MoveField) {
-  const move = attack.selfMove;
+  const move:AttackOption["selfMove"]=attack.shiftBefore
+    ? {kind:"shift",distance:attack.shiftBefore} : attack.selfMove;
   const from = actor.pos;
   if (!move || !from || actor.hp <= 0 || !canAct(actor).ok ||
       !Number.isSafeInteger(move.distance) || move.distance < 1) return "当前不能使用此移动威能。";
@@ -24,6 +25,11 @@ export function planSelfMove(actor:Combatant, attack:AttackOption, dest:Point, f
   return typeof plan==="string"?plan:move.kind==="teleport"?
     {kind:"teleport",budget:payment.budget,distance:plan.cost} as const:
     {kind:"shift",budget:payment.budget,...plan} as const;
+}
+
+/** 前置快步已付原威能的动作与次数，后续检定沿用原威能身份。 */
+export function attackAfterShift(power:AttackOption):AttackOption {
+  return {...power,kind:"none",prepaidShift:true,shiftBefore:undefined,freq:undefined,roundLimit:undefined};
 }
 
 /** 已通过落点复核且完成费用提交，第一步之前解除自身状态。 */

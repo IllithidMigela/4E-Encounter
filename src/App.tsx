@@ -2,7 +2,7 @@ import { applyGroupCard } from "./monsterCardEdit";
 import SceneExtras,{readPalette,type WallPalette} from "./battle/SceneExtras";
 import { readMapTexts, rotateMapTexts } from "./battle/mapTexts";
 import { readColorNotes, isCellColor } from "./battle/colorLegend";
-import { visionBetween } from "./battle/vision";
+import { visionBetween, zoneAroundTarget, zoneFog } from "./battle/vision";
 import { placeLowWall } from "./battle/lowWall";
 import { reachableCells } from "./battle/effectLine";
 import {inspectDestination,retainedOpportunities,planProtection,type ProtectionChoice} from "./battle/protection";
@@ -11,15 +11,15 @@ import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
 import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
 import { isBloodied } from "./core/rules/hp";
 import { applySegmentEffects } from "./battle/segmentEffects";
-import {chargeDefense,checkRequirements,otherDamageTargets,replacementCharge} from "./battle/monsterAttack";
-import { grantedOptions, grantedSlide, recipients, type PendingGrant } from "./battle/grantedAction";
+import {chargeDefense,checkRequirements,legalPush,monsterHitPush,otherDamageTargets,replacementCharge} from "./battle/monsterAttack";
+import { grantedOptions, grantedSlide, recipients, shiftOrder, type PendingGrant } from "./battle/grantedAction";
 import { removeOngoing } from "./battle/ongoingSave";
 import { releaseGrab } from "./engine";
 import { packetDetailText } from "./battle/resolve";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
 import MoveStopDialog,{type Waypoint} from "./battle/MoveStopDialog";
 import {countAttempts,leavingOA,left,modeName,moveLimit,nextEntry,onEntry,skipReason,type Journey,type MoveStop} from "./battle/movingAttack";
-import { planSegment,planSelfMove,beforeSelfMove } from "./battle/selfMove";
+import { planSegment,planSelfMove,beforeSelfMove,attackAfterShift } from "./battle/selfMove";
 import { beginPowerUse, powerAction, powerEntry, triggeredCost } from "./battle/powerEntry";
 import {forkTimeline,readBranches,replayableAttack,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
@@ -76,7 +76,7 @@ import {
   coverOf,
   wallAdjacent,
   wallValidate,
-  wallCellsOwnedBy,
+  wallCellsOwnedBy, zoneExpired,
   sameTeam,
   teamOf,
   terrainCostFor,
@@ -462,6 +462,7 @@ interface PendingNotice {
 
 /** 逐格移动会话：移动被触发点（借机/区域/灵气裁决）暂停时保存剩余路径。 */
 interface MoveSession {
+  afterShift?:AttackOption;
   journey?:Journey;
   stopKey?:string;
   rangedChoice?:ExtraChoice;
@@ -771,6 +772,7 @@ export default function App() {
     [updateWorld],
   );
   const [fog, setFog] = useState<Record<string, FogLevel>>({});
+  const sightFog=useMemo(()=>zoneFog(fog,zones),[fog,zones]);
   // 涂色图层：格 "x,y" → 用户涂抹的地图底色；mapColor 为涂色工具的当前画笔颜色
   const [wallPalette,setWallPalette]=useState<WallPalette>({});
   const [mapTexts, setMapTexts] = useState<import("./types").MapText[]>([]);
@@ -2011,12 +2013,12 @@ export default function App() {
       for (const t of combatants) {
         if (!t.pos || !targetIds.includes(t.cid)) continue;
         const result = visionBetween({pos:actor.pos,size:actor.size,unit:actor},
-          {pos:t.pos,size:t.size,unit:t},obstacles,fog);
+          {pos:t.pos,size:t.size,unit:t},obstacles,sightFog);
         if (result.conceal) out[t.cid] = result.conceal;
       }
       return out;
     },
-    [combatants, fog, obstacles],
+    [combatants, sightFog, obstacles],
   );
   /** 支付动作槽（开关关闭 = 免检）：返回扣除后的新预算；不足返回 null。
    * P0-6：晕眩（dazed）只能做一个动作 → 支付一次后所有槽位清空。 */
@@ -2995,12 +2997,16 @@ export default function App() {
         return;
       }
       const attacker = combatants.find((c) => c.cid === effectMove.attackerId);
+      const push=monsterHitPush(effectMove.attack);
+      if (push && (effectMove.moved.includes(mover.cid) || !legalPush(attacker,mover,to,push.value??0))) {
+        pushLog("请在威能允许的距离内，一次选定逐格远离来源的推动落点。","warn");return;
+      }
       const rush=effectMove.attack.chargeRush;
       if(rush && (!attacker?.pos || gridDistance(from,to)!==1 ||
         tokenDistance(attacker.pos,attacker.size,to,mover.size)<=tokenDistance(attacker.pos,attacker.size,from,mover.size))){
         pushLog("冲撞只能将目标向远离攻击者的方向推 1 格。","warn");return;
       }
-      const verb = forcedVerb(from, to, attacker?.pos ?? null);
+      const verb = push ? "推" : forcedVerb(from, to, attacker?.pos ?? null);
       beginUndo(round, mover.cid, `${mover.name} 被【${effectMove.attack.name}】强制移动`);
       snapBefore(mover.cid);
       setCombatantPos(mover.cid, to, mover.size);
@@ -3028,7 +3034,8 @@ export default function App() {
       commitUndo();
       if(rush){setEffectMove(null);return;}
       setEffectMove((m) =>
-        m ? { ...m, moved: m.moved.includes(mover.cid) ? m.moved : [...m.moved, mover.cid], mover: null } : m,
+        m ? { ...m, moved: m.moved.includes(mover.cid) ? m.moved : [...m.moved, mover.cid], mover: null,
+          origPts:push ? {...m.origPts,[mover.cid]:from} : m.origPts } : m,
       );
     },
     [effectMove, combatants, mapCols,mapRows,obstacles,chasm,difficult,water,pushLog,round, beginUndo, snapBefore, patchCombatant, applyEnterSideEffects, markChasmFall, pushTurnLog, commitUndo, setCombatantPos],
@@ -3138,7 +3145,7 @@ export default function App() {
     battleBus.emit({type:"usePower",cid:actor.cid,power:attack,targetIds:[actor.cid]});
     if (plan.kind==="shift") {
       moveSessionRef.current = {mover,remaining:plan.path,traveled:[],startPos:from,
-        opts:{dist:plan.dist,limited:false,shift:true,power:attack}};
+        afterShift:attack.shiftBefore?attack:undefined,opts:{dist:plan.dist,limited:false,shift:true,power:attack}};
       runMoveSessionRef.current();
     } else {
       setCombatantPos(actor.cid,dest,actor.size);
@@ -3271,7 +3278,7 @@ export default function App() {
           return;
         }
         const dest = { x, y };
-        if (teleportMode.grantedShift || teleportMode.power?.attack.selfMove) {
+        if (teleportMode.grantedShift || teleportMode.power?.attack.selfMove || teleportMode.power?.attack.shiftBefore) {
           placeSelfMove(teleportMode,mover,dest);
           return;
         }
@@ -3439,6 +3446,13 @@ export default function App() {
         } else pushTurnLog(text, "normal", "action", mover.cid, { act: "move" });
       }
       commitUndo();
+      if (s.afterShift && !stopped && !aborted && !s.remaining.length && mover.hp>0 && canAct(mover).ok) {
+        // 首段起步时已支付动作与次数，后续攻击仍用原威能的伤害、来源和效果。
+        setAim({attackerId:mover.cid,attack:attackAfterShift(s.afterShift)});
+        setAimOrigin(null);
+        setAimSel([]);
+        pushLog("快步完成，请选择攻击目标。","normal");
+      }
       if(s.charge && !stopped && !aborted && !s.remaining.length && mover.hp>0 && canAct(mover).ok){
         const {attack,targetId}=s.charge;
         const target=combatants.find(c=>c.cid===targetId);
@@ -4015,9 +4029,10 @@ export default function App() {
     snapshotCombatants,mapCols,mapRows,obstacles,zones,onCombatantDied]);
 
   const advanceAfterSaves=useCallback(()=>{
-    expireZones(zones.filter(z=>z.duration==="untilOwnerTurnEnd" && z.ownerCid===turnOrder[turnIndex]).map(z=>z.id),"区域效果到期","end");
+    expireZones(zones.filter(z=>z.duration==="untilOwnerTurnEnd" && z.ownerCid===turnOrder[turnIndex] &&
+      (!z.fog || zoneExpired(z,{round,turnIndex}))).map(z=>z.id),"区域效果到期","end");
     nextTurn();
-  },[turnOrder,turnIndex,expireZones,zones,nextTurn]);
+  },[turnOrder,turnIndex,expireZones,zones,nextTurn,round]);
   const finishTurn = useCallback((choice?:PhaseChoice)=>{
     runBoundary("end",choice,advanceAfterSaves);
   },[runBoundary,advanceAfterSaves]);
@@ -4145,7 +4160,8 @@ export default function App() {
         pushLog("该方向无法移动（界外 / 障碍 / 棋子占据 / 来源无效果线）。", "warn");
         return;
       }
-      if(effectMove.segmentMove || effectMove.attack.chargeRush || effectMove.hitOnly === undefined){
+      if(effectMove.segmentMove || effectMove.attack.chargeRush || effectMove.hitOnly === undefined ||
+          monsterHitPush(effectMove.attack)){
         applyForcedMoveStraight(mover,to,1,true);return;
       }
       beginUndo(round, cid, `${mover.name} 被【${effectMove.attack.name}】强制移动`);
@@ -4373,7 +4389,20 @@ export default function App() {
         moved:[],mover:t.cid,hitOnly:[t.cid],origPts:{},segmentMove:true});
       return;
     }
-    commitUndo();
+    const newZones:Zone[]=[];
+    if (r.attack.targetZone) for (const t of r.targets) {
+      const target=combatants.find(c=>c.cid===t.cid);
+      const zone=target && zoneAroundTarget(r.attack,attacker.cid,target,mapCols,mapRows,round,turnIndex,"z"+nextCid());
+      if (zone) newZones.push(zone);
+      else pushLog("结界缺少目标位置，请 DM 核对。","warn");
+    }
+    if (newZones.length) {
+      setZones([...zones,...newZones]);
+      pushTurnLog(responseName(attacker)+" 生成轻度模糊结界，持续至其下回合结束。","normal","action",attacker.cid);
+    }
+    commitUndo(undefined,newZones.length?[...zones,...newZones]:undefined);
+    const shift=shiftOrder(r.attack,attacker.cid);
+    if (shift) setGrants(prev=>[...prev,shift]);
     // 攻击命中 + 含推拉滑 → 进入强制移动方向模式（仅命中目标，批 1-8）；无推拉滑 → 直接语义化挂载效果
     // 批 4-4a-3：物体不参与强制移动/状态挂载（墙/陷阱不可被推拉、不受状态影响）
     const hitCids = r.targets.filter((t) => t.hit && !isObjectCid(t.cid)).map((t) => t.cid);
@@ -4401,7 +4430,7 @@ export default function App() {
     if (missCids.length > 0 && missSpecs.length > 0) {
       afterResolveApplyEffects(attacker, r.attack, missCids, missSpecs);
     }
-  },[commitUndo,afterResolveApplyEffects]);
+  },[commitUndo,afterResolveApplyEffects,combatants,mapCols,mapRows,round,turnIndex,zones,setZones,pushLog,pushTurnLog]);
 
   // 先让原攻击的费用、伤害以及既有受击反应落到战场。下一帧再读取实际剩余资格。
   const finishAttack=useCallback((attacker:Combatant,r:AttackResolution)=>{
@@ -4442,7 +4471,7 @@ export default function App() {
         pushTurnLog(origin+"骰值记录 · "+labels.join("；"),"normal","action",attacker.cid,
           {power:r.attack.name,dice:r.dice,targetIds:r.targets.map(t=>t.cid)});
       }
-      if (!interrupted && !r.attack.secondaryOf) battleBus.emit({ type: "usePower", cid: attacker.cid, power: r.attack, targetIds: r.targets.map((t) => t.cid) });
+      if (!interrupted && !r.attack.secondaryOf && !r.attack.prepaidShift) battleBus.emit({ type: "usePower", cid: attacker.cid, power: r.attack, targetIds: r.targets.map((t) => t.cid) });
       const action = powerAction(attacker,r.attack,attacker.cid === turnOrder[turnIndex]);
       if (action?.budget) {
         snapBefore(attacker.cid);
@@ -4680,7 +4709,7 @@ export default function App() {
         // 阶段 0 重构：被命中反应收集由纯函数算出（battle/resolve.collectHitReactions），仅统计存活命中者
         // P0-4：失手半伤不算「被命中」，不触发被命中反应
         const reactions = filterTriggersByEconomy(
-          collectHitReactions(hurt.filter((h) => !h.half), (c) => hitReactionDetect(c, attacker, { combatants, cols: mapCols, rows: mapRows, obstacles })),
+          collectHitReactions(hurt.filter((h) => h.t.hit), (c) => hitReactionDetect(c, attacker, { combatants, cols: mapCols, rows: mapRows, obstacles })),
           "immediate",
         ).filter(p=>!pendingAttack.responses?.some(x=>x.cid===p.enemyCid && x.slot==="immediate"));
         if (reactions.length > 0) {
@@ -5791,6 +5820,17 @@ export default function App() {
         }
         return;
       }
+      if (attack.shiftBefore && !manual) {
+        if (attackerId!==turnOrder[turnIndex] || phase!=="action" || !confirmRequirements(attacker,attack)) {
+          review("请核对前置快步的行动资格。");return;
+        }
+        setAim(null);
+        setAimSel([]);
+        setTeleportMode({cid:attackerId,range:attack.shiftBefore,power:{attack,round,origin:attacker.pos}});
+        setAimArea({cells:burstCells(attacker.pos,attack.shiftBefore,mapCols,mapRows),teleport:true,
+          label:"先选快步落点，再选攻击目标。右键取消"});
+        return;
+      }
       if (attack.charge) {
         const replacement=replacementCharge(attack,attacker.attacks);
         if (!replacement) {review("无法唯一确定冲锋替代攻击。");return;}
@@ -5812,7 +5852,7 @@ export default function App() {
         pushLog(`选中威能【${attack.name}】：在地图上点击目标（点击攻击者自身可取消瞄准）。`, "normal");
       }
     },
-    [pendingAttack, pendingEffect, effectMove, combatants, pushLog, turnOrder, turnIndex, round, settings, autoMasterTeleport, startTeleport,teleportMode,manual,phase,pendingOA,mapCols,mapRows,obstacles,settleAttack],
+    [pendingAttack, pendingEffect, effectMove, combatants, pushLog, turnOrder, turnIndex, round, settings, autoMasterTeleport, startTeleport,teleportMode,manual,phase,pendingOA,mapCols,mapRows,obstacles,settleAttack,confirmRequirements],
   );
 
   // ---------- 批 3-3b：基础动作（移动动作/标准动作快捷入口，顶栏动作槽旁按钮组触发） ----------
@@ -7121,6 +7161,7 @@ export default function App() {
   // 强制移动方向模式（批 1-8）：当前选中移动对象 + 可移距离上限 + 已移动目标（地图渲染 8 方向箭头用）
   const forcedMoveView = useMemo(() => {
     if (!effectMove || !effectMove.mover) return null;
+    if (monsterHitPush(effectMove.attack) && effectMove.moved.includes(effectMove.mover)) return null;
     const maxDist = forcedMoveMaxDist(effectMove.attack);
     if (maxDist === null) return null;
     const remaining=effectMove.segmentMove ? maxDist-(effectMove.steps??[]).reduce((n,s)=>n+s.dist,0) : maxDist;
@@ -7133,6 +7174,10 @@ export default function App() {
     effectMove || moveSessionRef.current || startOrderPrompt || notices.length || undoRef.current);
   const order=!grantBusy && stage==="run" ? grants[0] : undefined;
   const options=order && grantedOptions(order,checkCombatants,obstacles,settings.auto.turn.actionBudget);
+  const grantSource=order?.allyWithin && checkCombatants.find(c=>c.cid===order.source);
+  const shiftAllies=grantSource && order?.allyWithin ? recipients(grantSource,
+    {distance:order.allyWithin,alliesOnly:true,max:1},checkCombatants,obstacles).filter(c=>
+      grantedOptions({...order,actor:c.cid,allyWithin:undefined},checkCombatants,obstacles,settings.auto.turn.actionBudget)?.shift) : [];
   useEffect(()=>{
     if (!endingGrant || grants.length || grantBusy || stage!=="run") return;
     setEndingGrant(false);
@@ -7344,7 +7389,7 @@ export default function App() {
                 onCancelPendingPlace={cancelPendingPlace}
                 obstacles={obstacles}
                 difficult={difficult}
-                fog={fog}
+                fog={sightFog}
                 water={water}
                 chasm={chasm}
                 traps={traps}
@@ -7608,7 +7653,7 @@ export default function App() {
               combatants={combatants}
               obstacles={obstacles}
               difficult={difficult}
-              fog={fog}
+              fog={sightFog}
               water={water}
               chasm={chasm}
               traps={traps}
@@ -7693,8 +7738,10 @@ export default function App() {
       {/* 攻击结算条（底部固定、非模态；瞄准点选目标后出现）。借机结算条弹出时隐藏，避免双条重叠 */}
       {order && <div className="es-overlay"><section className="es-dialog" role="dialog" aria-label="受令行动"
         style={{padding:20,maxWidth:560,maxHeight:"75vh",overflowY:"auto"}}>
-        <strong>{options?responseName(options.unit):"受令者"} · {order.rule.cost==="free"?"自由动作":"受令攻击"}</strong>
-        <p>{order.rule.target==="nearestAlly"?"攻击最近的一个盟友":order.rule.target==="chosen"?
+        <strong>{options?responseName(options.unit):"受令者"} · {order.rule.cost==="free"?"自由动作":order.rule.shift?"快步":"受令攻击"}</strong>
+        {shiftAllies.map(c=><button key={c.cid} className="md-btn" onClick={()=>
+          setGrants(prev=>[{...order,actor:c.cid,allyWithin:undefined},...prev.slice(1)])}>{responseName(c)}</button>)}
+        <p>{order.allyWithin?"选择 "+order.allyWithin+" 格内的一名盟友快步":!order.rule.basic.length?"选择快步落点或放弃":order.rule.target==="nearestAlly"?"攻击最近的一个盟友":order.rule.target==="chosen"?
           "由施令者选择攻击目标":"选择基本攻击或快步"}</p>
         {options?.attacks.map(({attack,target,label})=><div key={JSON.stringify([attack.key,target.cid])}>
           <button className="md-btn" onClick={()=>{
@@ -7708,7 +7755,8 @@ export default function App() {
           setAimArea({cells:burstCells(options.unit.pos!,options.shift,mapCols,mapRows),teleport:true,
             label:"选择快步落点，右键取消"});
         }}>快步至多 {options.shift} 格</button>}
-        {!options?.attacks.length && !options?.shift && <p>没有可确认的基本攻击或移动，请 DM 核对原文与行动资格。</p>}
+        {!order.rule.basic.length && <button className="md-btn" onClick={()=>setGrants(prev=>prev.slice(1))}>放弃快步</button>}
+        {!shiftAllies.length && !options?.attacks.length && !options?.shift && <p>没有可确认的基本攻击或移动，请 DM 核对原文与行动资格。</p>}
         <button className="md-btn" onClick={()=>{
           pushLog("本次受令行动交 DM 裁决。","warn");
           setGrants(prev=>prev.slice(1));
@@ -7773,7 +7821,8 @@ export default function App() {
           })}
           onClose={()=>setPendingAttack(null)} onApply={recordManual}/> :
         <AttackDialog
-          battlefield={{combatants:checkCombatants,obstacles,fog}}
+          battlefield={{combatants:checkCombatants,obstacles,fog:sightFog,anchor:pendingAttack.anchor,
+            cover:pendingAttack.coverByTarget,mode:pendingAttack.attack.key==="es-act-charge"?"charge":"normal"}}
           prior={pendingAttack.review?undefined:replayableAttack(branches,round,pendingAttack.attackerId,
             pendingAttack.attack.key,pendingAttack.targetIds,pendingAttack.segmentTargets)}
           responses={pendingAttack.review?undefined:{
@@ -7841,7 +7890,7 @@ export default function App() {
           mover={chargeDefense(checkCombatants === combatants ? pendingOA.mover : checkCombatants.find(c=>c.cid===pendingOA.mover.cid) ?? pendingOA.mover,
             pendingOA.kind==="move"?moveSessionRef.current?.charge?.attack:undefined)}
           provokers={pendingOA.provokers}
-          ctx={{ combatants:checkCombatants, cols: mapCols, rows: mapRows, obstacles,fog,noDamageMods:!settings.auto.life.damageMods }}
+          ctx={{ combatants:checkCombatants, cols: mapCols, rows: mapRows, obstacles,fog:sightFog,noDamageMods:!settings.auto.life.damageMods }}
           autoResolve={settings.auto.trigger.oppResolve}
           enforceBudget={settings.auto.turn.actionBudget}
           rosterOpen={rosterOpen}

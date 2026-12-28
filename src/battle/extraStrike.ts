@@ -59,7 +59,7 @@ export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,act
       ref===power || ref.attack==null || !Number.isSafeInteger(ref.attack) || ref.attackVar)
     return {reason:"同卡攻击缺失、重名或攻值不确定"};
   const {unmet,unknown}=checkRequirements(holder,ref);
-  if (unmet.length || unknown.length || ref.charge || ref.otherDamage || ref.additionalDamage || ref.criticalReview)
+  if (unmet.length || unknown.length || ref.shiftBefore || ref.shiftAfter || ref.targetZone || ref.charge || ref.otherDamage || ref.additionalDamage || ref.criticalReview)
     return {reason:"引用攻击的前提、移动、另选目标、附伤或重击需人工核对"};
   if (("rule" in match && match.rule.limit==="recharge") || ("stop" in match?[ref]:[ref,power]).some(p=>freqKindOf(p.freq)==="recharge"))
     return {reason:"缺少可靠的充能骰值"};
@@ -94,7 +94,7 @@ export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,act
   });
   if (!targets.length) return;
   if (ref.damageReplacement && "ifBattle" in ref.damageReplacement &&
-      targets.some(t=>chooseHitDamage(ref,holder,t,{combatants:[...field.values()],obstacles:scene.walls}).coverage))
+      targets.some(t=>chooseHitDamage(ref,holder,t,{mode:"normal",combatants:[...field.values()],obstacles:scene.walls}).coverage))
     return {reason:"引用攻击的伤害条件需 DM 裁决"};
   // 先核准原招的完整性，避免引用附效掩盖原攻击未解析的效果栏。
   const added="stop" in match?match.attack.effectSpecs:undefined;
@@ -137,7 +137,7 @@ export function strike(scene:ExtraScene,field:Field,parent:PowerRecord,match:Str
   const far=range && tokenDistance(holder.pos!,holder.size,victim.pos!,victim.size)>range.normal;
   const power=far?{...ref,attack:ref.attack!-2}:ref;
   const [r]=settleOABatch([{enemyCid:holder.cid,power,fromCell:holder.pos!,atIndex:0}],victim,
-    {cols,rows,obstacles,combatants:view,noDamageMods:scene.noMod},
+    {cols,rows,obstacles,combatants:view,mode:"normal",noDamageMods:scene.noMod},
     {d20:()=>value("攻击","1d20",input?.d20),damage:expr=>value("伤害",expr,input?.damage)}).results;
   const rolls=saved??book.history().map(e=>({...e,reactionKey:key}));
   if (rolls.length!==(r.hit && (!r.crit || ref.rollCritical && ref.critExpr) ? 2 : 1) || rolls[0].key!=="攻击" || (rolls[1] && rolls[1].key!=="伤害"))

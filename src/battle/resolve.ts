@@ -284,7 +284,7 @@ function applyCombatantHitDamageFor(
   damageOpts?: DamageOpts,
 ): HitDamageOutcome | undefined {
   // P0-4：未命中但带「失手：一半伤害」标记（t.half）仍结算
-  if ((!t.hit && !t.half) || t.damageTotal <= 0) return undefined;
+  if ((!t.hit && !t.half && !t.fixedMiss) || t.damageTotal <= 0) return undefined;
   const c = findByCid(t.cid);
   if (!c) return undefined;
   let current=c;
@@ -344,7 +344,7 @@ export function resolveCombatantHitDamagesWithFlow(
   const outcomes: HitDamageOutcome[] = [];
   const trace: TraceNode[] = [];
   for (const t of targets) {
-    if ((!t.hit && !t.half) || t.damageTotal <= 0) continue;
+    if ((!t.hit && !t.half && !t.fixedMiss) || t.damageTotal <= 0) continue;
     const c = findByCid(t.cid);
     if (!c) continue;
     const packets=damagePackets(t,c);

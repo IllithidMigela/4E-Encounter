@@ -47,7 +47,8 @@ export function buildAimView({aim,hoverAim,hoverCell,aimOrigin,combatants,obstac
   };
 
   if(drawAim.attack.key==="es-act-charge" || drawAim.attack.charge){
-    const bonus=drawAim.attack.charge?"替代攻击，冲锋期间 AC +"+drawAim.attack.charge.defMods.ac:"攻击 +1";
+    const ac=drawAim.attack.charge?.defMods.ac;
+    const bonus=drawAim.attack.charge?"替代攻击"+(ac?"，冲锋期间 AC +"+ac:""):"攻击 +1";
     out.label="冲锋 · 选择目标，逐格靠近至少两格，"+bonus;
     const target=drawCell && combatants.find(t=>t.pos && drawCell.x>=t.pos.x && drawCell.x<t.pos.x+t.size &&
       drawCell.y>=t.pos.y && drawCell.y<t.pos.y+t.size);

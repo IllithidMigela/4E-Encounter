@@ -73,7 +73,7 @@ export function settleReactions(plan: NonNullable<ReturnType<typeof planReaction
     return {p,index,selected,reactionKey,book};
   });
   return pending.flatMap(({p,index,selected,reactionKey,book})=>{
-    const results = settleOABatch([p], mover, ctx, {
+    const results = settleOABatch([p], mover, {...ctx,mode:kind==="reaction"?"normal":"opportunity"}, {
       ruling:rulings[index],
       d20:()=>input ? book.input("攻击",Number(input.manualD20[index])).total : book.read("攻击","1d20")!.total,
       damage:expr=>{

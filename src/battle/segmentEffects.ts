@@ -14,6 +14,7 @@ export function applySegmentEffects(targets:TargetResolution[],changed:Map<strin
   }]) {
     const {hitSpecs,missSpecs}=splitAttackSpecs(s.effectSpecs??[]);
     for (const spec of s.hit?hitSpecs:missSpecs) {
+      if (spec.requiresAdvantage && !t.combatAdvantage) continue;
       if (spec.critical!==undefined && spec.critical!==s.crit) continue;
       if (!spec.onResolve && spec.kind!=="ongoing" && spec.kind!=="condition" && spec.kind!=="prone") continue;
       const original=units.find(c=>c.cid===t.cid);

@@ -165,7 +165,7 @@ export interface GrantedAction {
   basic: ("melee"|"ranged")[];
   cost: "free"|"none";
   target: "chosen"|"nearestAlly"|"normal";
-  shift?: "speed";
+  shift?: "speed" | number;
   onHitSlide?: number;
 }
 export type SaveFailure = {grant:GrantedAction} | {linkedCondition:ConditionKey};
@@ -193,6 +193,8 @@ export interface OngoingDamage {
 export type HitState = { subject:"source"|"target"; condition:ConditionKey|"bloodied"; negate?:boolean;
   otherSource?:boolean; or?:HitState[] };
 export type BattlefieldCondition =
+  | { kind:"attackMode"; mode:"charge"|"opportunity" }
+  | { kind:"burstOrigin" } | { kind:"noCover" } | { kind:"hiddenFromTarget" }
   | { kind:"perception"; observer:"source"|"target"; test:"unseen"|"invisible"|"concealed"|"totalConcealment" }
   | { kind:"nearby"; center:"source"|"target"; relation:"ally"|"enemy"|"target"; distance:number;
       adjacent?:boolean; excludeTarget?:boolean; species?:string; min?:number; max?:number }
@@ -208,6 +210,8 @@ export interface EffectSpec {
   /** 随攻击结果提交，和伤害共用撤回记录。 */
   onResolve?: boolean;
   ifState?: HitState;
+  requiresAdvantage?: boolean;
+  untilNonAdjacentStart?: boolean;
   critical?: boolean;
   prohibit?: Prohibition;
   sourceOnly?: boolean;
@@ -447,7 +451,13 @@ export interface AttackOption {
   chargeRush?: boolean;
   /** 原威能支付费用，移动结束后用本段替代基本攻击。 */
   charge?: {powerKey:string; defMods:Partial<Record<DefenseKey,number>>};
-  requirements?: {kind:"equipment"|"form"|"noGrab"; name:string}[];
+  requirements?: {kind:"equipment"|"form"|"noGrab"; name:string; alternatives?:string[]}[];
+  /** 攻击前后各自选格。盟友快步在命中推移完成后选人，失手仍可执行。 */
+  shiftBefore?: number;
+  prepaidShift?: boolean;
+  shiftAfter?: {distance:number; allyWithin?:number};
+  targetZone?: {fog:"light"; radius:number};
+  fixedMissDamage?: number;
   criticalReview?: string;
   /** 命中后另选一个生物，只结算伤害。 */
   otherDamage?: {origin:"actor"|"target"; relation:"enemy"|"ally"; distance:number; value:number};
@@ -811,6 +821,7 @@ export interface Combatant extends CombatantStats {
 
 /** 单份状态的到期依据。 */
 export interface ConditionDeadline {
+  untilNonAdjacentStart?: boolean;
   at: "start" | "end";
   escapeDC?: number;
   source?: string;
@@ -853,6 +864,7 @@ export interface EffectApplyTarget {
  * kind=wall 时 cells 为塑形顺序（"x,y"），落地后同步写 obstacles（引用计数归 wallCellsOwnedBy 管理）。
  */
 export interface Zone {
+  fog?: "light";
   manualArea?: {radius:number;mode:"burst"|"close"|"aura";timing:"start"|"end"|"none";size:number};
   id: string;
   kind: "zone" | "wall";
@@ -1000,6 +1012,8 @@ export interface DiceResult {
 
 /** 攻击结算中单个目标的命中判定结果（每个目标独立掷攻击骰） */
 export interface TargetResolution {
+  combatAdvantage?: boolean;
+  fixedMiss?: boolean;
   damageReason?: string;
   additionalDamage?: {value:number;type:DamageType};
   damageType?: string;

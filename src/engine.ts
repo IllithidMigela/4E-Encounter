@@ -573,10 +573,13 @@ export function mergeDeadline(old: Deadline | undefined, incoming: Deadline): De
   const previous = deadlineList(old);
   if (incoming.saveGroup)
     return packDeadlines([...previous.filter(d=>d.saveGroup!==incoming.saveGroup),incoming])!;
+  if (incoming.untilNonAdjacentStart) {
+    return packDeadlines([...previous.filter(d=>!d.untilNonAdjacentStart || d.appliedBy!==incoming.appliedBy),incoming])!;
+  }
   if (incoming.untilSourceEnd) {
     return packDeadlines([...previous.filter(d => !d.untilSourceEnd || d.source !== incoming.source), incoming])!;
   }
-  const fixed = previous.filter(d => d.untilSourceEnd || d.saveGroup);
+  const fixed = previous.filter(d => d.untilSourceEnd || d.saveGroup || d.untilNonAdjacentStart);
   return fixed.length ? {...incoming, parallel:fixed} : incoming;
 }
 
@@ -626,7 +629,12 @@ export function clearExpiredAuraConditions(combatants: Combatant[], actorCid: st
     for (const [key, meta] of Object.entries(until)) {
       const cond = key as ConditionKey;
       const entries = deadlineList(meta);
-      const matches = (d: Deadline) => !d.saveOn && !d.manualRemoval && d.at === at && (d.source || c.cid) === actorCid;
+      const matches = (d: Deadline) => {
+        if (d.saveOn || d.manualRemoval || d.at!==at || (d.source || c.cid)!==actorCid) return false;
+        if (!d.untilNonAdjacentStart) return true;
+        const source=combatants.find(unit=>unit.cid===d.appliedBy);
+        return !!source?.pos && !!c.pos && tokenDistance(source.pos,source.size,c.pos,c.size)!==1;
+      };
       if (!entries.some(matches)) continue;
       changed = true;
       const remaining = packDeadlines(entries.flatMap(d => !matches(d) ? [d] :
@@ -764,12 +772,14 @@ export function longRest(c: Combatant): Combatant {
  * 找不到则合成默认条目（攻加/伤害取攻击列表首个近战威能，否则 0 / 1d8，DM 可在结算条手调）。
  */
 export function basicAttackOf(c: Pick<Combatant, "attacks">): AttackOption {
-  const attacks = (c.attacks ?? []).filter(a=>!a.triggerAction && !a.usageReview && !a.charge && (!a.monsterSource || a.kind === "standard"));
+  const attacks = (c.attacks ?? []).filter(a=>!a.triggerAction && !a.usageReview && !a.charge && !a.shiftBefore && (!a.monsterSource || a.kind === "standard"));
   const named = attacks.filter((a) => a.name.includes("基本攻击") || a.name.includes("基本近战") || a.name.includes("基本远程"));
-  const melee = named.find((a) => a.range.startsWith("近战")) ?? named[0];
+  const melee = attacks.find(a=>a.monsterSource && a.basicMode==="melee") ?? named.find((a) => a.range.startsWith("近战")) ?? named[0];
   if (melee) return melee;
   const ref = attacks.find((a) => a.range.startsWith("近战"));
-  if (ref?.requirements || ref?.otherDamage || ref?.criticalReview) return ref;
+  const rule=ref?.damageReplacement;
+  if (ref?.requirements || ref?.otherDamage || ref?.criticalReview ||
+      (rule && "ifBattle" in rule && rule.ifBattle.kind==="attackMode")) return ref;
   return {
     key: "es-act-basic",
     name: "基本攻击",
@@ -795,7 +805,8 @@ export function chargeAttackOf(c: Pick<Combatant, "attacks"|"char"|"level">,rush
   const melee=(c.attacks??[]).filter(a=>a.range.startsWith("近战"));
   const b=melee.find(x=>x.key==="basic-melee")??basicAttackOf({attacks:melee});
   return { ...b, key:"es-act-charge", name:"冲锋攻击（+1）", kind:"standard",
-    range:parseRange(b.range).type==="melee"?b.range:"近战1", attack:(b.attack??0)+1, target:"一个生物", coverage:"fully" };
+    range:parseRange(b.range).type==="melee"?b.range:"近战1", attack:(b.attack??0)+1, target:"一个生物",
+    ...(b.bloodiedAttack!==undefined?{bloodiedAttack:b.bloodiedAttack+1}:{}),coverage:b.coverage??"fully" };
 }
 
 /** 冲撞攻击条目（合成：力量 vs 强韧，命中推离 1 格；攻加默认 0 由 DM 在结算条手调） */
