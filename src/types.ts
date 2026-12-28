@@ -175,7 +175,14 @@ export interface OngoingDamage {
  * 威能效果语义化（第 2 层）：短语模式 → 可执行效果。
  * 每个词映射到模拟器的表现与结算；解析不出的标 kind="manual"（DM 裁决），绝不静默丢失。
  */
+export type Prohibition = "concealment" | "shift" | "stand" | "teleport";
+
 export interface EffectSpec {
+  /** 随攻击结果提交，和伤害共用撤回记录。 */
+  onResolve?: boolean;
+  critical?: boolean;
+  prohibit?: Prohibition;
+  sourceOnly?: boolean;
   kind:
     | "condition" // 施加状态（可豁免终止）
     | "ongoing" // 持续伤害
@@ -193,6 +200,7 @@ export interface EffectSpec {
     | "zone" // 区域/结界生成（墙/爆发区域，含时长；挂载为效果条目供 DM 放置）
     | "move" // 移动效果（快步/以速度移动；挂载为效果条目供 DM 指定落点）
     | "resist" // 临时抗力（对某伤害类型，含时长）
+    | "prohibit"
     | "hidden" // 隐形/隐蔽/相位移动（批 4c-1：目标隐形=全隐蔽、获得隐蔽=部分隐蔽、相位移动=可穿越障碍；挂载为效果条目供 DM 沿用）
     | "transform" // 变形（改变形态，批 5：纯效果条目，挂载供 DM 记录）
     | "removeCondition" // 行动恢复类：回合结束时移除自身指定状态（如「每当该龙回合结束时，其身上任何晕眩、震慑或受控效果终止」）
@@ -302,6 +310,8 @@ export interface PhaseTriggerHit {
 
 /** 已挂载到棋子上的效果（当前效果列表：数据栏/右栏/hover 卡集中显示） */
 export interface ActiveEffect {
+  prohibit?: Prohibition;
+  advantageFor?: string;
   /** 只存在于战场投影，须到检定时才知道的目标、来源或缺失事实。 */
   statCheck?: import("./battle/statRules").StatCheck;
   /** 按持有者和特性实例刷新，独立于灵气离场清理。 */
@@ -385,7 +395,7 @@ export interface AttackOption {
   /** 动作或限制不能确认时保留原文，交 DM 判断。 */
   usageReview?: string;
   /** 怪物整项识别，保留原威能的动作、频率及来源。 */
-  selfMove?: { kind:"shift"|"teleport"; distance:number };
+  selfMove?: { kind:"shift"|"teleport"; distance:number; throughEnemies?:boolean };
   /** 自愿移动中的引用检定。进入空间按生物而非棋子占用的格数计。 */
   movingAttack?: {
     mode:"walk"|"shift"|"fly"|"teleport"; distance:number|"speed";

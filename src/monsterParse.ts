@@ -10,6 +10,7 @@ import { bindSegmentOptions } from "./monsterSegments.ts";
 import { plainReference, repeatedHit } from "./monsterReference.ts";
 import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
 import { bindAttackResponses } from "./battle/readAttackResponse.ts";
+import { readDirections } from "./monsterDirection.ts";
 import { reviewMonsterCoverage } from "./monsterCoverage.ts";
 
 export interface Entry {
@@ -1375,6 +1376,15 @@ function readFixedTrait(opt: AttackOption, header: string, owner: string) {
     const body = text.replace(/^效果[:：]\s*/, "");
     const subject = body.startsWith("该" + owner) ? "该" + owner : owner;
     if (!body.startsWith(subject)) return;
+    const action=body.slice(subject.length).replace(/\s/g,"");
+    const shift=/^不再被(标记)，且它快步([1-9]\d*)格(并可以在该快步中移动穿过敌人的空间)?。?$/.exec(action);
+    if (shift && Number.isSafeInteger(+shift[2])) {
+      opt.selfMove={kind:"shift",distance:+shift[2],throughEnemies:!!shift[3]};
+      opt.target="自身";
+      opt.effectSpecs=[{kind:"removeCondition",condition:"marked",raw:body,label:"解除自身标记"},
+        {kind:"move",value:+shift[2],raw:body,label:"快步 "+shift[2]+" 格"}];
+      return;
+    }
     const move = /^(?:可以)?(快步|瞬移|传送)\s*([1-9]\d*)\s*格。?$/.exec(body.slice(subject.length).trim());
     if (!move || !Number.isSafeInteger(+move[2])) return;
     opt.selfMove = {kind:move[1] === "快步" ? "shift" : "teleport", distance:+move[2]};
@@ -1870,6 +1880,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         halfDamageOnMiss: halfDamageOnMiss || undefined,
         critExpr: critExpr || undefined,
       };
+      readDirections(opt,entry.name);
       readFixedTrait(opt, stripTags(headerHtml).replace(/^(?:\{\{[^}]*\}\}\s*)+/, ""), entry.name);
       // 无攻值空规格不等于纯伤害。灵气在下方整句核对，引用另核对被引用的攻击。
       if (opt.attack==null && !opt.attackVar && !opt.turnResponse && !opt.opportunityReach && !opt.statRule &&

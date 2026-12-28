@@ -132,6 +132,10 @@ export interface AdjustPart {
   value: number;
 }
 
+export function prohibited(c:Pick<Combatant,"effects">,action:import("../types").Prohibition) {
+  return !!c.effects?.some(e=>e.prohibit===action);
+}
+
 export interface AttackAdjustmentInput {
   attacker: Combatant;
   targets: Combatant[];
@@ -183,7 +187,7 @@ export function attackAdjustmentsOf(input: AttackAdjustmentInput): { parts: Adju
       caReasons.push(`${t.name} 被夹击`);
       return true;
     }
-    if ((t.effects ?? []).some((e) => e.grantCA === true)) {
+    if ((t.effects ?? []).some((e) => e.grantCA === true && (!e.advantageFor || e.advantageFor===attacker.cid))) {
       caReasons.push(`${t.name} 提供战斗优势`);
       return true;
     }
@@ -199,7 +203,7 @@ export function attackAdjustmentsOf(input: AttackAdjustmentInput): { parts: Adju
 
   // 隐蔽（迷雾/隐形）：只适用于近战与远程攻击；按最严重目标取一档（DM 可取消）
   if (rangeType === "melee" || rangeType === "ranged") {
-    const levels = targets.map((t) => input.conceal?.[t.cid]).filter(Boolean) as ("partial" | "total")[];
+    const levels = targets.map((t) => prohibited(t,"concealment") ? undefined : input.conceal?.[t.cid]).filter(Boolean) as ("partial" | "total")[];
     if (levels.includes("total")) parts.push({ key: "totalConceal", label: "目标全隐蔽 -5", value: -5 });
     else if (levels.includes("partial")) parts.push({ key: "conceal", label: "目标部分隐蔽 -2", value: -2 });
   }

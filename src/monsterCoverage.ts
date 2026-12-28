@@ -47,13 +47,17 @@ const patterns: Pattern[] = [
   {
     name: "否定与反向语义",
     match: /(?:不能|无法|不得|禁止)(?:从(?:隐形|隐蔽)(?:或隐蔽|或隐形)?中?(?:受益|获益|获得增益)|(?:冲锋或)?快步(?:或站起)?|站起|起身|瞬移|标记|恢复生命值|被拉动、推动或滑移|进行直觉动作(?:或借机动作)?)(?:（豁免终止[^）]*）|直到[^，。；]{1,20}回合(?:结束|开始))?/g,
-    missing: (p, m) => !p.effectSpecs?.some(s => s.kind === "buff" && s.label === "恢复/抗力禁令" &&
+    missing: (p, m) => !p.effectSpecs?.some(s => s.kind==="prohibit" && s.onResolve &&
+      s.raw.replace(/\s/g,"").includes(m[0]) && s.prohibit===(
+        /隐形|隐蔽/.test(m[0]) ? "concealment" : /站起|起身/.test(m[0]) ? "stand" :
+        /瞬移/.test(m[0]) ? "teleport" : /快步/.test(m[0]) ? "shift" : null)) &&
+      !p.effectSpecs?.some(s => s.kind === "buff" && s.label === "恢复/抗力禁令" &&
       m[0].startsWith("不能恢复生命值") && s.raw.includes("不能恢复生命值")),
   },
   {
     name: "否定与反向语义",
     match: /(?:若|如果)[^，。；]{0,24}重击[，,]?则[^，。；]{1,15}?(?:而不是|而非)[^，。；（]{1,8}/g,
-    missing: p => !!p.effectSpecs?.some(s => s.kind === "condition" && s.when === "hit"),
+    missing: p => !!p.effectSpecs?.some(s => s.kind === "condition" && s.when === "hit" && s.critical===undefined),
   },
   {
     name: "条件替换伤害",

@@ -99,6 +99,8 @@ function effectSummary(attack: AttackOption): string[] {
         return s.label ?? `移动效果${s.note ? `（${s.note}）` : ""}`;
       case "resist":
         return s.label ?? `临时抗力 ${s.value ?? "?"}`;
+      case "prohibit":
+        return s.label ?? "行动限制";
       case "hidden":
         return `${s.label ?? "隐形/隐蔽"}${s.duration ? `（${s.duration}）` : ""}${s.saveOn ? "（豁免终止）" : ""}`;
       case "transform":

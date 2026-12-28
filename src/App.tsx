@@ -14,7 +14,7 @@ import { applySegmentEffects } from "./battle/segmentEffects";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
 import MoveStopDialog,{type Waypoint} from "./battle/MoveStopDialog";
 import {countAttempts,leavingOA,left,modeName,moveLimit,nextEntry,onEntry,skipReason,type Journey,type MoveStop} from "./battle/movingAttack";
-import { planSegment,planSelfMove } from "./battle/selfMove";
+import { planSegment,planSelfMove,beforeSelfMove } from "./battle/selfMove";
 import { beginPowerUse, powerAction, powerEntry, triggeredCost } from "./battle/powerEntry";
 import {forkTimeline,readBranches,replayableAttack,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
@@ -108,7 +108,7 @@ import type { TraceNode } from "./flow/types";
 import { saveRoll } from "./battle/saveRoll";
 import { describeRoll } from "./rollHistory";
 import "./flow/flow.css";
-import { canAct, canMove, maxActionsPerTurn, flankingAllyOf } from "./battle/conditionRules";
+import { canAct, canMove, prohibited, maxActionsPerTurn, flankingAllyOf } from "./battle/conditionRules";
 import DebugConsole from "./battle/DebugConsole";
 import { parseDebugCommand, debugHelpText } from "./battle/debugCommands";
 import { battleBus } from "./battle/events";
@@ -3072,9 +3072,12 @@ export default function App() {
     });
     if (payment.status!=="accepted") { pushLog("威能已使用或次数不足。","warn"); return; }
     const powerUses = paidUses(actor.powerUses,payment);
-    if (payment.count!==undefined) patchCombatant(actor.cid,c=>({...c,powerUses}));
+    const {next,removed}=beforeSelfMove(actor,attack);
+    if (payment.count!==undefined || removed.length)
+      patchCombatant(actor.cid,c=>({...beforeSelfMove(c,attack).next,powerUses}));
+    if (removed.length) pushTurnLog(title+" 解除"+removed.map(k=>CONDITION_LABEL[k]).join("、")+"。","normal","action",actor.cid);
     writeEconomy(actor.cid,{actionBudget:plan.budget});
-    const mover = {...actor,powerUses,actionBudget:plan.budget};
+    const mover = {...next,powerUses,actionBudget:plan.budget};
     setTeleportMode(null);
     setAimArea(null);
     setSelectedId(actor.cid);
@@ -3218,6 +3221,7 @@ export default function App() {
           placeSelfMove(teleportMode,mover,dest);
           return;
         }
+        if (prohibited(mover,"teleport")) { pushLog("当前不能瞬移。","warn"); return; }
         if (tokenDistance(mover.pos, mover.size, dest, 1) > teleportMode.range) {
           pushLog(`落点超出传送距离 ${teleportMode.range} 格。`, "warn");
           return;
@@ -3540,7 +3544,7 @@ export default function App() {
       if (pendingOA || moveSessionRef.current) return;
       // P0-6：状态约束移动（定身/束缚/震慑/无助/失去意识/石化/支配）
       const checked = checkCombatants.find(c=>c.cid===mover.cid) ?? mover;
-      const gate = canMove(checked);
+      const gate = opts.shift && prohibited(checked,"shift") ? {ok:false,reason:"不能快步"} : canMove(checked);
       if (!gate.ok && !settings.manualMode) {
         setMovePreview(null);
         setPendingOA(null);
@@ -4318,7 +4322,7 @@ export default function App() {
     const missCids = r.targets.filter((t) => !t.hit && !isObjectCid(t.cid)).map((t) => t.cid);
     // 4e 分段语义：命中/失手段按命中与否生效，效果段恒生效（when 缺省 = 命中&未命中都挂载）
     // 阶段 0 重构：效果段拆分由纯函数算出（battle/resolve.splitAttackSpecs）
-    const { hitSpecs, missSpecs, fmSpecs } = splitAttackSpecs(r.attack.effectSpecs ?? []);
+    const { hitSpecs, missSpecs, fmSpecs } = splitAttackSpecs((r.attack.effectSpecs ?? []).filter(s=>!s.onResolve));
     if (fmSpecs.length > 0 && hitCids.length > 0) {
       setEffectMove({ attackerId: attacker.cid, attack: r.attack, moved: [], mover: null, hitOnly: hitCids, origPts: {} });
     } else if (hitCids.length > 0 && hitSpecs.length > 0) {
@@ -4538,7 +4542,7 @@ export default function App() {
       },text=>window.confirm(text),text=>window.alert(text)):undefined;
       if(plan && undoRef.current)undoRef.current.damages=plan.receipts;
       const changed=new Map((plan?.changes??outcomes.map(h=>h.c)).map(c=>[c.cid,c]));
-      for (const {cid,label,parts} of applySegmentEffects(r.targets,changed,combatants,attacker,turnOrder[turnIndex])) {
+      for (const {cid,label,parts} of applySegmentEffects(r.targets,changed,combatants,attacker,turnOrder[turnIndex],r.attack)) {
         pushTurnLog(responseName(changed.get(cid)!)+" 受【"+label+"】影响："+parts.join("；")+"。","normal","action",attacker.cid,
           {act:atkKind,power:atkName,targetIds:[cid]});
       }
@@ -5684,6 +5688,7 @@ export default function App() {
     if (!cur) return;
     const gate = canAct(cur);
     if (!gate.ok) { pushLog(`${cur.name} ${gate.reason}，无法起身。`, "warn"); return; }
+    if (prohibited(cur,"stand")) { pushLog("当前不能起身。","warn"); return; }
     if (!cur.conditions.includes("prone")) { pushLog(`${cur.name} 并未倒地，无需起身。`, "warn"); return; }
     if (settings.auto.turn.actionBudget && !canSpendAction(cur.actionBudget ?? freshActionBudget(), "move")) {
       pushLog(`${cur.name} 已无可用移动动作（起身）。`, "warn"); return;

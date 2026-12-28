@@ -1,5 +1,6 @@
 import { tokenDistance, type Point } from "../engine";
 import type { Combatant, FogLevel } from "../types";
+import { prohibited } from "./conditionRules";
 import { effectLine } from "./effectLine";
 
 type Subject = { pos: Point; size: number; unit?: Combatant };
@@ -23,11 +24,13 @@ export function visionBetween(a:Subject,b:Subject,walls:ReadonlySet<string>,fog:
   }
   const contains = (s:Subject,x:number,y:number) =>
     x>=s.pos.x && x<s.pos.x+s.size && y>=s.pos.y && y<s.pos.y+s.size;
+  const revealed=b.unit && prohibited(b.unit,"concealment");
   const initialSize=opaque.size;
   if (!blind) {
     for (const [key,f] of Object.entries(fog)) {
       const [x,y]=key.split(",").map(Number);
       if (contains(b,x,y)) {
+        if (revealed) continue;
         if ((f==="dim" && dim) || (f==="dark" && dark)) continue;
         add(names[f],f==="dark" || (f==="heavy" && distance>1) ? 5 : 2);
       } else if (f==="heavy" && !contains(a,x,y)) opaque.add(key);
@@ -37,12 +40,13 @@ export function visionBetween(a:Subject,b:Subject,walls:ReadonlySet<string>,fog:
   const path=opaque.size===initialSize ? through : effectLine(a.pos,b.pos,opaque,a.size,b.size);
   if (through && !path) add("途中重雾",5);
   for (const e of b.unit?.effects ?? []) {
+    if (revealed || e.prohibit || e.grantCA) continue;
     const text=e.label+" "+(e.raw??"");
     if (/全隐蔽|完全隐蔽/.test(text)) add("全隐蔽",5);
     else if (/隐蔽/.test(text)) add("隐蔽",2);
     if (!blind && /隐形/.test(text)) add("隐形",5);
   }
-  const conceal = penalty===5 ? "total" : penalty===2 ? "partial" : undefined;
+  const conceal = revealed ? undefined : penalty===5 ? "total" : penalty===2 ? "partial" : undefined;
   const line = penalty===5 ? null : path;
   if (!through) reasons.add("墙体");
   if (/震动感知/.test(senses)) reasons.add("震动感知需核对接触面");

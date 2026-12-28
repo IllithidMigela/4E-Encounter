@@ -1,6 +1,7 @@
 import { buildPath, isDead, sameTeam, terrainCostFor, tokenDistance, type Point } from "../engine";
 import type { AttackOption, Combatant, FogLevel } from "../types";
-import { canAct, canMove } from "./conditionRules";
+import { removeConditions } from "./resolve";
+import { canAct, canMove, prohibited } from "./conditionRules";
 import { insideEdge } from "./edgeWall";
 import { visionBetween } from "./vision";
 import { powerAction } from "./powerEntry";
@@ -19,15 +20,23 @@ export function planSelfMove(actor:Combatant, attack:AttackOption, dest:Point, f
       !Number.isSafeInteger(move.distance) || move.distance < 1) return "当前不能使用此移动威能。";
   const payment = powerAction(actor,attack,true);
   if (!payment?.budget) return "没有可用动作。";
-  const plan=planSegment(actor,move.kind,move.distance,dest,field);
+  const plan=planSegment(actor,move.kind,move.distance,dest,field,move.throughEnemies);
   return typeof plan==="string"?plan:move.kind==="teleport"?
     {kind:"teleport",budget:payment.budget,distance:plan.cost} as const:
     {kind:"shift",budget:payment.budget,...plan} as const;
 }
 
+/** 已通过落点复核且完成费用提交，第一步之前解除自身状态。 */
+export function beforeSelfMove(actor:Combatant,attack:AttackOption) {
+  const keys=attack.effectSpecs?.flatMap(e=>e.kind==="removeCondition" && e.condition ? [e.condition] : [])??[];
+  return removeConditions(actor,keys);
+}
+
 /** 已支付动作的后续路段只检查战场、当前状态和剩余移动力。 */
 export function planSegment(actor:Combatant,mode:NonNullable<AttackOption["movingAttack"]>["mode"],
   limit:number,dest:Point,field:MoveField,throughEnemies=false) {
+  if (mode==="shift" && prohibited(actor,"shift")) return "当前不能快步。";
+  if (mode==="teleport" && prohibited(actor,"teleport")) return "当前不能瞬移。";
   const from=actor.pos;
   if (!from || actor.hp<=0 || !canAct(actor).ok || !Number.isSafeInteger(limit) || limit<1) return "无法继续移动。";
   const {cols,rows,combatants,obstacles,chasm,traps,difficult,water,fog} = field;

@@ -347,17 +347,22 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
         }
         break;
       // 批 4c-1：buff（防御/攻击骰修正）/ grantCA（提供战斗优势）/ hidden（隐形隐蔽）→ 挂载为 ActiveEffect
-      case "grantCA":
+      case "prohibit":
+      case "grantCA": {
+        const id=turn?.sourceId;
+        const timer=s.untilSourceEnd && id ? {source:id,owner:id,at:"end" as const,skip:turn?.activeId===id} : undefined;
         out.effects = out.effects ?? [];
         out.effects.push({
           kind: "other",
           label: s.label ?? "提供战斗优势",
           raw: s.raw,
-          grantCA: true,
+          ...(s.kind==="prohibit" ? {prohibit:s.prohibit} : {grantCA:true,...(s.sourceOnly ? {advantageFor:id} : {})}),
+          ...(timer ? {manualTimer:timer,source:id} : {}),
           ...(s.duration || s.saveOn ? { duration: s.duration ?? (s.saveOn ? "豁免终止" : undefined) } : {}),
         });
         has = true;
         break;
+      }
       case "buff":
         // 批 5：放宽支持 dmgMods（伤害骰修正）与纯 label 描述性条目（额外伤害/支配盟友等条件性效果，挂载供 DM 参考）
         if (s.defMods || s.atkMods || s.dmgMods !== undefined || s.saveMods !== undefined || s.label) {
