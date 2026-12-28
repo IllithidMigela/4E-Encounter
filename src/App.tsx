@@ -17,7 +17,7 @@ import { grantedOptions, grantedSlide, recipients, shiftOrder, type PendingGrant
 import { removeOngoing } from "./battle/ongoingSave";
 import { releaseGrab, syncGrabDamage } from "./engine";
 import { finishConditionSave, packetDetailText } from "./battle/resolve";
-import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
+import { aimTargetSpec, segmentRange, segmentRule, segmentViolation, targetRange } from "./battle/segmentTargets";
 import MoveStopDialog,{type Waypoint} from "./battle/MoveStopDialog";
 import {countAttempts,leavingOA,left,modeName,moveLimit,nextEntry,onEntry,skipReason,type Journey,type MoveStop} from "./battle/movingAttack";
 import { planSegment,planSelfMove,beforeSelfMove,attackAfterShift,teleportSequence,planTeleportStep,adjacentOrigins,type TeleportSequence } from "./battle/selfMove";
@@ -2100,6 +2100,10 @@ export default function App() {
     const spec = aimTargetSpec(aim.attack);
     if (spec.perSegment && spec.min === 1 && aimSel.length === 1) {
       const ids = Array<string>(spec.max).fill(aimSel[0]);
+      if (aim.attack.referenceSegments && !settings.manualMode) {
+        const reason=invalidTarget(ids[0],attacker,targetRange(aim.attack,ids,ids[0]),combatants,objects,obstacles);
+        if (reason) return window.alert(reason);
+      }
       const reason = checkSegments(aim.attack,ids);
       if (reason) return window.alert(reason);
       settleAttack(attacker,aim.attack,ids,"");
@@ -2113,7 +2117,7 @@ export default function App() {
     const sharedDmg = pr.type === "close" || pr.type === "area";
     const rangeText = `已选 ${aimSel.length} 个目标（各目标独立掷攻击骰${sharedDmg ? "，共享伤害骰" : "与伤害骰"}）`;
     settleAttack(attacker, aim.attack, aimSel, rangeText, aimArea?.anchor, aimArea?.cells);
-  }, [aim, aimSel, aimArea, combatants, pushLog, settleAttack, checkSegments]);
+  }, [aim, aimSel, aimArea, combatants, pushLog, settleAttack, checkSegments, settings.manualMode, objects, obstacles]);
 
   // 目标清单条：移除一个已选目标（点已选目标=取消选中的快捷入口）
   const onRemoveAimSel = useCallback(
@@ -2149,7 +2153,8 @@ export default function App() {
         setAim(null);
         return;
       }
-      const pr = parseRange(aim.attack.range);
+      const currentRange = segmentRange(aim.attack,aimSel.length);
+      const pr = parseRange(currentRange);
       const blocked = new Set(obstacles);
       const spec = aimTargetSpec(aim.attack);
       const pickSegment = (id:string, obj?:ObjectTarget) => {
@@ -2204,7 +2209,7 @@ export default function App() {
             const kind = isWall ? "wall" : "trap";
             const line=new Set(obstacles);
             line.delete(k);
-            const reason=recheckAttack(aim.attack.range,attacker,{pos:{x,y},size:1},line);
+            const reason=recheckAttack(currentRange,attacker,{pos:{x,y},size:1},line);
             if(reason){pushLog("物体不可攻击："+reason,"warn");return;}
             const oid = objectIdOf(kind, x, y);
             if (!spec.perSegment && !objects[oid]) {
@@ -2279,7 +2284,7 @@ export default function App() {
           runMoveSessionRef.current();
           return;
         }
-        const range = rangeStatus(aim.attack.range, attacker.pos, target.pos, obstacles, attacker.size, target.size);
+        const range = rangeStatus(currentRange, attacker.pos, target.pos, obstacles, attacker.size, target.size);
         if (!range) {
           pushLog("无法判定射程（一方未放置）。", "warn");
           return;
@@ -4911,7 +4916,8 @@ export default function App() {
     const reasons:string[]=[];
     const targets=job.attack.targets.filter(t=>{
       if(!actor)return false;
-      const reason=invalidTarget(t.cid,actor,job.attack.attack.range,combatants,objects,obstacles,pendingAttack.anchor,pendingAttack.footprint);
+      const range=targetRange(job.attack.attack,pendingAttack.segmentTargets,t.cid);
+      const reason=invalidTarget(t.cid,actor,range,combatants,objects,obstacles,pendingAttack.anchor,pendingAttack.footprint);
       if(reason){
         const name=objects[t.cid]?.name??combatants.find(c=>c.cid===t.cid)?.name;
         reasons.push(name?name+"："+reason:reason);
@@ -5353,7 +5359,7 @@ export default function App() {
     const moved={...target,pos:to};
     const eligible=detectPowerOA(moved,pendingAttack.attack,ctx);
     const count=retainedOpportunities(pendingOA.provokers,eligible).length;
-    const reasons=record.targets.map(cid=>invalidTarget(cid,moved,pendingAttack.attack.range,
+    const reasons=record.targets.map(cid=>invalidTarget(cid,moved,targetRange(pendingAttack.attack,pendingAttack.segmentTargets,cid),
       combatants,objects,obstacles,pendingAttack.anchor,pendingAttack.footprint)).filter(Boolean);
     const entry=zoneEnterDetect(from,to,target.size,zones).length+
       auraEnterDetect(moved,from,to,combatants,mapCols,mapRows,obstacles).length;
@@ -7688,7 +7694,8 @@ export default function App() {
                 teams={teams}
                 parties={parties}
                 charPool={charPool}
-                aim={aim}
+                aim={aim?.attack.referenceSegments
+                  ? {...aim,attack:{...aim.attack,range:segmentRange(aim.attack,aimSel.length)}} : aim}
                 aimOrigin={aimOrigin}
                 aimSel={aimSel}
                 aimArea={aimArea}

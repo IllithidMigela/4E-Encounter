@@ -215,8 +215,10 @@ export function detectMoveOA(mover: Combatant, path: Point[], ctx: TriggerCtx): 
  * 近战/快步/无射程不触发。 */
 export function detectPowerOA(actor: Combatant, power: AttackOption, ctx: TriggerCtx): OAProvoker[] {
   if (power.noOpportunity || power.secondaryOf) return []; // 同一威能只在宣告时检查一次借机
-  const pr = parseRange(power.range);
-  if (pr.type !== "ranged" && pr.type !== "area") return [];
+  const provokes=(range:string)=>["ranged","area"].includes(parseRange(range).type);
+  if (power.referenceSegments?.length
+    ? !power.referenceSegments.some(s=>!s.noOpportunity && provokes(s.range))
+    : !provokes(power.range)) return [];
   if (!actor.pos) return [];
   const actorCells = occupiedCells(actor);
   const out: OAProvoker[] = [];

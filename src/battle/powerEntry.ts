@@ -40,9 +40,12 @@ export function powerEntry(attack: AttackOption, attacks: AttackOption[]) {
       return {kind:"review", reason:"引用攻击还包含移动，请按原文整项裁决。"} as const;
     const plan = planAttack(attack, attacks, 1);
     if (typeof plan === "string") return {kind:"review", reason:plan} as const;
-    if (!plan.segRefs?.length || parseRange(plan.range).type === "none")
+    const segments=plan.referenceSegments;
+    const separate=segments?.every(s=>["melee","ranged"].includes(parseRange(s.range).type)) ? segments : undefined;
+    const range=plan.range || separate?.[0]?.range || "";
+    if (!plan.segRefs?.length || parseRange(range).type === "none")
       return {kind:"review", reason:"引用攻击缺少可用的共同射程。"} as const;
-    return {kind:"reference", attack:{...attack, range:plan.range, multiHits:plan.multiHits,requirements:plan.requirements,
+    return {kind:"reference", attack:{...attack, range, referenceSegments:separate, multiHits:plan.multiHits,requirements:plan.requirements,
       ...(attack.segmentCoverage ? {coverage:attack.segmentCoverage,unparsed:undefined,effectSpecs:undefined} : {})}} as const;
   }
   if (attack.effectSpecs?.some(s => s.kind === "push" || s.kind === "pull" || s.kind === "slide"))

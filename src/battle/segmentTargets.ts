@@ -29,6 +29,22 @@ export function aimTargetSpec(attack: AttackOption): ReturnType<typeof parseTarg
 
 type Token = {pos:Point | null; size:number};
 
+export function segmentRange(attack:AttackOption,index:number) {
+  return attack.referenceSegments?.[index]?.range ?? attack.range;
+}
+
+/** 同一目标承接多段时，须同时满足每一段射程。 */
+export function targetRange(attack:AttackOption,ids:readonly string[]|undefined,cid:string) {
+  if (!attack.referenceSegments || !ids) return attack.range;
+  let shortest: string | undefined;
+  ids.forEach((id,i)=>{
+    if (id!==cid) return;
+    const range=segmentRange(attack,i);
+    if (!shortest || parseRange(range).dist<parseRange(shortest).dist) shortest=range;
+  });
+  return shortest ?? attack.range;
+}
+
 /** 每次增选都核对所有已选段。目标间距按占地之间的最近格计算。 */
 export function segmentViolation(rule: Rule, ids: readonly string[], find: (id:string)=>Token | undefined) {
   const {distinct, maxDistance} = rule;

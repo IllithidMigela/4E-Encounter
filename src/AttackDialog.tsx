@@ -271,11 +271,12 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
     const selected=targets.filter(t=>checked.has(t.cid));
     const input={attacker,targets:selected,rangeType,flanking,conceal};
     const marked=attackAdjustmentsOf(input).parts.some(p=>p.key==="marked");
-    return selected.map(t=>{
+    const forRange=(t:Combatant,range:string)=>{
+      const power=range===attack.range ? attack : {...attack,range};
       const keys=new Set<string>();
       if(A.mods){
         if(auto.life.condMods){
-          for(const p of attackAdjustmentsOf({...input,targets:[t]}).parts)
+          for(const p of attackAdjustmentsOf({...input,rangeType:parseRange(range).type,targets:[t]}).parts)
             if(p.key!=="marked" || marked)keys.add(p.key);
         }
         if(cover[t.cid]==="superior")keys.add("superCover");
@@ -285,12 +286,19 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       const combatAdvantage=parts.some(p=>p.key==="combatAdv");
       const {attack:advAttack,damage}=basicSituationalBonus(attack.conditionalBasic,combatAdvantage,t);
       if (advAttack) parts.push({key:"nimbleBlade",label:"灵巧之刃",value:advAttack});
-      const stats=effectiveStatsOf(attacker,bonus,{...attack,opponent:t});
-      const defense=effectiveStatsOf(t,0,{...attack,opponent:attacker});
+      const stats=effectiveStatsOf(attacker,bonus,{...power,opponent:t});
+      const defense=effectiveStatsOf(t,0,{...power,opponent:attacker});
       const pending=new Set([...(attacker.rosterHidden ? [] : [...stats.attack.pending??[],...stats.damage.pending??[]]),
         ...(t.rosterHidden ? [] : defense[attack.defense].pending??[])]);
       const bonusExpr=bonusExpression(attack,attacker,t,combatAdvantage);
       return {cid:t.cid,name:t.name,parts,damage,stats,defense,pending,combatAdvantage,bonusExpr,total:parts.reduce((v,m)=>v+m.value,0)};
+    };
+    return selected.map(t=>{
+      const base=forRange(t,attack.range);
+      const perRange=new Map([[attack.range,base]]);
+      for (const {range} of attack.referenceSegments??[])
+        if (!perRange.has(range)) perRange.set(range,forRange(t,range));
+      return {...base,segment:(index:number)=>perRange.get(attack.referenceSegments?.[index]?.range??attack.range)??base};
     });
   },[targets,checked,attacker,rangeType,flanking,conceal,cover,A.mods,auto.life.condMods,overrides,attack,bonus]);
   const modCount=(key:string)=>byTarget.filter(t=>t.parts.some(m=>m.key===key)).length;
@@ -436,8 +444,10 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
               if (rollVal === undefined) return null; // 手动模式尚未填 d20
               const isCrit = A.critFail && (r ? r.isCrit : rollVal === 20);
               const isFumble = A.critFail && (r ? r.isFumble : rollVal === 1);
-              const segTotal = rollVal + sp.attackBonus + totalMod;
-              const defVal = targetStats[sp.defense].effective;
+              const row=byTarget[ti].segment(gi);
+              const segmentMod=row.total+row.stats.attack.delta;
+              const segTotal = rollVal + sp.attackBonus + segmentMod;
+              const defVal = row.defense[sp.defense].effective;
               let hit = isCrit || (!isFumble && segTotal >= defVal);
               const ov = segHitOverride[c.cid]?.[gi];
               if (ov !== undefined) hit = ov;
@@ -447,7 +457,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
                 damageType:sp.damageType, effectSpecs:attack.monsterSource ? sp.effectSpecs : undefined,
                 roll: rollVal,
                 attackBonus: sp.attackBonus,
-                modTotal: totalMod,
+                modTotal: segmentMod,
                 total: segTotal,
                 hit,
                 crit: hit && A.critFail && rollVal >= (sp.criticalFrom??20),
@@ -469,7 +479,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
             fumble: segments.some((x) => x.fumble),
             roll: s0.roll,
             attackBonus: s0.attackBonus,
-            modTotal: totalMod,
+            modTotal: s0.modTotal,
             total: s0.total,
             damageTotal: 0, // 在 dmgResults 中填充
             defense: s0.defense,
@@ -533,7 +543,8 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       const add=(plan:Pick<AttackOption,"damageExpr"|"damageReplacement">,n?:number)=>{
         if (!plan.damageReplacement) return;
         const key=damageKey(t.cid,n);
-        const combatAdvantage=byTarget.find(row=>row.cid===t.cid)?.combatAdvantage;
+        const row=byTarget.find(row=>row.cid===t.cid)!;
+        const combatAdvantage=(n ? row.segment(n-1) : row).combatAdvantage;
         const context=battlefield && {...battlefield,combatAdvantage};
         out.set(key,{...chooseHitDamage(plan,attacker,target,context,rulings[key]),
           cid:t.cid,n,base:plan.damageExpr,other:plan.damageReplacement.expr});
@@ -607,9 +618,10 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
         ? "条件附伤 "+bonusExpr+(extra?"（+"+extra.value+"）":"") : choices.get(damageKey(t.cid))?.reason;
       return {...t,damageReason,combatAdvantage,fixedMiss:!t.hit && attack.fixedMissDamage!==undefined,...(extra && extra.type ? {additionalDamage:{...extra,type:extra.type}} : {})};
     }
-    const effectDmgMod=byTarget.find(x=>x.cid===t.cid)!.stats.damage.delta;
-    return {...t,combatAdvantage:byTarget.find(x=>x.cid===t.cid)?.parts.some(p=>p.key==="combatAdv"),segments:t.segments.map(s=>{
+    const row=byTarget.find(x=>x.cid===t.cid)!;
+    return {...t,combatAdvantage:row.combatAdvantage,segments:t.segments.map(s=>{
       const n=s.n-1;
+      const effectDmgMod=row.segment(n).stats.damage.delta;
       const raw=Number(segDmgManual[t.cid]?.[n]);
       const choice=choices.get(damageKey(t.cid,s.n));
       const plan=choice?{...segPlan[n],damageExpr:choice.expr??""}:segPlan[n];
@@ -980,6 +992,8 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
           <span className="es-settle-attacker">{attacker.name} 攻击</span>
         </div>
 
+        {attack.monsterSource && attack.multiRefs && !attacker.rosterHidden &&
+          attack.unparsed?.map((s,i)=><div key={i}>DM 核对 · {s}</div>)}
         {attack.primary?.onHit && <div>{attack.primary.onHit.sameTarget?"命中后对主目标另行检定次要攻击。":
           "命中后对主目标周围 "+attack.primary.onHit.radius+" 格内的其他敌人进行次攻击。"}</div>}
         {attack.secondaryOf && <div>次攻击沿用主段费用。取消后请 DM 手动处理，撤回时先撤次段。</div>}

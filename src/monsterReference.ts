@@ -4,21 +4,38 @@ import type {AttackOption} from "./types.ts";
 // 仅核对整项原文，引用的射程与执行计划由正式入口另行验证。
 const compact = (s:string) => s.replace(/\s/g,"").normalize("NFKC");
 
+// 限定同一施动者的完整顺序句。借机例外只能指向其中唯一的一段。
+function orderedReferences(body:string,owner?:string) {
+  if (!body.includes("然后使用")) return;
+  const [action,exception,...rest]=body.replace(/。$/,"").split("。");
+  const pair=/^(?:效果:)?([^,;:]+?)使用([^,;:或]+?),?然后使用([^,;:或]+)$/.exec(action);
+  if (!pair || rest.length) return;
+  const [,actor,first,second]=pair;
+  if (owner && actor!=="它" && !compact(owner).includes(actor.replace(/^[该此]/,""))) return;
+  const names=[first,second];
+  if (names.some(n=>/次|然后|使用/.test(n))) return;
+  const exempt=names.filter(n=>exception===actor+"不会因使用这次"+n+"而引发借机攻击");
+  if (exception && exempt.length!==1) return;
+  return names.map(name=>({name,count:1,...(name===exempt[0]?{noOpportunity:true as const}:{})}));
+}
+
 /** 每个动词只解析一次。先拆并列项，再读各项的前置或后置次数。 */
-export function readReferences(text:string) {
+export function readReferences(text:string, owner?:string) {
   const body=compact(text);
   // 条件内的引用不能作为无条件攻击段。已有的移动选招等完整规则另行绑定。
   if (/(?:若|如果|否则|除非)[^。;]*(?:使用|进行|做)/.test(body)) return;
+  const ordered=orderedReferences(body,owner);
+  if (ordered) return {multiRefs:ordered,multiSplit:undefined};
   const split=/对一个目标做一次([^,。;]+?)攻击,且对另一个目标做一次([^,。;]+?)攻击/.exec(body);
   if (split) return {multiRefs:split.slice(1).map(name=>({name,count:1})),multiSplit:true};
   const refs:NonNullable<AttackOption["multiRefs"]>=[];
-  const numbers:Record<string,number>={一:1,二:2,两:2,三:3,四:4};
+  const numbers:Record<string,number>={一:1,二:2,两:2,三:3,四:4,五:5,六:6,七:7,八:8,九:9,十:10};
   for (const m of body.matchAll(/(对每个目标)?(?:使用|进行)([^,。;或若]+?)(?=然后|如果|[,。;或若]|$)/g)) {
     const parts=m[2].split("和");
-    if (!m[1] && parts.length===1 && !/^(?:[一二两三四]|\d+)次|(?:[一二两三四]|\d+)次$/.test(m[2])) continue;
     for (const item of parts) {
-      const part=/^(?:([一二两三四]|\d+)次)?(.+?)(?:([一二两三四]|\d+)次)?$/.exec(item);
+      const part=/^(?:([一二两三四五六七八九十]|\d+)次)?(.+?)(?:([一二两三四五六七八九十]|\d+)次)?$/.exec(item);
       if (!part || (part[1] && part[3])) return;
+      if (!m[1] && parts.length===1 && !part[1] && !part[3]) continue;
       const amount=part[1]??part[3]??"一";
       const count=numbers[amount]??Number(amount);
       if (!Number.isSafeInteger(count) || count<1) return;
@@ -28,13 +45,29 @@ export function readReferences(text:string) {
   if (refs.length) return {multiRefs:refs,multiSplit:undefined};
 }
 
+// 仅拆出独立的固定次数。后续按轮计数、动态加次和同目标命中条件都交 DM。
+function repeatNotes(text:string,owner:string) {
+  const head=/^(?:效果[：:]\s*)?(?:它|(?:该|此)?([^，,。；;：:]+?))?(?:使用|进行)\s*(?:[一二两三四五六七八九十]|\d+)次[^，,。；;：:或]+[，,。]\s*(.+)$/s.exec(text);
+  if (!head || (head[1] && !compact(owner).includes(compact(head[1])))) return;
+  const notes=head[2].split(/(?<=。)\s*/).filter(Boolean);
+  if (notes.length && notes.every(note=>/^(?:(?:它)?每多.+再多加.+次攻击|在一轮中被超过.+命中的目标受到|(?:如果|若)这.+次攻击都命中同一个?目标,则目标受到)/.test(compact(note))))
+    return notes;
+}
+
 /** 标题齐全后才绑定。部分命中、同名歧义都不能成为可执行的段列表。 */
 export function bindReferences(a:AttackOption, attacks:AttackOption[], header:string, owner:string) {
   if (!a.multiRefs || a.attack!==null || a.attackVar) return;
   const refs:NonNullable<AttackOption["multiRefs"]>=[];
+  const body=compact(a.effectText);
+  const ordered=orderedReferences(body,owner);
+  const notes=a.multiRefs.length===1 ? repeatNotes(a.effectText,owner) : undefined;
   const candidates=attacks.filter(p=>p.attack!==null).map(p=>p.name.replace(/（[^）]*）/g,"").trim()).filter(Boolean);
   for (const ref of a.multiRefs) {
-    const names=candidates.filter(name=>compact(name)===ref.name || compact(name)+"攻击"===ref.name);
+    const matches=(name:string)=>name===ref.name || name+"攻击"===ref.name;
+    const names=candidates.filter(name=>{
+      const label=compact(name);
+      return matches(label) || ((notes || ordered) && matches(label.replace(/^(?:基本)?(?:近战|远程)(?:基本)?(?:攻击)?:/,"")));
+    });
     if (names.length!==1) {
       delete a.multiRefs;
       delete a.multiSplit;
@@ -42,11 +75,16 @@ export function bindReferences(a:AttackOption, attacks:AttackOption[], header:st
       a.unparsed=[a.effectText];
       return;
     }
-    refs.push({name:names[0],count:ref.count});
+    refs.push({...ref,name:names[0]});
   }
   a.multiRefs=refs;
+  if ((notes || ordered) && !a.usageReview && !a.trigger && !a.triggerAction && !a.hit && !a.miss && !a.sustain) {
+    a.coverage="partial";
+    a.effectSpecs=undefined;
+    a.unparsed=notes ?? (refs.some(r=>r.noOpportunity) ? [a.effectText.split("。")[1]] : undefined);
+    return;
+  }
   if (a.effectSpecs?.some(s=>s.kind!=="manual") || plainReference(a,attacks,header)) return;
-  const body=compact(a.effectText);
   const simple=/^(?:效果:)?(?:它|(?:该|此)?([^,。;:]+?))?(?:使用|进行)[^,。;:或]+(,每次攻击对不同的目标进行)?。?$/.exec(body);
   if (simple && (!simple[1] || compact(owner).includes(simple[1]))) {
     if (simple[2]) a.multiSplit=true;

@@ -610,7 +610,9 @@ export interface AttackOption {
   multiCond?: boolean;
   /** 效果型引用多重攻击（「使用两次冬爪」/「进行三次爪击攻击」）：引用攻击者攻击列表中同名威能 N 次。
    * 结算时按引用解析出实际攻击数据（攻加/防御/伤害），逐段独立掷骰；解析失败回退 DM 裁决。 */
-  multiRefs?: { name: string; count: number }[];
+  multiRefs?: { name: string; count: number; noOpportunity?: true }[];
+  /** 引用攻击进入瞄准后，按原段序保存各自的射程和借机例外。 */
+  referenceSegments?: { range: string; noOpportunity?: boolean }[];
   /** 引用解析、选段后可达到的覆盖率。无独立检定的父项仍按整项原文记录。 */
   segmentCoverage?: "fully" | "partial";
   /** 编号选项。缺少 stats 的条目仅提供原文，不能自动结算。 */

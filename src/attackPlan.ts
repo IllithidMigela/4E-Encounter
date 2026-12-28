@@ -3,6 +3,8 @@ import { parseDiceExpr } from "./dice";
 
 export interface SegStats {
   label?: string;
+  range?: string;
+  noOpportunity?: boolean;
   attackBonus: number;
   bloodiedAttack?: number;
   defense: DefenseKey;
@@ -55,7 +57,8 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
   const refs = multiRefs ?? [];
   let count = 0;
   for (const ref of refs) {
-    if (!ref || typeof ref.name !== "string" || !ref.name.trim() || !validCount(ref.count))
+    if (!ref || typeof ref.name !== "string" || !ref.name.trim() || !validCount(ref.count) ||
+        (ref.noOpportunity !== undefined && ref.noOpportunity !== true))
       return "请检查引用威能的名称与攻击次数。";
     count += ref.count;
     if (count > maxSegments) return "引用攻击合计不能超过 1000 段。";
@@ -67,7 +70,7 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
       return "多段威能缺少攻击值或引用攻击。";
     return attack;
   }
-  const segRefs:SegStats[] = [];
+  const segRefs:(SegStats & {range:string})[] = [];
   const requirements=[...attack.requirements??[]];
   let first:AttackOption | undefined;
   let sameRange = true;
@@ -91,13 +94,16 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
     first ??= found;
     if (found.range !== first.range) sameRange = false;
     for(let i=0; i<ref.count; i++) segRefs.push({
+      range:found.range, ...(ref.noOpportunity || found.noOpportunity ? {noOpportunity:true} : {}),
       label:found.name, attackBonus:found.attack!, bloodiedAttack:found.bloodiedAttack, defense:found.defense,
       damageExpr:found.damageExpr, critExpr:found.critExpr, rollCritical:found.rollCritical, criticalFrom:found.criticalFrom, damageReplacement:found.damageReplacement,
       damageType:found.damageType, additionalDamage:found.additionalDamage, effectSpecs:found.effectSpecs
     });
   }
   if (!first) return "引用攻击为空。";
-  return {...attack, ...(requirements.length?{requirements}:{}), range:attack.range || (sameRange ? first.range : ""), attack:first.attack, defense:first.defense, damageExpr:first.damageExpr,
+  const referenceSegments=attack.monsterSource && (!sameRange || segRefs.some(s=>s.noOpportunity))
+    ? segRefs.map(({range,noOpportunity})=>({range,noOpportunity})) : undefined;
+  return {...attack, referenceSegments, ...(requirements.length?{requirements}:{}), range:attack.range || (sameRange ? first.range : ""), attack:first.attack, defense:first.defense, damageExpr:first.damageExpr,
     critExpr:first.critExpr, damageType:segRefs.every(s=>s.damageType===first.damageType)?first.damageType:undefined, multiCond:false, multiHits:count, segRefs};
 }
 

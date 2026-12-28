@@ -1932,7 +1932,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       // - 效果型（无攻加值）：「效果：该枭熊使用两次冬爪」「进行三次爪击攻击」→ 引用攻击者攻击列表中同名威能 → multiRefs。
       let multiHits: number | undefined;
       let multiCond: boolean | undefined;
-      let multiRefs: { name: string; count: number }[] | undefined;
+      let multiRefs: AttackOption["multiRefs"];
       let multiSplit: boolean | undefined;
       if (attack !== null) {
         const mh1 = desc.match(/(?:如果|若)该[^）]*只以一个生物(?:为|作为)目标，则它(?:可以|可)对该生物进行(两次|三次)该攻击/);
@@ -1948,7 +1948,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
           }
         }
       } else if (!attackVar && attackKind!=="aura") {
-        const refs=readReferences(specSrc);
+        const refs=readReferences(specSrc,entry.name);
         multiRefs=refs?.multiRefs;
         multiSplit=refs?.multiSplit;
       }
