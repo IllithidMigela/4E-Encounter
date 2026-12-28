@@ -123,7 +123,7 @@ import { undoKey } from "./battle/undoKey";
 import { restoreCombatants, snapshotBefore } from "./battle/combatantUndo";
 import { diagnosticSnapshot, restoreDiagnostics, logEvt, resetDiagLog } from "./diagLog";
 import { specsToApplyTarget, detectPowerOA, zoneEnterDetect, hitReactionDetect, applyOaDamage, opportunityLabel } from "./battle/triggers";
-import { applyAuraHit, planAuraEntry, auraEnterDetect, auraCheckView, masterAuraDamage, withoutExpiredAuras } from "./battle/auraRunner";
+import { applyAuraHit, planAuraEntry, auraEnterDetect, auraCheckView, masterAuraDamage, withoutExpiredAuras, resolveAuraEvent, auraAttackReasons } from "./battle/auraRunner";
 import { applyBoundary, planBoundary, resolveDeathSave } from "./app/turnBoundary";
 import { effectText } from "./battle/effectiveStats";
 import SurpriseDialog from "./battle/SurpriseDialog";
@@ -2829,7 +2829,8 @@ export default function App() {
     const field = new Map(combatants.map(c=>[c.cid,changed.get(c.cid)??c]));
     for (const event of events) {
       battleBus.emit(event);
-      if (!settings.manualMode) notes.push(...applyResponses(event,field,undefined,stacked));
+      if (!settings.manualMode) notes.push(...applyResponses(event,field,undefined,stacked,
+        settings.auto.trigger.aura ? {cols:mapCols,rows:mapRows,blocked:obstacles} : undefined));
       else if(event.type==="firstBloodied" && field.has(event.cid))
         field.set(event.cid,{...field.get(event.cid)!,bloodiedThisEncounter:true});
     }
@@ -2838,7 +2839,7 @@ export default function App() {
       if (next!==(changed.get(c.cid)??c)) changed.set(c.cid,next);
     }
     return notes;
-  },[combatants,settings.manualMode]);
+  },[combatants,settings.manualMode,settings.auto.trigger.aura,mapCols,mapRows,obstacles]);
 
   // 仅合入响应、伤害涉及的字段，保留同一动作已支付的次数、行动和移动位置。
   const writeResponses = useCallback((changed:Map<string,Combatant>)=>{
@@ -4675,12 +4676,31 @@ export default function App() {
       }
       for (const t of r.targets) if (t.hit && !isObjectCid(t.cid))
         events.push(hitEvent(t.cid,attacker.cid,round,r.attack.range));
+      const beforeAura=changed.get(attacker.cid)??attacker;
+      if (!settings.manualMode && settings.auto.trigger.aura && r.targets.length) {
+        const view=checkCombatants.find(c=>c.cid===attacker.cid)??attacker;
+        for (const t of r.targets) {
+          const target=combatants.find(c=>c.cid===t.cid);
+          if (target) for (const reason of auraAttackReasons(view,target,combatants))
+            pushTurnLog(reason,"normal","action",attacker.cid);
+        }
+        const multi=r.targets.length!==1 || !!r.attack.multiHits || !!r.targets[0].segments?.length;
+        const {next,logs}=resolveAuraEvent("attack",attacker,{combatants,cols:mapCols,rows:mapRows,blocked:obstacles},
+          beforeAura,settings.auto.life.damageMods ? undefined : {noMod:true},multi);
+        for (const text of logs) pushTurnLog(text,"warn","action",attacker.cid);
+        if (next!==beforeAura) {
+          changed.set(attacker.cid,next);
+          events.push(...damageResponseEvents(beforeAura,next,round,beforeAura.hp-next.hp));
+        }
+      }
       finishResponses(respond(changed,events,true),()=>{
       const hurt=outcomes.map(h=>({...h,c:changed.get(h.c.cid)??h.c}));
       flowSeqRef.current += 1;
       const flowId = flowSeqRef.current;
       setFlowSegments((prev) => [...prev, { id: flowId, title: `第${round}轮 · ${attacker.name}【${atkName}】`, trace: flowTrace }].slice(-20));
       writeResponses(changed);
+      const afterAura=changed.get(attacker.cid);
+      if (afterAura && beforeAura.hp>0 && isDead(afterAura)) onCombatantDied(afterAura,"action");
       for (const h of hurt) {
         if (h.died && isDead(h.c)) {
           pushTurnLog(deathLogText(responseName(h.c), h.c), "crit", "action", attacker.cid);

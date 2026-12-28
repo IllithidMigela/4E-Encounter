@@ -1,6 +1,18 @@
 import { DAMAGE_TYPE_ZH, type AttackOption, type Combatant, type ConditionKey, type DamageType, type DefenseKey, type EffectSpec } from "../types.ts";
 
-type AuraEvent = "ownerStart" | "enter" | "targetStart" | "targetEnd";
+type AuraEvent = "ownerStart" | "enter" | "targetStart" | "targetEnd" | "bloodied" | "attack";
+export type AuraAmount = {
+  kind:"damage" | "ongoing" | "heal";
+  amount:number;
+  type?:DamageType;
+  ownerBloodiedValue?:number;
+  targetBloodiedValue?:number;
+};
+type AuraCondition = {
+  inside:true; without?:ConditionKey; creature?:"活体"|"不死"|"构装"|"植物";
+  minLevel?:number; maxLevel?:number;
+  ownerBloodied?:boolean; targetBloodied?:boolean; families?:string[];
+};
 export type AuraStatus = {
   kind: "condition";
   status: ConditionKey | "grantCA";
@@ -8,22 +20,25 @@ export type AuraStatus = {
 };
 type AuraEffect =
   | AuraStatus
-  | { kind: "damage"; amount: number; type?: DamageType }
+  | AuraAmount
   | { kind: "modifier"; checks: ("attack" | DefenseKey)[]; value: number; power: boolean;
+      opponentBloodied?:boolean; damageValue?:number;
       duration: "inside" | "ownerEnd" | "targetEnd" };
 
 /** 从原文即时编译，旧存档也走同一入口。范围修正只在检定时投影，两个钩子都提示来源。 */
 type AuraRule = {
   mode: "auto";
   events: AuraEvent[];
-  condition: { inside: true; without?: ConditionKey; creature?: "活体" | "不死" | "构装" | "植物";
-    minLevel?: number; maxLevel?: number };
+  condition: AuraCondition;
+  includeOwner?:boolean;
   target: "enemy" | "ally" | "any";
   effect: AuraEffect;
   raw: string;
 };
 export type AuraSpec = AuraRule & { additional?: AuraRule[] };
-type AuraReading = AuraSpec | { mode: "manual"; event: AuraEvent; raw: string } | { mode: "phase"; specs: EffectSpec[] };
+type AuraReview = {mode:"manual";event:AuraEvent;raw:string;reason?:string;condition?:AuraCondition;
+  target?:AuraRule["target"];targetAttack?:boolean};
+type AuraReading = AuraSpec | AuraReview | {mode:"phase";specs:EffectSpec[]};
 
 const defenses: Record<string, DefenseKey> = { AC:"ac", 强韧:"fort", 反射:"ref", 意志:"will" };
 
@@ -79,13 +94,28 @@ function readStatus(text:string, passive:boolean, who:string, ownerName:string):
     return {kind:"condition",status,duration:start ? "ownerStart" : "ownerEnd"};
 }
 
+// 只对明确的“该…”接受怪物卡简称（该龙、该魔像等）。目标词优先，不能把敌人错认成来源。
+function auraOwner(word:string, name:string) {
+  const noun=word.replace(/^该/,"");
+  const base=name.replace(/\s/g,"").split(/[（(【\[]/)[0];
+  return !/^(?:目标|敌人|盟友|生物)$/.test(noun) &&
+    (isOwner(word,name) || (word.startsWith("该") && !!noun &&
+      (noun.length===1 ? base.endsWith(noun) : base.includes(noun))));
+}
+
+function readAmount(text:string):AuraAmount|undefined {
+  const heal=/^恢复([1-9]\d*)点?生命值$/.exec(text);
+  if (heal && Number.isSafeInteger(+heal[1])) return {kind:"heal",amount:+heal[1]};
+  const m=/^(?:将)?受到([1-9]\d*)点?(持续)?([\u4e00-\u9fff]{0,3})伤害(（豁免终止）)?$/.exec(text);
+  if (!m || !!m[2]!==!!m[4] || !Number.isSafeInteger(+m[1])) return;
+  const type=m[3]==="寒冷" ? "cold" : m[3]==="黯蚀" ? "necrotic" : DAMAGE_TYPE_ZH[m[3]];
+  if (m[3] && !type) return;
+  return {kind:m[2]?"ongoing":"damage",amount:+m[1],type};
+}
+
 function readEffect(text: string, passive: boolean): AuraEffect | undefined {
-  const damage = /^(?:将)?受到([1-9]\d*)点?([\u4e00-\u9fff]{0,3})伤害$/.exec(text);
-  if (damage && !passive) {
-    const type = damage[2] === "寒冷" ? "cold" : damage[2] === "黯蚀" ? "necrotic" : DAMAGE_TYPE_ZH[damage[2]];
-    if ((damage[2] && !type) || !Number.isSafeInteger(+damage[1])) return;
-    return {kind:"damage", amount:+damage[1], type};
-  }
+  const amount=!passive && readAmount(text);
+  if (amount && amount.kind==="damage") return amount;
   const mod = /^(?:的)?(攻击骰|攻击检定|攻击掷骰|所有防御|(?:AC|强韧|反射|意志)(?:和(?:AC|强韧|反射|意志))?)(?:上)?(?:受到|获得|承受)([+-]?)([1-9]\d*)点?(威能)?(加值|减值)(?:直到(持有者|目标)(?:的)?回合结束)?$/.exec(text);
   if (!mod || !Number.isSafeInteger(+mod[3]) || passive === !!mod[6]) return;
   const positive = mod[5] === "加值";
@@ -128,8 +158,12 @@ const livingSpecies = new Set([
 ]);
 
 /** undefined 表示目标资料不足，交给 DM。界域或类别不能单独证明活体。 */
-export function matchesAuraCondition(rule: AuraRule, target: Combatant): boolean | undefined {
-  return matchesCreature(rule.condition,target);
+export function matchesAuraCondition({condition}: Pick<AuraRule,"condition">, target: Combatant): boolean | undefined {
+  if (condition.families) {
+    const tags=[...target.creatureKeywords??[],target.species,target.category,target.origin].join(" ").split(/[，,、（）()\s]+/);
+    if (!condition.families.some(f=>tags.includes(f))) return target.creatureKeywords?.length ? false : undefined;
+  }
+  return matchesCreature(condition,target);
 }
 
 export function matchesCreature({without, creature, minLevel, maxLevel}: Omit<AuraRule["condition"],"inside">,
@@ -159,7 +193,7 @@ export function matchesCreature({without, creature, minLevel, maxLevel}: Omit<Au
   return missingLevel ? undefined : true;
 }
 
-const afterTurn = new RegExp(`^(?:任何|所有)?((?:进入或)?在(?:该|此)?灵气内|进入(?:该|此)灵气或在其内)(开始和结束|开始|结束)(?:其)?回合的${who}(.+)$`);
+const afterTurn = new RegExp(`^(?:任何|所有)?((?:进入或在?|在)(?:该|此)?灵气内|进入(?:该|此)灵气或在其内)(开始和结束|开始|结束)(?:其)?回合的${who}(.+)$`);
 const beforeTurn = new RegExp(`^(?:任何|所有)?${who}在(?:该|此)?灵气内(开始和结束|开始|结束)(?:其)?回合时[，,]?(?:该目标|它|其)?(.+)$`);
 const insideTurn = new RegExp(`^(?:任何|所有)?(?:在)?(?:该|此)?灵气内的${who}在其(?:每个?)?回合(开始和结束|开始|结束)时[，,]?(.+)$`);
 
@@ -213,6 +247,70 @@ function readClause(text: string, ownerName: string, raw: string): AuraRule[] | 
   return rules;
 }
 
+// 对抗目标与受益者不是同一棋子。直到实际检定才读取对手的生命。
+function opponentBonus(text:string,owner:string,raw:string):AuraRule|undefined {
+  const bonus=/^(?:(该[^，。；]+?)和)?该灵气内的(?:所有)?盟友(?:对重伤目标的攻击骰|的攻击骰对重伤的生物)获得\+([1-9]\d*)加值(?:和伤害骰获得\+([1-9]\d*)加值)?$/.exec(text);
+  if (!bonus || (bonus[1] && !auraOwner(bonus[1],owner)) || !Number.isSafeInteger(+bonus[2]) ||
+      (bonus[3] && !Number.isSafeInteger(+bonus[3]))) return;
+  return {mode:"auto",raw,events:["ownerStart","enter"],condition:{inside:true},target:"ally",
+    includeOwner:!!bonus[1],effect:{kind:"modifier",duration:"inside",power:false,checks:["attack"],
+      opponentBloodied:true,value:+bonus[2],damageValue:bonus[3] ? +bonus[3] : undefined}};
+}
+
+function bloodiedClause(text:string,owner:string,raw:string):AuraRule[]|AuraReview|undefined {
+  const condition:AuraCondition={inside:true};
+  const gate=/^在([^，,。；]+?)(?:处于)?(非)?重伤(?:期间|时|的时候)[，,]/.exec(text);
+  if (gate) {
+    if (!auraOwner(gate[1],owner)) return;
+    condition.ownerBloodied=!gate[2];
+    text=text.slice(gate[0].length);
+  }
+  const review=(event:AuraEvent,target:AuraRule["target"],reason:string):AuraReview=>
+    ({mode:"manual",event,raw,reason,condition,target});
+  const terrain=/^在(.+?)非重伤且在其守护对象([1-9]\d*)格内的情况下[，,]灵气内的格子对敌人来说是困难地形$/.exec(text);
+  if (terrain && auraOwner(terrain[1],owner)) {
+    condition.ownerBloodied=false;
+    return review("ownerStart","enemy","缺守护对象绑定、"+terrain[2]+" 格距离复核及敌方困难地形判定");
+  }
+  if (/^任何在该灵气内死亡豁免失败的生物受到等值于其重伤值一半的伤害$/.test(text))
+    return review("ownerStart","any","缺死亡豁免失败时点与目标重伤值一半的伤害结算");
+  const sight=/^任何在该灵气内结束回合且可以看见(.+?)的敌人受到[1-9]\d*点?心灵伤害$/.exec(text);
+  if (sight && auraOwner(sight[1],owner))
+    return review("targetEnd","enemy","需核实目标能看见来源，再裁决心灵伤害");
+
+  // 只把紧随同一伤害句的替代值绑定到该句，不把来源开关传给下一条。
+  const alt=/[，,。](?:在|若|如果)([^，,。]+?)(?:处于)?重伤(?:时|期间)?则(?:该伤害)?为(.+)$/.exec(text);
+  if (alt) text=text.slice(0,alt.index);
+  const qualified=/^((?:任何|所有)?在该灵气内(?:开始|结束)回合的)(?:(该.+?)的)?(重伤的)?((?:恶魔|卓尔|蜘蛛)(?:[、或](?:恶魔|卓尔|蜘蛛))*)?(盟友|敌人|生物)?(恢复.+)$/.exec(text);
+  if (qualified) {
+    const [,lead,holder,hurt,families,relation,body]=qualified;
+    if ((holder && !auraOwner(holder,owner)) || (!relation && !families)) return;
+    if (hurt) condition.targetBloodied=true;
+    if (families) condition.families=families.split(/[、或]/);
+    text=lead+(relation??"生物")+body;
+  }
+  const attack=/^(?:任何|所有)?在该灵气内进行攻击的(敌人|盟友|生物)(.+)$/.exec(text);
+  const crossing=/^(?:任何|所有)?(该.+?)的灵气内的进入重伤的(敌人|盟友|生物)(.+)$/.exec(text);
+  if (crossing && !auraOwner(crossing[1],owner)) return;
+  const timing=attack ? {events:["attack" as const],who:attack[1],body:attack[2]} :
+    crossing ? {events:["bloodied" as const],who:crossing[2],body:crossing[3]} : targetTiming(text);
+  if (!timing) return;
+  const subject=readSubject(timing.who,false);
+  const effect=readAmount(timing.body);
+  if (!subject || !effect || (attack && effect.kind!=="damage") || (crossing && effect.kind!=="ongoing")) return;
+  if (alt) {
+    if (effect.kind==="heal") return;
+    const short=/^([1-9]\d*)点$/.exec(alt[2]);
+    const replacement=short ? {...effect,amount:+short[1]} : readAmount("受到"+alt[2]);
+    if (!replacement || replacement.kind!==effect.kind || replacement.type!==effect.type ||
+        !Number.isSafeInteger(replacement.amount)) return;
+    if (["该"+timing.who,"目标","该目标"].includes(alt[1])) effect.targetBloodiedValue=replacement.amount;
+    else if (condition.ownerBloodied===undefined && auraOwner(alt[1],owner)) effect.ownerBloodiedValue=replacement.amount;
+    else return;
+  }
+  return [{mode:"auto",raw,events:timing.events,target:subject.target,condition:{...subject.condition,...condition},effect}];
+}
+
 /** 整项匹配。不得从一个可识别的数字或旧的描述性 buff 推测余下的限制。 */
 export function readAura(power: AttackOption, ownerName: string): AuraReading {
   const raw = power.effectText?.trim() ?? "";
@@ -222,15 +320,27 @@ export function readAura(power: AttackOption, ownerName: string): AuraReading {
   const manual = {mode:"manual", event:/进入/.test(text + (power.trigger ?? "")) ? "enter" : "ownerStart", raw} as const;
   if (!/^灵气\s*[1-9]\d*$/.test(power.range) || (power.freq && power.freq !== power.range) ||
       power.usageReview || power.roundLimit || power.triggerAction || power.trigger || power.attack != null ||
-      /每轮|首次|可以|可选择/.test(text)) return manual;
+      /每轮|首次|可以(?!看见)|可选择/.test(text)) return manual;
 
-  const clauses = text.split(/[。；;]/);
+  const clauses = text.split(/[。；;](?!(?:若|如果)该(?:敌人|盟友|生物|目标)(?:处于)?重伤则)/);
+  if (text.includes("重伤")) {
+    const bonus=opponentBonus(text,ownerName,raw);
+    if (bonus) return bonus;
+    const sight=clauses.length===2 && /^如果该敌人处于晕眩[，,]则它必须以一个自由动作对它最近的盟友进行一次基本攻击$/.test(clauses[1]);
+    if (sight) {
+      const first=bloodiedClause(clauses[0],ownerName,raw);
+      if (first && !Array.isArray(first) && first.event==="targetEnd")
+        return {...first,targetAttack:true,reason:first.reason+"，晕眩时另需裁决最近盟友与自由动作基本攻击"};
+    }
+  }
   const rules: AuraRule[] = [];
   for (const clause of clauses) {
-    const rule = readClause(clause, ownerName, raw);
+    const rule = clause.includes("重伤")
+      ? bloodiedClause(clause,ownerName,raw) : readClause(clause, ownerName, raw);
+    if (rule && rule!=="manual" && !Array.isArray(rule)) return clauses.length===1 ? rule : manual;
     if (rule === "manual") return manual;
     if (!rule) {
-      if (clauses.length > 1) return manual;
+      if (clauses.length > 1 || text.includes("重伤")) return manual;
       break;
     }
     rules.push(...rule);

@@ -3,7 +3,7 @@ import { isDead, type DamageOpts } from "../engine";
 import { CONDITION_LABEL, DAMAGE_TYPE_LABEL, type DamageType, type LogEntry, type Combatant, type PhaseTriggerHit } from "../types";
 import type { AutoSettings } from "../uiPrefs";
 import { deathLogText, effectApplyParts } from "../battle/resolve";
-import { applyPhaseHit, collectPhaseTriggers } from "../battle/auraRunner";
+import { applyPhaseHit, collectPhaseTriggers, currentAuraHit } from "../battle/auraRunner";
 
 /** 首次规划和确认顺序都从同一份当前战场查找行动者、来源和目标。 */
 export function planPhaseTriggers(at: "start" | "end", actorCid: string, combatants: Combatant[],
@@ -30,17 +30,21 @@ export function resolvePhaseHit(hit:PhaseTriggerHit, phase:"turnStart"|"turnEnd"
   const tname = t.name;
   const logs: {text:string;tone:LogEntry["tone"]}[] = [];
   const record = (text:string,tone:LogEntry["tone"])=>logs.push({text,tone});
-  if (hit.owner.hp<=0 || (hit.targetBloodied && (t.hp<=0 || !isBloodied(t)))) {
-    record(hit.power.name+" 触发条件已不满足，跳过。","normal");
+  const current=currentAuraHit(hit);
+  if (!current || hit.owner.hp<=0 || (hit.targetBloodied && (t.hp<=0 || !isBloodied(t)))) {
+    record(hit.power.name+(!current && t.hp>0 ? " 重伤条件已改变，跳过。" : " 触发条件已不满足，跳过。"),"normal");
     return {next:t,logs,skipped:true,died:false};
   }
+  hit=current;
+  const reason=hit.auraRule && hit.note ? "（"+hit.note+"）" : hit.targetBloodied ? "（目标重伤）" :
+    hit.bloodied && !hit.auraRule ? "（持有者重伤）" : "";
   const {next:after,applied} = applyPhaseHit(hit,phase,turnOrder,turnIndex,opts);
   let died = false;
   switch (hit.kind) {
     case "auraDamage": {
       const dmgLabel = (hit.type ? DAMAGE_TYPE_LABEL[hit.type as DamageType] ?? hit.type : "") || "";
       record(
-        `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，受到 ${applied}${dmgLabel}伤害${hit.bloodied ? "（持有者重伤）" : ""}，HP ${after.hp}/${after.maxHp}。原文「${hit.power.effectText}」`,
+        `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，受到 ${applied}${dmgLabel}伤害${reason}，HP ${after.hp}/${after.maxHp}。原文「${hit.power.effectText}」`,
         "warn",
       );
       if (isDead(after)) {
@@ -51,7 +55,7 @@ export function resolvePhaseHit(hit:PhaseTriggerHit, phase:"turnStart"|"turnEnd"
     }
     case "auraHeal": {
       record(
-        `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，恢复 ${hit.heal} 点生命${hit.targetBloodied ? "（目标重伤）" : ""}，HP ${after.hp}/${after.maxHp}。`,
+        `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，恢复 ${hit.heal} 点生命${reason}，HP ${after.hp}/${after.maxHp}。`,
         "normal",
       );
       break;
@@ -59,7 +63,7 @@ export function resolvePhaseHit(hit:PhaseTriggerHit, phase:"turnStart"|"turnEnd"
     case "auraOngoing": {
       const typeLabel = hit.type ? (DAMAGE_TYPE_LABEL[hit.type as DamageType] ?? hit.type) : "";
       record(
-        `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，挂载 ${hit.value} 点${typeLabel}持续伤害（豁免终止）${hit.bloodied ? "（持有者重伤）" : ""}。`,
+        `${tname} 在 ${hit.owner.name} 的灵气【${hit.power.name}】内${phase === "turnStart" ? "开始" : "结束"}回合，挂载 ${hit.value} 点${typeLabel}持续伤害（豁免终止）${reason}。`,
         "warn",
       );
       break;

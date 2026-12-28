@@ -176,7 +176,8 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
           for (const e of r.events) {
             emitted.push(e);
             children.push(e);
-            if (!scene.manual) for (const note of applyResponses(e,field,undefined,true)) {
+            const board=scene.facts?.auras===false ? undefined : {cols:scene.cols,rows:scene.rows,blocked:scene.walls};
+            if (!scene.manual) for (const note of applyResponses(e,field,undefined,true,board)) {
               if (note.review) reviews.push(masked?"【隐藏特性】受击响应待 DM 裁决":note.text);
               else logs.push({text:masked?"【隐藏特性】受击响应":note.text,tone:"normal"});
             }

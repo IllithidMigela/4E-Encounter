@@ -22,7 +22,9 @@ it('仅用三册，基线按并集扣除。全部新增限最大格，其余均�
   expect(data.entries.every(c=>['MM','MM2','MM3'].includes(c.source))).toBe(true)
   expect(data.rows.length).toBe(data.total-data.known)
   const [cell,count]=data.rank[0]
-  expect(cell).toBe('无事件/自己/其他/未标明')
+  // 不再钉死最大缺口是哪一格：解析能力提升会让排序变化。只校验排名与计数自洽。
+  expect(data.rank.every(([,n],i)=>i===0||data.rank[i-1][1]>=n)).toBe(true)
+  expect(count).toBe(Math.max(...data.rank.map(([,n])=>n)))
   expect(data.rows.filter(r=>r.cells.includes(cell))).toHaveLength(count)
   const list=sample(data.rows,cell)
   expect(new Set(list.map(r=>r.name)).size).toBe(30)

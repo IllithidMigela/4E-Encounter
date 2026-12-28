@@ -246,12 +246,13 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
   for (const aura of ownerAuras) {
     const {target,power,eff,passive,raw} = aura;
     if (!eff && !settings.manualMode) {
-      addReview(reviewResponse(actor,target,power,"回合开始"));
+      addReview(reviewResponse(actor,target,power,aura.reason??"回合开始"));
       continue;
     }
     const label = actor.rosterHidden ? "【隐藏特性】" : actor.name+" 的灵气【"+power.name+"】";
     const evidence = actor.rosterHidden ? "请 DM 核对隐藏条目" : "原文「"+power.range+" "+raw+"」";
-    const detail = eff ? actor.rosterHidden ? "灵气效果" : effectApplyParts(eff).join("、") : "需 DM 裁决";
+    const detail = eff ? actor.rosterHidden ? "灵气效果" : effectApplyParts(eff).join("、") :
+      (!actor.rosterHidden && aura.reason) || "需 DM 裁决";
     add(label+" · "+detail,responseName(target)+" · "+evidence,({get,log,node,change,refreshed})=>{
       if (get().hp<=0 || get(target.cid).hp<=0) {
         node.status="skipped";
@@ -266,14 +267,14 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
       log(label+" 影响 "+responseName(target)+"："+result+"。"+evidence,"warn",target.cid);
     },{manual:!eff});
   }
-  for (const {holder,power} of unknown) {
+  for (const {holder,power,reason} of unknown) {
     if (!settings.manualMode) {
-      addReview(reviewResponse(holder,actor,power,start?"目标回合开始":"目标回合结束"));
+      addReview(reviewResponse(holder,actor,power,reason??(start?"目标回合开始":"目标回合结束")));
       continue;
     }
     const label = holder.rosterHidden ? "【隐藏特性】" : holder.name+" 的灵气【"+power.name+"】";
     const evidence = holder.rosterHidden ? "请 DM 核对隐藏条目" :
-      responseName(actor)+" 的等级或生物类型不明，需 DM 裁决。原文「"+power.effectText+"」";
+      (reason??responseName(actor)+" 的等级或生物类型不明")+"，需 DM 裁决。原文「"+power.effectText+"」";
     add(label+" · 需 DM 裁决",evidence,({log})=>log(label+" · "+evidence,"warn"),{manual:true});
   }
   for (const {hit,label,source,manual,optional} of enabled) {
@@ -419,7 +420,8 @@ export function applyBoundary(plan:Ready, seq:number, draw:typeof saveRoll) {
       for (const event of damageResponseEvents(old,after,round,old.hp-after.hp)) {
         events.push({kind:"battle",event});
         const prior=get(id);
-        for (const note of applyResponses(event,local)) {
+        const board=settings.auto.trigger.aura ? {cols:input.mapCols,rows:input.mapRows,blocked:input.obstacles} : undefined;
+        for (const note of applyResponses(event,local,undefined,false,board)) {
           if (note.review) events.push({kind:"log",text:note.text,tone:"warn",cid:id,note});
           else log(note.text,"normal",id,note);
         }

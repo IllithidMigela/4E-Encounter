@@ -15,7 +15,7 @@ export type Selector = CreatureFilter & {
   terrain?: string;
 };
 type CheckConditions = { opponent?: CreatureFilter; sourceType?: string; damageType?: string };
-export type StatCheck = CheckConditions & { stats: StatKey[]; value: number; missing?: string };
+export type StatCheck = CheckConditions & { stats: StatKey[]; value: number; damageValue?:number; missing?: string };
 export type StatRule = CheckConditions & {
   target: Selector;
   stats: StatKey[];

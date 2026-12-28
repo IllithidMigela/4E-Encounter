@@ -1602,8 +1602,16 @@ export function parseCreature(entry: Entry): CombatantStats | null {
   const usedKeys = new Set<string>();
   for (const { ability } of monsterBlocks(html)) {
       if (!ability) continue;
-      const { headerHtml, name, freq, desc, source, roundLimit } = ability;
+      const { headerHtml, name, desc, source, roundLimit } = ability;
+      let {freq}=ability;
       let { kind: attackKind, usageReview } = ability;
+      // 部分分册标题把灵气半径直接放在关键词后，保留原名与来源位置。
+      const inlineAura=!freq && (attackKind==="trait" || attackKind==="aura") && desc.includes("重伤") &&
+        /^[^✦（(]+(?:[（(][^；;（）()动作]+[）)])?\s*(灵气\s*[1-9]\d*)$/.exec(name);
+      if (inlineAura) {
+        attackKind="aura";
+        freq=inlineAura[1];
+      }
       let rangeStr = attackKind === "aura" ? freq : "";
 
       // 解析攻击行。攻加值可能是固定数字（近战1；+8 vs. AC），
@@ -1907,11 +1915,14 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       if (opt.kind === "aura" && !opt.turnResponse && !opt.statRule) {
         const reading = readAura(opt,entry.name);
         if (reading.mode === "manual") {
-          opt.coverage = "manual";
-          opt.unparsed = [desc];
+          // 灵气里的受令者攻击不能当成持有者引用自己的连击。
+          if (reading.targetAttack) opt.multiRefs=undefined;
+          opt.coverage = reading.reason ? "partial" : "manual";
+          opt.unparsed = reading.reason ? [reading.reason+"。原文「"+desc+"」"] : [desc];
         } else if (reading.mode === "auto") {
-          opt.coverage = "fully";
-          opt.unparsed = undefined;
+          const attackEvent=reading.events.includes("attack") || reading.additional?.some(r=>r.events.includes("attack"));
+          opt.coverage = attackEvent ? "partial" : "fully";
+          opt.unparsed = attackEvent ? ["进行攻击时仅自动结算普通单目标攻击，多段、借机与额外攻击需 DM 核对。"] : undefined;
         }
       }
       bindSegmentOptions(opt,stats.attacks,DEFENSE_MAP,CONDITION_ZH);
@@ -1944,7 +1955,12 @@ export function parseCreature(entry: Entry): CombatantStats | null {
     readCombinedDamage(power);
     readMonsterForm(power,entry.name);
     const choice=readDamageChoice(power,entry.name);
-    reviewMonsterCoverage(power,power.attackRoll,choice);
+    // 仅将整句解析成功、确有替代值的灵气交给已有的条件替换复核入口。
+    const aura=power.kind==="aura" && power.coverage==="fully" && power.effectText.includes("重伤") &&
+      readAura(power,entry.name);
+    const matched=aura && aura.mode==="auto" && [aura,...aura.additional??[]].some(r=>
+      "amount" in r.effect && (r.effect.ownerBloodiedValue!=null || r.effect.targetBloodiedValue!=null));
+    reviewMonsterCoverage(power,power.attackRoll,matched ? power.effectText.replace(/\s/g,"") : choice);
   }
   const regen = cardRegeneration(stats.attacks);
   if (regen) stats.regeneration = regen;

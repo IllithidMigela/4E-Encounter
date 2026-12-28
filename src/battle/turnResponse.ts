@@ -3,6 +3,7 @@ import { fmtMod, isDead, sameTeam, tokenDistance } from "../engine";
 import { CONDITION_LABEL, DEFENSE_LABEL, isObjectCid, type ActiveEffect, type AttackOption, type Combatant,
   type AttackEffect, type ConditionKey, type EffectApplyTarget, type LogEntry, type TurnResponse, type TurnEffect } from "../types";
 import { matchesCreature } from "./auraSpec";
+import { resolveAuraEvent } from "./auraRunner";
 import { claimResponse } from "./damageResponse";
 import { effectText } from "./effectiveStats";
 import type { PhaseItem } from "./phaseOrder";
@@ -353,9 +354,18 @@ export function resolveTurnResponse(hit:Match, field:Map<string,Combatant>,decla
 }
 
 /** 非排序事件在调用方的当前写集上提交，沿用原动作的撤回单元。 */
-export function applyResponses(event:ResponseEvent, field:Map<string,Combatant>, log?:(text:string)=>void,stacked=false) {
+export function applyResponses(event:ResponseEvent, field:Map<string,Combatant>, log?:(text:string)=>void,stacked=false,
+  board?:{cols:number;rows:number;blocked:Set<string>}) {
   const notes:ResponseNote[]=[];
   const subject=field.get(event.cid);
+  if (subject && board && event.type==="bloodied") {
+    const {next,logs}=resolveAuraEvent("bloodied",subject,{...board,combatants:[...field.values()]});
+    if (next!==subject) field.set(subject.cid,next);
+    for (const text of logs) {
+      notes.push({text});
+      log?.(text);
+    }
+  }
   if (subject && event.type==="firstBloodied") field.set(subject.cid,{...subject,bloodiedThisEncounter:true});
   if (subject && !stacked) for (const hit of attackResponses(event,field,"review")) {
     notes.push(reviewResponse(field.get(hit.holderId)!,subject,hit.power,

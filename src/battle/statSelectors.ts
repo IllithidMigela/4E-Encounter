@@ -83,11 +83,11 @@ function quantity(field:Field, owner:Combatant, rule:StatRule):number|string {
   return perMatch ? Math.min(known,cap) : 1;
 }
 
-function payload({stats,value}:StatCheck):Partial<ActiveEffect> {
+function payload({stats,value,damageValue}:StatCheck):Partial<ActiveEffect> {
   const mods:Partial<ActiveEffect>={};
   for (const key of stats) {
     if (key==="attack") mods.atkMods=value;
-    else if (key==="damage") mods.dmgMods=value;
+    else if (key==="damage") mods.dmgMods=damageValue??value;
     else if (key==="speed") mods.speedMod=value;
     else (mods.defMods??={})[key]=value;
   }
@@ -104,7 +104,10 @@ export function checkModifier(effect:ActiveEffect, facts:CheckFacts) {
     !damageType ? true : facts.damageType==null ? "伤害类型" : facts.damageType===damageType);
   if (result===false) return;
   if (result!==true) return {...effect,label:effect.source+" · 待 DM 裁决（"+result+"）"};
-  return {...effect,...payload(check),statCheck:undefined};
+  const source=opponent?.status?.condition==="bloodied" ?
+    effect.source+"（对手因重伤改判为攻击骰"+(check.value>0?"+":"")+check.value+
+      (check.damageValue ? "、伤害骰+"+check.damageValue : "")+"）" : effect.source;
+  return {...effect,source,...payload(check),statCheck:undefined};
 }
 
 /** 在普通灵气状态投影之后只读同一份战场。所有结果都可丢弃，位置、生命、状态变化后重新生成。 */

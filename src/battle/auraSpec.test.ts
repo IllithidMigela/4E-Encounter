@@ -109,7 +109,13 @@ describe("分册原文 → 触发与检定",()=>{
     expect(view(c,{...enemy,pos:{x:4,y:2}},new Set(["3,1","3,2","3,3"]))).toBe(0);
     expect(enemy.effects).toBeUndefined();
   });
-  it.each([king,hag])("$name 限定对象或可选支付整句交给 DM",({name,power})=>{
+  it("对手重伤只修正对该目标的攻击，未选对手时不预加",()=>{
+    expect(king.power.coverage).toBe("fully");
+    expect(readAura(king.power,king.name)).toMatchObject({mode:"auto",effect:{opponentBloodied:true,value:2}});
+    expect(start(owner(king.power))).toMatchObject([{target:{cid:"乙"},eff:{effects:[{statCheck:{value:2}}]}}]);
+    expect(attackModOf(auraCheckView([owner(king.power),ally],12,12,new Set())[1])).toBe(0);
+  });
+  it.each([hag])("$name 可选支付整句交给 DM",({name,power})=>{
     expect(power.coverage).toBe("manual");
     expect(readAura(power,name).mode).toBe("manual");
     expect(power).not.toHaveProperty("effectSpecs");
@@ -546,9 +552,16 @@ describe("改写正文验证组合，不计入真实卡抽取账",()=>{
   });
   it.each(["每轮一次，进入灵气的敌人受到5点伤害。","进入灵气的敌人可以受到5点伤害。",
     "进入灵气的敌人受到5点火焰伤害且倒地。","进入灵气的敌人受到5点持续伤害。",
-    "在持有者重伤期间，任何进入或在该灵气内开始回合的敌人受到5点毒素伤害。"])("%s 旧档局部标注不能绕过裁决",raw=>{
+    "在持有者重伤期间且处于水中，任何进入或在该灵气内开始回合的敌人受到5点毒素伤害。"])("%s 旧档局部标注不能绕过裁决",raw=>{
     const h = owner({...rewrite(raw),effectSpecs:[{kind:"auraDamage",value:5,raw,trigger:"start"}]});
     expect(enter(h)).toMatchObject([{eff:null,raw}]);
     expect(phaseTriggerCheck("turnStart",enemy,[h,enemy],12,12)).toEqual([]);
+  });
+  it("旧档无条件标注不能越过持有者重伤开关",()=>{
+    const raw="在持有者重伤期间，任何进入或在该灵气内开始回合的敌人受到5点毒素伤害。";
+    const h=owner({...rewrite(raw),effectSpecs:[{kind:"auraDamage",value:5,raw,trigger:"start"}]});
+    expect(enter(h)).toEqual([]);
+    expect(phaseTriggerCheck("turnStart",enemy,[h,enemy],12,12)).toEqual([]);
+    expect(enter({...h,hp:20})).toMatchObject([{eff:{damage:5,damageType:"poison"}}]);
   });
 });

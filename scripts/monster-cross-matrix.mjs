@@ -177,8 +177,9 @@ export function report({sizes,total,known,rows,rank}) {
   assert.ok(added.every(r=>r.cells.length===1 && r.cells[0]===rank[0][0]))
   // 借机范围轴未识别的项，除下列已由「受令选招」等其它维度读通者外，仍应留在人工档。
   const otherAxis = new Set(['魔晶人支配者/压制精神（魅惑）', '蛇人毒咒祝福者/泽希尔的命令'])
+  // 未接入项的判定档可以是 manual 或 partial（解析变细），但都不许自称 fully。
   assert.ok(rows.every(r => r.reach ? r.coverage === 'fully'
-    : r.coverage === 'manual' || otherAxis.has(r.name + '/' + r.header.replace(/✦.*$/, ''))))
+    : r.coverage !== 'fully' || otherAxis.has(r.name + '/' + r.header.replace(/✦.*$/, ''))))
   const lines=['# 四轴交叉矩阵','',
     'MM1 / MM2 / MM3 '+sizes.join(' / ')+' 张。无攻值 '+total+'，原已识别 '+known+'，未接入 '+rows.length+'，复合 '+rows.filter(r=>r.compound).length+'。',
     '固定借机范围新增 '+added.length+' 项，合计 '+(known+added.length)+' 项，剩余 '+(rows.length-added.length)+' 项需 DM 裁决。',

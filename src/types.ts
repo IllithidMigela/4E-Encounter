@@ -327,6 +327,8 @@ export type BattlePhase = "turnStart" | "turnEnd" | "hit";
 /** 阶段检查命中的一次效应触发（来源 + 触发条件已满足 + 载荷）。
  * 由 auraRunner.collectPhaseTriggers 在每个阶段对棋子统一检查收集；灵光回合触发与反应类威能共用。 */
 export interface PhaseTriggerHit {
+  /** 队列按实际执行时的双方生命复核条件和替代数值。 */
+  auraRule?: import("./battle/auraSpec").AuraSpec;
   /** 已完整解析的灵气状态，与进入及持有者开始共用同一挂载路径。 */
   auraEffect?: EffectApplyTarget;
   kind: "auraDamage" | "auraHeal" | "auraOngoing" | "auraCondition" | "immediate";
