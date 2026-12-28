@@ -57,7 +57,7 @@ export function priorReactions(branches:RollBranch[],round:number,resolved:Reado
 export function settleReactions(plan: NonNullable<ReturnType<typeof planReactions>>,
   mover: Combatant, ctx: TriggerCtx,
   input?: { manualD20: Record<string,string>; manualDmg: Record<string,string> },
-  kind:Kind="power", choices:Record<number,ReactionChoice>={}) {
+  kind:Kind="power", choices:Record<number,ReactionChoice>={},rulings:Record<number,boolean>={}) {
   // 所有反应先校验再掷骰，后项失败时前项也不会消耗随机数。
   const used=new Set<string>();
   const pending=plan.filter(row=>!row.skipped).map(({p,index})=>{
@@ -74,6 +74,7 @@ export function settleReactions(plan: NonNullable<ReturnType<typeof planReaction
   });
   return pending.flatMap(({p,index,selected,reactionKey,book})=>{
     const results = settleOABatch([p], mover, ctx, {
+      ruling:rulings[index],
       d20:()=>input ? book.input("攻击",Number(input.manualD20[index])).total : book.read("攻击","1d20")!.total,
       damage:expr=>{
         const t=(input?.manualDmg[index] ?? expr ?? "").trim();

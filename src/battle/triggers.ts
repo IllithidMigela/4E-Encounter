@@ -3,7 +3,7 @@
 // 约定：全部纯函数、不突变入参；骰子经参数注入（d20 返回 1..20，damage 返回掷骰点数）。
 // 复用 engine 的 reachCells/closeBurstCells/affectedIn/centerOf/parseRange/computeDamage/threatCells/threatReachOf
 // 与 resolve 的 applyEffectToCombatant。
-import {hitExpression} from "./hitState";
+import {chooseHitDamage,type HitContext} from "./hitState";
 import type { AttackOption, BattlePhase, Combatant, ConditionKey, EffectApplyTarget, EffectSpec, Zone } from "../types";
 import {
   affectedIn,
@@ -31,6 +31,7 @@ export { turnResponses } from "./turnResponse";
 
 /** 触发检测上下文（不变数据；App 每次调用时从当前状态装配） */
 export interface TriggerCtx {
+  fog?:HitContext["fog"];
   noDamageMods?:boolean;
   /** 全体参战者（含发起者/移动者） */
   combatants: Combatant[];
@@ -56,6 +57,9 @@ export interface OAProvoker {
 
 /** 一次借机结算结果 */
 export interface OAResult {
+  damageReason?:string;
+  damageExpr?:string;
+  coverage?:"partial";
   rolls?: import("../rollHistory").RollEvent[];
   manualDamage?: string;
   provoker: OAProvoker;
@@ -233,7 +237,7 @@ export function settleOABatch(
   provokers: OAProvoker[],
   target: Combatant,
   ctx: TriggerCtx,
-  roll: { d20: () => number; damage: (expr: string) => number },
+  roll: { d20: () => number; damage: (expr: string) => number; ruling?:boolean },
 ): { results: OAResult[]; stopIndex: number | null } {
   const results: OAResult[] = [];
   for (const p of provokers) {
@@ -255,19 +259,21 @@ export function settleOABatch(
     const hit = natural || (!fumble && total >= defense);
     const crit = hit && d20 >= (p.power.criticalFrom??20);
     // 伤害：重击取最大；无伤害表达式 → 仍按注入点数（DM 手填）
-    const expr = hitExpression(p.power,enemy,target).trim();
+    const choice=hit ? chooseHitDamage(p.power,enemy,target,ctx,roll.ruling) : undefined;
+    const expr = choice?.expr?.trim()??"";
     const exprValid = !!expr && !!parseDiceExpr(expr);
-    const rolled = !hit ? 0 : crit && exprValid
+    const rolled = !hit || choice?.coverage==="partial" ? 0 : crit && exprValid
       ? p.power.rollCritical && p.power.critExpr ? roll.damage(p.power.critExpr) : maxDamage(p.power.critExpr || expr)
       : roll.damage(expr);
     const raw = hit && exprValid ? Math.max(0,rolled+stats.damage.delta) : rolled;
-    const extra=hit && riderRoll(p.power,crit,false,expr=>roll.damage(expr));
+    const extra=hit && !choice?.coverage && riderRoll(p.power,crit,false,expr=>roll.damage(expr));
     const packets=[{raw,damageType:p.power.damageType}];
     if (extra) packets.push({raw:extra.value,damageType:extra.type});
     const damage=packets.reduce((sum,part)=>part.raw<=0 ? sum : sum+computeDamage(target,part.raw,
       {noMod:ctx.noDamageMods,type:part.damageType,weakened:enemy.conditions.includes("weakened")}).actual,0);
     results.push({
       provoker: p,
+      ...(choice?.reason ? {damageReason:choice.reason,damageExpr:choice.expr,coverage:choice.coverage} : {}),
       enemyName: enemy.name,
       d20,
       attackBonus,
@@ -286,7 +292,7 @@ export function settleOABatch(
       applied: false,
     });
   }
-  for (const r of results) r.applied = r.hit;
+  for (const r of results) r.applied = r.hit && r.coverage!=="partial";
   return { results, stopIndex: null };
 }
 
@@ -607,7 +613,7 @@ export function applyOaDamage(victim: Combatant, results: OAResult[], kind: "oa"
     const detail=r.damagePackets || r.damageType?.includes("+") ? "〔"+packetDetailText(details)+"〕" : "";
     const rollText =
       `${r.enemyName} 对 ${victim.name} ${actionPre}：d20 ${r.d20} ${fmtMod(r.attackBonus)} = ${r.total} vs ${r.defenseLabel} ${r.defense}，命中 ${amount} 点伤害${detail}（HP ${next.hp}/${next.maxHp}）。`;
-    hits.push({ amount, enemyName: r.enemyName, provoker: r.provoker, rollText });
+    hits.push({ amount, enemyName: r.enemyName, provoker: r.provoker, rollText:rollText+(r.damageReason??"") });
   }
   return { next, hits, died: isDead(next) };
 }

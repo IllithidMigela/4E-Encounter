@@ -1,10 +1,48 @@
 import {parseDiceExpr} from "./dice.ts";
-import {DAMAGE_TYPE_ZH,type AttackOption,type EffectSpec,type HitState} from "./types.ts";
+import {DAMAGE_TYPE_ZH,type AttackOption,type BattlefieldCondition,type EffectSpec,type HitState} from "./types.ts";
 
-const damageType=(word:string)=>word==="寒冷"?"cold":DAMAGE_TYPE_ZH[word];
+const damageType=(word:string)=>word==="寒冷"?"cold":word==="黯蚀"?"necrotic":DAMAGE_TYPE_ZH[word];
 const baseHit=/^(\d+d\d+(?:[+-]\d+)?|\d+)(?:点|的)?([\u4e00-\u9fa5]{1,3})?伤害/;
-const swap=/^(.+?)(?:则为|则改为|则它改为受到|期间为)(\d+d\d+(?:[+-]\d+)?|\d+)(?:点?(火焰|雷鸣|心灵|寒冷)?伤害)?$/;
+const swap=/^(.+?)(?:则为|则改为|则它改为受到|期间为)(\d+d\d+(?:[+-]\d+)?|\d+)点?(?:(火焰|雷鸣|心灵|寒冷|黯蚀|暗蚀)?伤害)?$/;
 const after=/^或(\d+d\d+(?:[+-]\d+)?|\d+)(?:点?(火焰|雷鸣|心灵|寒冷)?伤害)?，?(.+)$/;
+
+function quantity(text:string) {
+  return text==="两"?2:Number(text)||"一二三四五六七八九十".indexOf(text)+1;
+}
+
+function battlefieldTest(text:string,owner:string):BattlefieldCondition|undefined {
+  const self=(name:string)=>owner.includes(name);
+  const unseen=/^目标看不见该(.+)$/.exec(text);
+  if (unseen && self(unseen[1])) return {kind:"perception",observer:"target",test:"unseen"};
+  const hidden=/^该(.+?)攻击时对目标(隐形|具有隐蔽|具有全隐蔽)$/.exec(text);
+  if (hidden && self(hidden[1])) return {kind:"perception",observer:"target",
+    test:hidden[2]==="隐形"?"invisible":hidden[2]==="具有全隐蔽"?"totalConcealment":"concealed"};
+  const ended=/^该攻击终止了该(.+?)的(.+形态)$/.exec(text);
+  if (ended && self(ended[1])) return {kind:"endedForm",form:ended[2]};
+
+  const count=/^(至少|至多|恰有)([一二两三四五六七八九十]|\d+)[个名]?(其他)?敌人邻接该(.+)$/.exec(text);
+  if (count && self(count[4])) {
+    const n=quantity(count[2]);
+    if (n>0 && Number.isSafeInteger(n)) return {kind:"nearby",center:"source",relation:"enemy",
+      distance:1,adjacent:true,excludeTarget:!!count[3],min:count[1]==="至多"?0:n,max:count[1]==="至少"?undefined:n};
+  }
+  const adjacent=/^该(.+?)邻接(?:有)?(任何|[\u4e00-\u9fa5]+?)?盟友(?:时|的情况下)?$/.exec(text);
+  if (adjacent && self(adjacent[1])) {
+    const species=adjacent[2]==="任何"?undefined:adjacent[2];
+    if (species && /至少|至多|其他|任何|名|个|或|和|的|重伤|倒地|隐形|所有|任意/.test(species)) return;
+    return {kind:"nearby",center:"source",relation:"ally",distance:1,adjacent:true,min:1,species};
+  }
+  const radius=/^该(.+?)位于盟友([一二两三四五六七八九十]|\d+)格内时$/.exec(text);
+  if (radius && self(radius[1])) {
+    const distance=quantity(radius[2]);
+    if (distance>0 && Number.isSafeInteger(distance)) return {kind:"nearby",center:"source",relation:"ally",distance,min:1};
+  }
+  const none=/^没有(其他)?敌人邻接该(.+)$/.exec(text);
+  if (none && self(none[2])) return {kind:"nearby",center:"source",relation:"enemy",distance:1,
+    adjacent:true,excludeTarget:!!none[1],max:0};
+  const target=/^(?:目标邻接该(.+?)|该(.+?)邻接目标)时?$/.exec(text);
+  if (target && self(target[1]??target[2])) return {kind:"nearby",center:"source",relation:"target",distance:1,adjacent:true,min:1};
+}
 
 function stateOf(condition:string,owner:string):HitState|undefined {
   const alternatives=/^(?:对|若目标)(.+?)(?:的?目标)?$/.exec(condition);
@@ -106,18 +144,30 @@ export function readDamageChoice(p:AttackOption,owner:string) {
     const front=swap.exec(main);
     const back=after.exec(main);
     if (!front && !back) return;
-    const test=stateOf(front?.[1]??back![3],owner);
+    const condition=front?.[1]??back![3];
+    const test=stateOf(condition,owner);
     const expr=front?.[2]??back![1];
-    if (!test || !parseDiceExpr(expr) || (front ? front[3] : back![2])!==base[2]) return;
-    if (test.subject==="target" && !/^(近战|射程|远程)/.test(p.range)) return;
+    if (!parseDiceExpr(expr) || (front ? front[3] : back![2])!==base[2]) return;
+    if ((!test || test.subject==="target") && !/^(近战|射程|远程)/.test(p.range)) return;
     if (tail?.[2] && !owner.includes(tail[2])) return;
     const alternate=main.includes("改为受到");
+    if (test) {
+      p.damageReplacement={ifState:test,expr};
+    } else {
+      const label=condition.replace(/^(?:如果|若|在)/,"").replace(/，$/,"");
+      const ifBattle=battlefieldTest(label,owner);
+      if (!ifBattle || alternate) return;
+      p.damageReplacement={ifBattle,label,expr};
+      if (ifBattle.kind==="endedForm") {
+        p.coverage="partial";
+        (p.unparsed??=[]).push("【条件替换伤害】需 DM 确认"+label+"，成立时改用 "+expr);
+      }
+    }
     if (initial) effects.push({kind:"prone",condition:"prone",raw,when:"hit",onResolve:true,
-      ifState:alternate ? {...test,negate:true} : undefined});
+      ifState:alternate && test ? {...test,negate:true} : undefined});
     if (tail?.[1]) ongoing(tail[1],"",alternate ? test : undefined);
     if (tail?.[2]) effects.push({kind:"condition",condition:"marked",raw,when:"hit",onResolve:true,
       duration:"直到来源下回合结束",untilSourceEnd:true});
-    p.damageReplacement={ifState:test,expr};
   }
   p.damageExpr=base[1];
   if (free) p.requirements=[{kind:"noGrab",name:"没有擒抱生物"}];

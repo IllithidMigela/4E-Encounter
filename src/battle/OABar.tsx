@@ -7,6 +7,7 @@ import { fmtMod } from "../engine";
 import { effectiveStatsOf } from "./effectiveStats";
 import { StatValue } from "./StatValue";
 import { parseDiceExpr } from "../dice";
+import {chooseHitDamage} from "./hitState";
 
 import type {ProtectionChoice} from "./protection";
 import {sameTeam} from "../engine";
@@ -58,10 +59,16 @@ export default function OABar({ restored,onDraft,onPause,previewProtection,decla
   }
   const plan = planReactions(provokers, order, declined);
   const selected = plan?.filter(x => !x.skipped) ?? [];
+  const [rulings,setRulings]=useState<Record<number,boolean>>({});
+  const choices=provokers.map((p,i)=>{
+    const actor=ctx.combatants.find(c=>c.cid===p.enemyCid);
+    return actor && chooseHitDamage(p.power,actor,mover,ctx,rulings[i]);
+  });
+  const pending=!autoResults && selected.some(({index})=>choices[index]?.coverage==="partial");
   const duplicate = enforceBudget && new Set(selected.map(x=>x.p.enemyCid)).size !== selected.length;
-  const invalid = !autoResolve && selected.some(({index,p}) => {
+  const invalid = pending || !autoResolve && selected.some(({index,p}) => {
     const face = Number(manualD20[index]);
-    const expr = (manualDmg[index] ?? p.power.damageExpr ?? "").trim();
+    const expr = (manualDmg[index] ?? choices[index]?.expr ?? p.power.damageExpr ?? "").trim();
     return !Number.isInteger(face) || face < 1 || face > 20 ||
       (!!expr && !parseDiceExpr(expr));
   });
@@ -70,7 +77,7 @@ export default function OABar({ restored,onDraft,onPause,previewProtection,decla
   function apply() {
     if (!plan || invalid || duplicate || !selected.length) return;
     if (autoResults) return onApply(autoResults);
-    const results = settleReactions(plan, mover, ctx, autoResolve ? undefined : {manualD20,manualDmg},kind);
+    const results = settleReactions(plan, mover, ctx, autoResolve ? undefined : {manualD20,manualDmg},kind,{},rulings);
     if (autoResolve) edit({autoResults:results});
     else onApply(results);
   }
@@ -189,6 +196,15 @@ export default function OABar({ restored,onDraft,onPause,previewProtection,decla
                   {res && hit && dmg > 0 && <span className="es-settle-row-dmg">{dmg} 伤害</span>}
                   {res && res.applied && <span className="es-oa-applied">✓ 生效</span>}
                 </div>
+                {!skipped && choices[index]?.reason && <div>{res ? res.damageReason : choices[index]?.reason}
+                  {!res && (choices[index]?.coverage || rulings[index]!==undefined) &&
+                    <select aria-label="DM 裁决借机伤害条件" value={String(rulings[index]??"")}
+                      onChange={e=>setRulings({...rulings,[index]:e.target.value==="true"})}>
+                      <option disabled value="">请选择</option>
+                      <option value="true">成立 · {p.power.damageReplacement?.expr}</option>
+                      <option value="false">不成立 · {p.power.damageExpr}</option>
+                    </select>}
+                </div>}
                 {p.opportunityReach && <small>威胁触及 {p.opportunityReach} 格 · 仅结算攻击与伤害，附带效果需 DM 裁决。{p.power.effectText}</small>}
                 {!autoResolve && !skipped && (
                   <div className="es-settle-row-edit">
@@ -207,8 +223,8 @@ export default function OABar({ restored,onDraft,onPause,previewProtection,decla
                       伤害
                       <input
                         type="text"
-                        value={manualDmg[index] ?? p.power.damageExpr}
-                        placeholder={p.power.damageExpr || "点数"}
+                        value={manualDmg[index] ?? (choices[index]?.coverage ? "" : choices[index]?.expr??p.power.damageExpr)}
+                        placeholder={choices[index]?.coverage ? "待 DM 裁决" : choices[index]?.expr || "点数"}
                         onChange={(e) => edit({manualDmg:{...manualDmg,[index]:e.target.value}})}
                       />
                     </label>

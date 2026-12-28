@@ -26,6 +26,7 @@ export function visionBetween(a:Subject,b:Subject,walls:ReadonlySet<string>,fog:
     x>=s.pos.x && x<s.pos.x+s.size && y>=s.pos.y && y<s.pos.y+s.size;
   const revealed=b.unit && prohibited(b.unit,"concealment");
   const initialSize=opaque.size;
+  let invisible=false;
   if (!blind) {
     for (const [key,f] of Object.entries(fog)) {
       const [x,y]=key.split(",").map(Number);
@@ -44,11 +45,15 @@ export function visionBetween(a:Subject,b:Subject,walls:ReadonlySet<string>,fog:
     const text=e.label+" "+(e.raw??"");
     if (/全隐蔽|完全隐蔽/.test(text)) add("全隐蔽",5);
     else if (/隐蔽/.test(text)) add("隐蔽",2);
-    if (!blind && /隐形/.test(text)) add("隐形",5);
+    if (!blind && /隐形/.test(text)) {
+      invisible=true;
+      add("隐形",5);
+    }
   }
   const conceal = revealed ? undefined : penalty===5 ? "total" : penalty===2 ? "partial" : undefined;
   const line = penalty===5 ? null : path;
   if (!through) reasons.add("墙体");
-  if (/震动感知/.test(senses)) reasons.add("震动感知需核对接触面");
-  return { vision, line, conceal, reasons:[...reasons], opaque } as const;
+  const needsReview=/震动感知/.test(senses);
+  if (needsReview) reasons.add("震动感知需核对接触面");
+  return { vision, line, conceal, invisible, blindsight:blind, needsReview, reasons:[...reasons], opaque } as const;
 }

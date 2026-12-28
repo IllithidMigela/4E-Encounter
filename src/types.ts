@@ -192,6 +192,11 @@ export interface OngoingDamage {
  */
 export type HitState = { subject:"source"|"target"; condition:ConditionKey|"bloodied"; negate?:boolean;
   otherSource?:boolean; or?:HitState[] };
+export type BattlefieldCondition =
+  | { kind:"perception"; observer:"source"|"target"; test:"unseen"|"invisible"|"concealed"|"totalConcealment" }
+  | { kind:"nearby"; center:"source"|"target"; relation:"ally"|"enemy"|"target"; distance:number;
+      adjacent?:boolean; excludeTarget?:boolean; species?:string; min?:number; max?:number }
+  | { kind:"endedForm"; form:string };
 export type Prohibition = "concealment" | "shift" | "stand" | "teleport";
 
 export interface EffectSpec {
@@ -469,7 +474,7 @@ export interface AttackOption {
   bloodiedAttack?: number;
   criticalFrom?: number;
   attackRoll?: {count:2;keep:"either"};
-  damageReplacement?: { ifState:HitState; expr:string };
+  damageReplacement?: { ifState:HitState; expr:string } | { ifBattle:BattlefieldCondition; label:string; expr:string };
   /** 命中效果/特性说明（整段原文，用于展示与效果型威能） */
   effectText: string;
   /** 频率（随意/每回合一次/遭遇/灵气；来自威能名后的 ✦ 标注） */
@@ -528,6 +533,7 @@ export interface AttackOption {
 
 /** 多重攻击单段结算结果（批 4-4a）：同一目标第 n 段独立掷攻击骰+伤害骰。 */
 export interface AttackSegment {
+  damageReason?: string;
   /** 段序号（1-based，展示用） */
   n: number;
   /** 该段引用的攻击名（效果型引用不同威能时显示；同威能多次为 undefined） */
@@ -994,6 +1000,7 @@ export interface DiceResult {
 
 /** 攻击结算中单个目标的命中判定结果（每个目标独立掷攻击骰） */
 export interface TargetResolution {
+  damageReason?: string;
   additionalDamage?: {value:number;type:DamageType};
   damageType?: string;
   cid: string;

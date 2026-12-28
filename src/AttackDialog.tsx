@@ -1,6 +1,6 @@
 import ManualAttack,{ResponseList,tokenName} from "./battle/ManualAttack";
 import {loadPowers,responseOptions,responseUnavailable,type PowerBook,type ResponsePick} from "./battle/manualResponses";
-import {hitExpression} from "./battle/hitState";
+import {chooseHitDamage,type HitContext} from "./battle/hitState";
 import {damagePackets,sumDamage} from "./battle/damagePackets";
 import { damageRoll, type DamagePreview, referencedPlan, withSegmentDamage, submittedParts, initialAttackBonus, riderRoll } from "./attackDamagePreview";
 import {assignedSlots, segmentDice, splitSlots, planAttack, type PlannedAttack, type SegStats} from "./attackPlan";
@@ -146,6 +146,7 @@ type ResponseContext=Pick<import("react").ComponentProps<typeof ManualAttack>,"c
   enforce:boolean;used?:ResponsePick[];
 };
 interface Props {
+  battlefield?:HitContext;
   prior?:{id:string;dice:RollEvent[]};
   responses?:ResponseContext;
   review?:AttackResolution;
@@ -237,7 +238,7 @@ export default function AttackDialog(props:Props) {
 }
 
 const emptyMap={};
-function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTargets, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption;replay?:Props["prior"];switchReplay:()=>void}) {
+function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, segmentTargets, attacker, originalAttack, attack, targets, rangeText, locked = false, cover = emptyMap, flanking = emptyMap, conceal = emptyMap, auto, rosterOpen = false, onResolve, onClose }: Props & {attack:PlannedAttack; originalAttack:AttackOption;replay?:Props["prior"];switchReplay:()=>void}) {
   const A = auto.attack;
   const showDefense = (cid:string, label:string, value:number) => {
     const target = targets.find(c=>c.cid===cid);
@@ -503,9 +504,30 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
     [halfOnMiss, targetResults, hitTargets],
   );
 
+  // 每段在掷伤害前读取同一份战场，复核时沿用原段号。DM 明改全局表达式时沿用原覆盖规则。
+  const [rulings,setRulings]=useState<Record<string,boolean>>({});
+  const choices=useMemo(()=>{
+    const out=new Map<string,ReturnType<typeof chooseHitDamage> & {base:string;other:string;n?:number;cid:string}>();
+    if (text!==workingAttack.damageExpr) return out;
+    for (const t of hitTargets) {
+      const target=targets.find(c=>c.cid===t.cid)!;
+      const add=(plan:Pick<AttackOption,"damageExpr"|"damageReplacement">,n?:number)=>{
+        if (!plan.damageReplacement) return;
+        const key=damageKey(t.cid,n);
+        out.set(key,{...chooseHitDamage(plan,attacker,target,battlefield,rulings[key]),
+          cid:t.cid,n,base:plan.damageExpr,other:plan.damageReplacement.expr});
+      };
+      if (t.segments && segPlan) {
+        for (const s of t.segments) if (s.hit) add(segPlan[s.n-1],s.n);
+      } else add(workingAttack);
+    }
+    return out;
+  },[text,workingAttack,hitTargets,targets,segPlan,attacker,battlefield,rulings]);
+  const pendingDamage=[...choices.values()].some(c=>!c.expr);
+
   // 自动掷伤害（auto.damage 开启时）
   useLayoutEffect(() => {
-    if (isEffect || !A.damage || !text || !parseDiceExpr(text) || damageTargets.length === 0) {
+    if (pendingDamage || isEffect || !A.damage || !text || !parseDiceExpr(text) || damageTargets.length === 0) {
       setDmgRolls(null);
       setSegDmg({});
       return;
@@ -521,8 +543,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
           const expr = segPlan[sg.n - 1]?.damageExpr ?? text;
           if (!expr) continue;
           const plan=segPlan[sg.n-1];
-          const target=targets.find(c=>c.cid===t.cid)!;
-          const damageExpr=sg.hit && text===workingAttack.damageExpr ? hitExpression(plan,attacker,target) : expr;
+          const damageExpr=choices.get(damageKey(t.cid,sg.n))?.expr??expr;
           byT[t.cid][sg.n-1] = damageRoll({...plan,damageExpr},sg.crit,
             value=>book.read(rollKey(t.cid,sg.crit,sg.n),value));
           const extra=sg.hit && riderRoll(plan,sg.crit,false,
@@ -538,8 +559,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
     const riders:Record<string,ReturnType<typeof riderRoll>>={};
     let shared:DmgRoll|null=null;
     for (const t of damageTargets) {
-      const target=targets.find(c=>c.cid===t.cid)!;
-      const damageExpr=t.hit && text===workingAttack.damageExpr ? hitExpression(workingAttack,attacker,target) : text;
+      const damageExpr=choices.get(damageKey(t.cid))?.expr??text;
       const roll=damageRoll({...workingAttack,damageExpr},t.crit,
         value=>book.read(rollKey(t.cid,t.crit),value));
       if(t.hit) riders[t.cid]=riderRoll(workingAttack,t.crit,!!flanking[t.cid],
@@ -549,7 +569,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
     }
     setDmgRolls({byTarget,shared,riders});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [segHitKey, text, independentDmg, isEffect, dmgVer, A.damage, effHits, segPlan, halfOnMiss, damageTargets,flanking]);
+  }, [choices,pendingDamage,segHitKey, text, independentDmg, isEffect, dmgVer, A.damage, effHits, segPlan, halfOnMiss, damageTargets,flanking]);
 
   /** 逐目标最终伤害（自动骰 / 手动输入；未命中=0，失手半伤=半数）。
    * B1：命中后在「骰值」上加入攻击者伤害骰修正（effectDmgMod），再交给目标侧管线。 */
@@ -557,16 +577,19 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
   const previewTargets = useMemo(() => targetResults.map(t=>{
     if(!t.segments || !segPlan) {
       const extra=autoDamage && t.hit && dmgRolls?.riders[t.cid];
-      return extra && extra.type ? {...t,additionalDamage:{value:extra.value,type:extra.type}} : t;
+      const damageReason=choices.get(damageKey(t.cid))?.reason;
+      return {...t,damageReason,...(extra && extra.type ? {additionalDamage:{value:extra.value,type:extra.type}} : {})};
     }
     const effectDmgMod=byTarget.find(x=>x.cid===t.cid)!.stats.damage.delta;
     return {...t,segments:t.segments.map(s=>{
       const n=s.n-1;
       const raw=Number(segDmgManual[t.cid]?.[n]);
-      return withSegmentDamage(s,segPlan[n],halfOnMiss,autoDamage,effectDmgMod,
+      const choice=choices.get(damageKey(t.cid,s.n));
+      const plan=choice?{...segPlan[n],damageExpr:choice.expr??""}:segPlan[n];
+      return withSegmentDamage({...s,damageReason:choice?.reason},plan,halfOnMiss,autoDamage,effectDmgMod,
         segDmg[t.cid]?.[n], Number.isSafeInteger(raw) && raw>=0 ? raw : 0);
     })};
-  }),[targetResults,segPlan,segDmg,segDmgManual,halfOnMiss,autoDamage,byTarget,dmgRolls]);
+  }),[choices,targetResults,segPlan,segDmg,segDmgManual,halfOnMiss,autoDamage,byTarget,dmgRolls]);
   const dmgResults: Record<string, number> = useMemo(() => {
     const out: Record<string, number> = {};
     if (isEffect || !text) return out;
@@ -719,7 +742,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
   }
   const missingAmount=[...amounts.values()].some(v=>!/^[0-9]+$/.test(v.trim()) || !Number.isSafeInteger(Number(v)));
   const invalidSlots = allocation === null;
-  const incomplete = invalidSlots || missingAmount || !isEffect && targets.filter(c=>checked.has(c.cid)).some(c=>{
+  const incomplete = pendingDamage || invalidSlots || missingAmount || !isEffect && targets.filter(c=>checked.has(c.cid)).some(c=>{
     if(effHits===1)return !rolls[c.cid];
     if(allocation) return allocation.get(c.cid)!.some(index=>!segRolls[c.cid]?.[index]);
     return segPlan?.some((_,j)=>!segRolls[c.cid]?.[j]);
@@ -758,7 +781,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
     }
     for(const [key,raw] of amounts){
       const [, ,n]=JSON.parse(key);
-      const expr=segPlan?.[n-1]?.damageExpr ?? text;
+      const expr=choices.get(key)?.expr ?? segPlan?.[n-1]?.damageExpr ?? text;
       book.amount(key,Number(raw),"DM 手填伤害 · "+expr+(halfOnMiss?"（失手按原值折半）":""));
     }
     const res = previewTargets.map((t) => {
@@ -977,7 +1000,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
               const shared = !independentDmg;
               const resolvedExpr=t.hit && text===workingAttack.damageExpr &&
                 (t.crit && workingAttack.rollCritical ? workingAttack.critExpr :
-                  workingAttack.damageReplacement && hitExpression(workingAttack,attacker,targets.find(c=>c.cid===t.cid)!));
+                  !t.segments && choices.get(damageKey(t.cid))?.expr);
               const dmg = dmgResults[t.cid] ?? 0;
               const missLabel = dmg > 0 && targets.find(c => c.cid === t.cid)?.tier !== "杂兵" ? "未命中（半伤）" : "未命中";
               return (
@@ -1027,6 +1050,16 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
                       </button>
                     )}
                   </div>
+                  {[...choices].map(([key,c])=>c.cid===t.cid && c.reason &&
+                    (!attacker.rosterHidden || !c.expr || rulings[key]!==undefined) &&
+                    <div key={key}>{c.n && "第"+c.n+"段 · "}{c.reason}
+                      {(!c.expr || rulings[key]!==undefined) && <select aria-label="DM 裁决伤害条件"
+                        value={String(rulings[key]??"")} onChange={e=>setRulings({...rulings,[key]:e.target.value==="true"})}>
+                        <option disabled value="">请选择</option>
+                        <option value="true">成立 · {c.other}</option>
+                        <option value="false">不成立 · {c.base}</option>
+                      </select>}
+                    </div>)}
                   {/* 多重攻击：逐段结果（每段独立 d20 + 命中 + 伤害） */}
                   {t.segments && (
                     <div className="es-settle-segs" onClick={() => setRowEdit(rowEdit === t.cid ? null : t.cid)}>
@@ -1141,7 +1174,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
                                 {(() => {
                                   const value=shared && !t.crit ? dmgRolls?.shared : dmgRolls?.byTarget[t.cid];
                                   if (!value) return "…";
-                                  if (t.crit && !value.expr) return (workingAttack.critExpr||text)+" → 最大 "+value.total;
+                                  if (t.crit && !value.expr) return (workingAttack.critExpr||resolvedExpr||text)+" → 最大 "+value.total;
                                   return (value.expr??text)+" → "+formatDiceParts(value.parts,parseDiceExpr(value.expr??text)?.bonus??0);
                                 })()}
                               </span>
@@ -1184,7 +1217,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
                   ? "无勾选目标"
                   : `应用效果（${effCount} 个目标）`
                 : incomplete || targetResults.length === 0
-                  ? invalidSlots ? "原攻击段号缺失或冲突，请中止原动作" : missingAmount ? "待填伤害（非负整数）" : A.roll && workingAttack.attackRoll ? "请选择攻击骰" : "待填骰值"
+                  ? pendingDamage ? "待 DM 裁决伤害条件" : invalidSlots ? "原攻击段号缺失或冲突，请中止原动作" : missingAmount ? "待填伤害（非负整数）" : A.roll && workingAttack.attackRoll ? "请选择攻击骰" : "待填骰值"
                   : hitTargets.length > 0 && dmgInvalid
                     ? `应用（伤害手动 · ${hitTargets.length}/${targetResults.length} 命中）`
                     : `应用（${previewTotal != null && previewTotal > 0 ? `${previewTotal} 伤害 · ` : ""}${hitTargets.length}/${targetResults.length} 命中）`}

@@ -4304,9 +4304,9 @@ export default function App() {
           const first=r.rolls[0];
           const trace = (first.branch?(first.choice==="correct"?"纠正":"新尝试")+" · 来源 "+first.branch+" · ":"")+r.rolls.map(e => e.key + " " + describeRoll(e)).join("；");
           const basis = r.hit && r.d20 === 20 && r.rolls.length === 1
-            ? "；重击取最大 " + r.provoker.power.damageExpr + " = " + r.rawDamage
+            ? "；重击取最大 " + (r.damageExpr??r.provoker.power.damageExpr) + " = " + r.rawDamage
             : r.hit && r.manualDamage ? "；手填伤害输入 " + r.manualDamage : "";
-          pushTurnLog(r.enemyName + " → " + victim.name + " " + trace + basis +
+          pushTurnLog(r.enemyName + " → " + victim.name + " " + trace + basis + (r.damageReason && !r.damage?" · "+r.damageReason:"") +
             "；攻击总值 " + r.total + " vs " + r.defenseLabel + " " + r.defense,
             r.hit ? "hit" : "miss", "interrupt", victim.cid,
             {actorId:r.provoker.enemyCid,targetIds:[victim.cid],dice:r.rolls});
@@ -4516,7 +4516,7 @@ export default function App() {
                 defenseLabel: sg.defenseLabel,
                 defense: sg.defense,
                 hit: sg.hit,
-              }),
+              })+(sg.damageReason??""),
               sg.hit ? "hit" : "miss",
               "action",
               attacker.cid,
@@ -4545,7 +4545,7 @@ export default function App() {
               defenseLabel: t.defenseLabel,
               defense: t.defense,
               hit: t.hit,
-            }),
+            })+(t.damageReason??""),
             lvl,
             "action",
             attacker.cid,
@@ -4566,7 +4566,7 @@ export default function App() {
               defenseLabel: t.defenseLabel,
               defense: t.defense,
               hit: t.hit,
-            }),
+            })+(t.damageReason??""),
             t.hit ? "hit" : "miss",
             "action",
             attacker.cid,
@@ -4760,8 +4760,9 @@ export default function App() {
       job.basis.get(c.cid)!==attackBasis(c));
     const changedSpace=ids.some(id=>coverByTarget?.[id]!==pendingAttack.coverByTarget?.[id] ||
       flankByTarget?.[id]!==pendingAttack.flankByTarget?.[id] || concealByTarget?.[id]!==pendingAttack.concealByTarget?.[id]);
-    if(!job.attack.isEffect && (changed.length || changedSpace)){
-      const reason=changed.map(c=>c.name).join("、")+(changedSpace?" 掩护、夹击或隐蔽":"");
+    const recheckDamage=targets.some(t=>t.damageReason || t.segments?.some(s=>s.damageReason));
+    if(!job.attack.isEffect && (changed.length || changedSpace || recheckDamage)){
+      const reason=changed.map(c=>c.name).join("、")+(changedSpace?" 掩护、夹击或隐蔽":"")+(recheckDamage?" 条件伤害需复核":"");
       pushTurnLog("中断后计算依据变化："+reason+"。沿用原骰重新核对，不重复扣次。","warn","interrupt",actor.cid);
       setPendingAttack({...pendingAttack,targetIds:ids,coverByTarget,flankByTarget,concealByTarget,
         declarationId:record.id,review:{...job.attack,targets},rangeText:"中断后复核 · 已宣告，沿用原骰 · "+pendingAttack.rangeText});
@@ -7772,6 +7773,7 @@ export default function App() {
           })}
           onClose={()=>setPendingAttack(null)} onApply={recordManual}/> :
         <AttackDialog
+          battlefield={{combatants:checkCombatants,obstacles,fog}}
           prior={pendingAttack.review?undefined:replayableAttack(branches,round,pendingAttack.attackerId,
             pendingAttack.attack.key,pendingAttack.targetIds,pendingAttack.segmentTargets)}
           responses={pendingAttack.review?undefined:{
@@ -7839,7 +7841,7 @@ export default function App() {
           mover={chargeDefense(checkCombatants === combatants ? pendingOA.mover : checkCombatants.find(c=>c.cid===pendingOA.mover.cid) ?? pendingOA.mover,
             pendingOA.kind==="move"?moveSessionRef.current?.charge?.attack:undefined)}
           provokers={pendingOA.provokers}
-          ctx={{ combatants:checkCombatants, cols: mapCols, rows: mapRows, obstacles,noDamageMods:!settings.auto.life.damageMods }}
+          ctx={{ combatants:checkCombatants, cols: mapCols, rows: mapRows, obstacles,fog,noDamageMods:!settings.auto.life.damageMods }}
           autoResolve={settings.auto.trigger.oppResolve}
           enforceBudget={settings.auto.turn.actionBudget}
           rosterOpen={rosterOpen}

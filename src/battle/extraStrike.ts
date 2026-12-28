@@ -1,6 +1,7 @@
 import {parseDiceExpr} from "../dice";
 import {fmtMod,freqKindOf,isDead,parseRange,tokenDistance} from "../engine";
 import {checkRequirements} from "./monsterAttack";
+import {chooseHitDamage} from "./hitState";
 import {RollHistory,type RollEvent} from "../rollHistory";
 import {DEFENSE_LABEL,isObjectCid,type AttackOption,type Combatant,type TargetResolution} from "../types";
 import {originalAttackDamage,prepareAttackDamage} from "./attackDamage";
@@ -92,6 +93,9 @@ export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,act
     return relation===attack.target;
   });
   if (!targets.length) return;
+  if (ref.damageReplacement && "ifBattle" in ref.damageReplacement &&
+      targets.some(t=>chooseHitDamage(ref,holder,t,{combatants:[...field.values()],obstacles:scene.walls}).coverage))
+    return {reason:"引用攻击的伤害条件需 DM 裁决"};
   // 先核准原招的完整性，避免引用附效掩盖原攻击未解析的效果栏。
   const added="stop" in match?match.attack.effectSpecs:undefined;
   return {ref:added?.length?{...ref,effectSpecs:[...specs,...added]}:ref,cost,targets,prelude};
@@ -170,6 +174,6 @@ export function strike(scene:ExtraScene,field:Field,parent:PowerRecord,match:Str
   const result=r.crit?"重击":r.hit?"命中":"未命中";
   const text=(far?"远射程 -2 · ":"")+"d20 "+r.d20+fmtMod(r.attackBonus)+"="+r.total+" 对 "+DEFENSE_LABEL[ref.defense]+" "+r.defense+
     "，"+result+"，伤害 "+amount+"，HP "+before.hp+" → "+after.hp+
-    (outcome?.result.absorbed?"（临时生命吸收 "+outcome.result.absorbed+"）":"");
+    (outcome?.result.absorbed?"（临时生命吸收 "+outcome.result.absorbed+"）":"")+(r.damageReason?" · "+r.damageReason:"");
   return {events,rolls,receipts:plan.receipts,text,hit:r.hit,damage:amount,reviews};
 }
