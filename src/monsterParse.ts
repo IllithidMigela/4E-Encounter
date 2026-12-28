@@ -10,6 +10,7 @@ import { bindSegmentOptions } from "./monsterSegments.ts";
 import { plainReference, repeatedHit } from "./monsterReference.ts";
 import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
 import { bindAttackResponses } from "./battle/readAttackResponse.ts";
+import { reviewMonsterCoverage } from "./monsterCoverage.ts";
 
 export interface Entry {
   id: string;
@@ -1901,6 +1902,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
   }
   bindMovingAttacks(stats.attacks,entry.name,entry.sourceText,CONDITION_ZH);
   bindAttackResponses(stats.attacks,entry.name,html);
+  for (const power of stats.attacks) reviewMonsterCoverage(power);
   const regen = cardRegeneration(stats.attacks);
   if (regen) stats.regeneration = regen;
   fixCreatureXP(stats);
