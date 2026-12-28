@@ -15,8 +15,8 @@ import { anchorId, endRemoval, returnSquares, returnToPlay, type RemovalEnd } fr
 import {chargeDefense,checkRequirements,legalPush,monsterHitPush,otherDamageTargets,replacementCharge,validDamageTarget} from "./battle/monsterAttack";
 import { grantedOptions, grantedSlide, recipients, shiftOrder, type PendingGrant } from "./battle/grantedAction";
 import { removeOngoing } from "./battle/ongoingSave";
-import { releaseGrab } from "./engine";
-import { packetDetailText } from "./battle/resolve";
+import { releaseGrab, syncGrabDamage } from "./engine";
+import { finishConditionSave, packetDetailText } from "./battle/resolve";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
 import MoveStopDialog,{type Waypoint} from "./battle/MoveStopDialog";
 import {countAttempts,leavingOA,left,modeName,moveLimit,nextEntry,onEntry,skipReason,type Journey,type MoveStop} from "./battle/movingAttack";
@@ -93,14 +93,14 @@ import {responseUnavailable} from "./battle/manualResponses";
 import ManualAttack, {manualResult, describeManual, type Entry as ManualEntry} from "./battle/ManualAttack";
 import { tokenName } from "./battle/ManualAttack";
 import { withAuraEffects } from "./battle/auraStatus";
-import ManualDesk, {manualHints} from "./battle/ManualDesk";
+import ManualDesk, {manualHints,pendingSaves} from "./battle/ManualDesk";
 import {QuickContext,previewHealth} from "./battle/QuickHealth";
 import {MapTools,footprint,gridSize} from "./battle/MapTools";
 import {validatePath} from "./engine";
 import {rotateEdge,rotateEdgeCCW,validEdge,insideEdge} from "./battle/edgeWall";
 import {borderKey,edgeKeyOfSegment,sameWallKeys} from "./battle/freeWall";
 import {areaCells,areaReminders,liveAreas} from "./battle/manualAreas";
-import {done,markDone,settleTask,tasks} from "./battle/ManualTurn";
+import {markDone,settleTask,tasks} from "./battle/ManualTurn";
 import { KIND_LABEL } from "./types";
 import type { AttackResolution } from "./AttackDialog";
 import OABar from "./battle/OABar";
@@ -4121,8 +4121,8 @@ export default function App() {
     if (liveExtra.current || liveOA.current || oaDeferredRef.current || resumePower.current || moveSessionRef.current) return;
     if (startOrderPrompt || phase==="start") return;
     const active=combatants.find(c=>c.cid===turnOrder[turnIndex]);
-    if(settings.manualMode && phase==="action" && active && !active.removal && (tasks(active,round).length ||
-      active.conditions.some(k=>active.condUntil?.[k]?.saveOn && !done(active,round,"save:"+k)))){
+    if(settings.manualMode && phase==="action" && active && !active.removal &&
+        (tasks(active,round).length || pendingSaves(active,round).length)){
       setReviewEnd(true);
       setDesk(true);
       return;
@@ -5530,7 +5530,7 @@ export default function App() {
         const next = { ...(patch.effects ? withAuraEffects(c,patch.effects) : c), ...patch };
         if ("rosterHidden" in patch && Object.keys(patch).length === 1) return next;
         syncBloodied(next);
-        return next;
+        return escaped || patch.condUntil ? syncGrabDamage(next) : next;
       });
       if (ownUndo) {
         pushTurnLog(actor?.name+" · "+effectChange,"normal","action",turnOrder[turnIndex],{actorId:cid});
@@ -7923,14 +7923,15 @@ export default function App() {
           setDesk(false);
           setPendingAttack({attackerId,attack,targetIds,manualDamage,rangeText:"",forced:false});
         }}
-        resolve={(target,keys,index,ok)=>{
+        resolve={(target,keys,index,ok,group)=>{
           const label=tokenName(target,combatants)+" · "+(index===-2?"解除标记":index>=0?"解除 "+target.effects?.[index]?.label:
             keys.map(k=>CONDITION_LABEL[k]).join("、")+" 豁免"+(ok?"成功":"失败"));
           beginUndo(round,target.cid,label);
           snapBefore(target.cid);
           patchCombatant(target.cid,c=>{
-            if(!ok)return markDone(c,round,keys.map(k=>"save:"+k));
+            if(!ok)return markDone(c,round,group?["save:"+group]:keys.map(k=>"save:"+k));
             if(index>=0)return withAuraEffects(c,withoutEffectAt(c,index));
+            if(index===-1)return finishConditionSave(c,{keys,group});
             const until={...c.condUntil};
             for(const k of keys)removeSavedCondition(until,k);
             const next = {...c,condUntil:until,conditions:c.conditions.filter(k=>!keys.includes(k) || until[k])};

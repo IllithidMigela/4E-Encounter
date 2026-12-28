@@ -1,7 +1,7 @@
 import type {Combatant,TargetResolution,AttackOption} from "../types";
 import {applyEffectToCombatant,effectApplyParts,splitAttackSpecs} from "./resolve";
 import {matchesState} from "./hitState";
-import {normalizeDamageType} from "../engine";
+import {grabbedBy,normalizeDamageType} from "../engine";
 import {specsToApplyTarget} from "./triggers";
 import {removeFromPlay} from "./removal";
 import {grabAvailability} from "./monsterAttack";
@@ -41,6 +41,10 @@ export function applySegmentEffects(targets:Pick<TargetResolution,"cid"|"hit"|"c
       if (spec.ifState && (!original || !matchesState(spec.ifState,actor,original))) continue;
       const before=changed.get(t.cid)??original;
       if (!before) continue;
+      if (spec.untilGrabEnd && !grabbedBy(before,actor.cid)) {
+        notes.push({cid:t.cid,label:s.label,parts:["未确认同一来源的擒抱，未附加依赖效果，请 DM 核对"]});
+        continue;
+      }
       if (spec.grab?.guard) {
         const state=grabAvailability(actor.cid,units,changed);
         if (state!=="free") {
@@ -74,8 +78,8 @@ export function applySegmentEffects(targets:Pick<TargetResolution,"cid"|"hit"|"c
         continue;
       }
       const old=od && before.ongoingDamage?.find(d=>normalizeDamageType(d.type)===normalizeDamageType(od.type));
-      if (old && od && (old.linkedCondition || od.linkedCondition) &&
-          (old.sourceId!==od.sourceId || old.linkedCondition!==od.linkedCondition)) {
+      if (old && od && (old.linkedCondition || od.linkedCondition || old.saveOn==="grabEnd" || od.saveOn==="grabEnd") &&
+          (old.sourceId!==od.sourceId || old.linkedCondition!==od.linkedCondition || old.saveOn!==od.saveOn)) {
         changed.set(t.cid,before);
         notes.push({cid:t.cid,label:s.label,parts:["同类持续伤害的共同豁免不同，已保留原效果，请 DM 核对新效果"]});
         continue;

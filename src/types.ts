@@ -317,6 +317,11 @@ export interface EffectSpec {
   duration?: string;
   /** 命中栏明确指定施加者的下一回合结束，确认效果时再绑定实例。 */
   untilSourceEnd?: boolean;
+  untilTargetEnd?: boolean;
+  /** 依赖施加者对目标的擒抱，本身不建立擒抱。 */
+  untilGrabEnd?: boolean;
+  /** 同一命中句明确要求共同豁免，结算时再绑定施加者实例。 */
+  sharedSave?: string;
   /** 持续至下回合开始（轮到时清除） */
   untilNextTurn?: boolean;
   /** 增益受体判定（正面效果）：self=施法者自身、ally=一名盟友、selfAlly=施法者或范围内一名盟友。
@@ -904,6 +909,10 @@ export interface ConditionDeadline {
   markerId?: string;
   appliedBy?: string;
   saveGroup?: string;
+  /** 手动录入的同来源分组仍可分别豁免。 */
+  sharedSave?: boolean;
+  untilGrabEnd?: boolean;
+  untilTargetEnd?: boolean;
   manualRemoval?: boolean;
   phase?: 1 | 2;
   dur?: string;

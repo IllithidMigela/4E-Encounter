@@ -322,6 +322,7 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
     out.condUntil = { ...(out.condUntil ?? {}), [k]: entry };
   };
   for (const s of specs) {
+    const endOwner=s.untilTargetEnd ? c.cid : s.untilSourceEnd ? turn?.sourceId : undefined;
     const timer=s.grab?.expires;
     const owner=timer?.subject==="source"?turn?.sourceId:undefined;
     const grabDeadline=s.grab ? {
@@ -339,14 +340,20 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
           // P0-5：「豁免终止」写入 condUntil.saveOn，由回合边界掷豁免移除
           if (grabDeadline && s.condition==="grabbed") {
             (out.condUntil??={}).grabbed={...grabDeadline,saveOn:s.saveOn};
+          } else if (s.untilGrabEnd) {
+            (out.condUntil??={})[s.condition]={at:"end",appliedBy:turn?.sourceId,
+              untilGrabEnd:true,manualRemoval:true,dur:s.duration};
+          } else if (s.sharedSave && s.saveOn) {
+            (out.condUntil??={})[s.condition]={at:s.saveOn,saveOn:s.saveOn,appliedBy:turn?.sourceId,
+              sharedSave:true,saveGroup:JSON.stringify([turn?.sourceId,s.sharedSave]),dur:"共同豁免终止"};
           } else if (s.untilNonAdjacentStart && turn?.sourceId) {
             (out.condUntil??={})[s.condition]={at:"start",appliedBy:turn.sourceId,untilNonAdjacentStart:true,dur:s.duration};
-          } else if (s.untilSourceEnd && !s.saveOn && turn?.sourceId && turn.activeId) {
+          } else if (endOwner && !s.saveOn && turn?.activeId) {
             (out.condUntil ??= {})[s.condition] = {
-              at:"end", source:turn.sourceId, phase:turn.activeId === turn.sourceId ? 2 : 1,
-              dur:s.duration, untilSourceEnd:true,
+              at:"end", source:endOwner, phase:turn.activeId === endOwner ? 2 : 1,
+              dur:s.duration, ...(s.untilTargetEnd ? {untilTargetEnd:true,appliedBy:turn.sourceId} : {untilSourceEnd:true}),
             };
-          } else if (s.kind === "condition" && !s.saveOn && (s.untilSourceEnd || (turn && !s.duration))) {
+          } else if (s.kind === "condition" && !s.saveOn && (s.untilTargetEnd || s.untilSourceEnd || (turn && !s.duration))) {
             (out.condUntil ??= {})[s.condition] = {at:"end", manualRemoval:true};
           } else stampCond(s.condition, s.duration, s.saveOn);
           has = true;
@@ -365,7 +372,9 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
         break;
       case "ongoing":
         if ((s.value ?? 0) > 0) {
-          out.ongoingDamage = { value: s.value!, saveOn: s.saveOn ?? (grabDeadline?"grabEnd":"end"), ...(s.type ? { type: s.type } : {}),
+          out.ongoingDamage = { value: s.value!, saveOn: s.saveOn ?? (grabDeadline || s.untilGrabEnd?"grabEnd":"end"),
+            ...(s.type ? { type: s.type } : {}),
+            ...(s.untilGrabEnd ? {sourceId:turn?.sourceId} : {}),
             ...(grabDeadline?{grabDeadline:{...grabDeadline,manualRemoval:!timer}}:{}),
             ...(s.linkedCondition ? {linkedCondition:s.linkedCondition,sourceId:turn?.sourceId} : {}),
             ...(s.failures ? {failures:s.failures,sourceId:turn?.sourceId} : {}) };
@@ -414,7 +423,9 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
           out.effects.push({
             kind: "buff",
             label: s.label ?? "属性修正",
-            ...(source ? {source} : {}),
+            ...(endOwner && turn?.sourceId ? {source:turn.sourceId,
+              manualTimer:{source:turn.sourceId,owner:endOwner,at:"end",skip:turn.activeId===endOwner}}
+              : source ? {source} : {}),
             raw: s.raw,
             ...(s.defMods ? { defMods: s.defMods } : {}),
             ...(s.atkMods ? { atkMods: s.atkMods } : {}),

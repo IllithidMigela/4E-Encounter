@@ -7,7 +7,7 @@ import {damagePackets,sumDamage} from "./damagePackets";
 import type { AttackKind, Combatant, ConditionKey, DamageType, EffectApplyTarget, EffectSpec, OngoingDamage, TargetResolution } from "../types";
 import { DAMAGE_TYPE_LABEL, CONDITION_LABEL } from "../types";
 import type { DamageOpts, DamageResult } from "../engine";
-import {damageTypesOf} from "../engine";
+import {damageTypesOf, syncGrabDamage} from "../engine";
 import { addOngoingDamage, clearLinkedCondition, dealDamage, dealDamageDetailed, fmtMod, heal, isDead, mergeDeadline, removeSavedCondition, setTempHp, syncBloodied, syncDying } from "../engine";
 import { saveModOf } from "./conditionRules";
 import { effectStatus, sameAuraEffect, withAuraEffects } from "./auraStatus";
@@ -124,7 +124,8 @@ export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget, damag
   }
   // 批 6：直接伤害（auraDamage 灵气回合触发即时扣血；经 dealDamage 完整管线：临时生命吸收/重伤同步/怪物 0 即死）
   if (t.damage && t.damage > 0) dealDamage(next, t.damage, { ...damageOpts, ...(t.damageType ? { type: t.damageType } : {}) });
-  return next;
+  return t.condUntil?.grabbed || t.ongoingDamage?.saveOn==="grabEnd" ||
+    t.conditions.some(k=>t.condUntil?.[k]?.untilGrabEnd) ? syncGrabDamage(next) : next;
 }
 
 /** 终止该状态的所有期限（含并行来源），保留其他状态和无结构化归属的备注。 */
@@ -138,7 +139,7 @@ export function removeConditions(c:Combatant, keys:readonly ConditionKey[]) {
     const status = effectStatus(e);
     return !status || status==="grantCA" || !removed.includes(status);
   });
-  return {next,removed};
+  return {next:removed.includes("grabbed")?syncGrabDamage(next):next,removed};
 }
 
 /** 效果应用后的展示摘要（日志用：「受【威能】影响：…」） */
@@ -149,8 +150,10 @@ export function effectApplyParts(t: EffectApplyTarget): string[] {
       t.conditions
         .map((k) => {
           const label = CONDITION_LABEL[k] ?? k;
-          if (k==="grabbed" && t.condUntil?.grabbed?.dur) return label+"（"+t.condUntil.grabbed.dur+"）";
-          const src = t.condUntil?.[k]?.source;
+          const meta = t.condUntil?.[k];
+          if (meta?.dur && (k==="grabbed" || meta.untilGrabEnd || meta.sharedSave || meta.untilTargetEnd || meta.untilSourceEnd))
+            return label+"（"+meta.dur+"）";
+          const src = meta?.source;
           // 被谁标记/被谁施加状态：来源随 condUntil 记录
           return src ? `${label}（${src}）` : label;
         })
@@ -542,6 +545,33 @@ export function rollSavesAtTurnEnd(
   return { next, success, rolls };
 }
 
+type ConditionSave = {keys:ConditionKey[];group?:string};
+
+/** 只有原文明确共同豁免的状态才自动合并。手动录入的来源标签不代表必须共掷。 */
+export function conditionSaves(c:Combatant,at?:"start"|"end"):ConditionSave[] {
+  const saves:ConditionSave[]=[];
+  for (const key of Object.keys(c.condUntil??{}) as ConditionKey[]) {
+    const meta=c.condUntil?.[key];
+    if (!meta) continue;
+    for (const d of [meta,...meta.parallel??[]]) {
+      if (!d.saveOn || (at && d.saveOn!==at) || (d!==meta && !d.sharedSave)) continue;
+      const group=d.sharedSave ? d.saveGroup : undefined;
+      const existing=group && saves.find(s=>s.group===group);
+      if (existing) existing.keys.push(key);
+      else saves.push({keys:[key],group});
+    }
+  }
+  return saves;
+}
+
+export function finishConditionSave(c:Combatant,{keys,group}:ConditionSave) {
+  const condUntil={...c.condUntil};
+  for (const k of keys) removeSavedCondition(condUntil,k,group);
+  const conditions=c.conditions.filter(k=>!keys.includes(k) || condUntil[k] || c.effects?.some(e=>effectStatus(e)===k));
+  const next={...c,condUntil,conditions};
+  return keys.includes("grabbed") ? syncGrabDamage(next) : next;
+}
+
 /** P0-5：状态「豁免终止」结算（回合边界掷 d20 + saveMods，≥10 移除；失败保留）。
  * 只处理 condUntil 中带 saveOn 且时机匹配（end/start）的状态；不带 saveOn 的状态走时间边界（stateExpire）。 */
 export function rollConditionSaves(
@@ -556,27 +586,22 @@ export function rollConditionSaves(
   /** 本次豁免成功、应移除的状态键（供调用方增量写回） */
   saved: ConditionKey[];
 } {
-  const until = c.condUntil ?? {};
-  const entries = Object.entries(until) as [ConditionKey, NonNullable<Combatant["condUntil"]>[ConditionKey]][];
-  const saveEntries = entries.filter(([, meta]) => meta && meta.saveOn === at);
-  if (saveEntries.length === 0) return { next: c, success: 0, rolls: [], saved: [] };
-  const keep: NonNullable<Combatant["condUntil"]> = { ...until };
+  let next = c;
   const rolls: { d20: number; ok: boolean; label: string }[] = [];
   const saved: ConditionKey[] = [];
   let success = 0;
-  for (const [key] of saveEntries) {
+  for (const save of conditionSaves(c,at)) {
     const roll = d20();
     const ok = roll + saveMod >= 10;
-    const label = CONDITION_LABEL[key] ?? key;
+    const label = save.keys.map(k=>CONDITION_LABEL[k]).join("、");
     rolls.push({ d20: roll, ok, label });
     if (ok) {
       success++;
-      saved.push(key);
-      removeSavedCondition(keep,key);
+      saved.push(...save.keys);
+      next=finishConditionSave(next,save);
     }
   }
-  const conditions = success > 0 ? c.conditions.filter((k) => !(saved.includes(k) && keep[k] === undefined)) : c.conditions;
-  return { next: { ...c, conditions, condUntil: keep }, success, rolls, saved };
+  return { next, success, rolls, saved };
 }
 
 // ---------- 批 3-3c：死亡豁免 ----------

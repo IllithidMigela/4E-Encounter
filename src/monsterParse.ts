@@ -210,6 +210,78 @@ export function timedEffects(text: string, when?: "hit" | "miss", sourceName?: s
   });
 }
 
+/** 只补怪物已识别效果缺失的期限。沿用旧解析的分句、伤害类型和命中/失手分支。 */
+function bindMonsterDurations(power: AttackOption) {
+  if (power.attack === null || !power.effectSpecs?.length) return;
+  const status = (word: string) => CONDITION_ZH[word.replace(/^(?:获得|被)/, "")];
+  const shared = new Set<ConditionKey>();
+  const result: EffectSpec[] = [];
+  for (const spec of power.effectSpecs) {
+    result.push(spec);
+    if (spec.onResolve || !spec.when || !/直到|擒抱|豁免终止两者|期间/.test(spec.raw)) continue;
+    const text = spec.raw.replace(/\s/g, "");
+    const body = text.replace(/^(?:(?:目标受到)?\d+(?:d\d+(?:[+-]\d+)?)?点?(?!点?持续)[\u4e00-\u9fa5]{0,3}伤害[，,])?(?:且|并|以及)?/, "");
+    if (spec.kind === "ongoing" && !spec.saveOn && !spec.linkedCondition) {
+      const held = /^(直到该擒抱(?:终止|结束))[，,]目标受到\d+点持续[^，。；]{0,3}伤害$/.exec(body);
+      if (held) Object.assign(spec, {duration:held[1], untilGrabEnd:true, onResolve:true});
+      continue;
+    }
+    if ((spec.kind !== "condition" && spec.kind !== "prone") || !spec.condition || spec.duration) continue;
+    if (spec.when === "hit") {
+      const pair = /^目标(.+?)(?:并且|并|且|和|以及)(.+?)（豁免终止两者）$/.exec(body);
+      if (pair && spec.saveOn === "end" && status(pair[1]) === spec.condition) {
+        const other = status(pair[2]);
+        if (!other || other === spec.condition) continue;
+        spec.sharedSave = JSON.stringify([power.key, result.length]);
+        spec.onResolve = true;
+        shared.add(spec.condition);
+        shared.add(other);
+        result.push({...spec, kind:"condition", condition:other});
+        continue;
+      }
+      // 「在目标…期间」引用前面的共同豁免状态，不重复挂一个无期限状态。
+      const during = /^在目标(.+?)期间[，,]/.exec(text);
+      if (during && shared.has(spec.condition) && status(during[1]) === spec.condition) {
+        result[result.length - 1] = {kind:"manual", when:spec.when, raw:spec.raw};
+        (power.unparsed ??= []).push(spec.raw);
+        continue;
+      }
+      if (body === "目标被擒抱" && spec.condition === "restrained") {
+        spec.condition = "grabbed";
+        spec.grab = {};
+        spec.onResolve = true;
+        delete spec.note;
+        continue;
+      }
+      const held = /^目标(.+?)(直到(?:它|其|目标)?不再被擒抱|直到该擒抱(?:终止|结束))$/.exec(body);
+      if (held && status(held[1]) === spec.condition) {
+        spec.duration = held[2];
+        spec.untilGrabEnd = spec.onResolve = true;
+        continue;
+      }
+    }
+    if (spec.saveOn) continue;
+    const prefix = /^(直到([^，,]+?)的?下(?:一|一个)?回合结束)[，,]目标(.+)$/.exec(body);
+    const suffix = /^目标(.+?)[，,]?(直到([^，,]+?)的?下(?:一|一个)?回合结束)$/.exec(body);
+    if (!prefix && !suffix) continue;
+    const [duration, subject, effects] = prefix ? prefix.slice(1) : [suffix![2], suffix![3], suffix![1]];
+    const clause = /^(.+?)(?:(?:且|并)攻击骰(?:和|与|及)豁免(?:骰)?(?:受到|承受|获得)([+-]?\d+)点?(减值|加值))?$/.exec(effects);
+    if (!clause || status(clause[1]) !== spec.condition) continue;
+    if (/^(其|它|目标|该目标)$/.test(subject)) spec.untilTargetEnd = true;
+    else if (/^(你|该[^，,。；（）]+)$/.test(subject)) spec.untilSourceEnd = true;
+    else continue;
+    spec.duration = duration;
+    spec.onResolve = true;
+    if (clause[2]) {
+      const value = Math.abs(Number(clause[2])) * (clause[3] === "减值" ? -1 : 1);
+      result.push({kind:"buff", raw:spec.raw, when:spec.when, onResolve:true, duration,
+        untilTargetEnd:spec.untilTargetEnd, untilSourceEnd:spec.untilSourceEnd,
+        label:"攻击骰和豁免" + fmtSign(value), atkMods:value, saveMods:value});
+    }
+  }
+  power.effectSpecs = result;
+}
+
 /** 灵气回合触发句的句首前缀（用于排除通用治疗/持续伤害/标记等模式，由 17b 系灵气时点模式承接）。 */
 const AURA_TURN_PREFIX = /^(?:(?:此外|另外)[，,]?\s*)?(?:在该[^，。；]{0,12}?(?:处于)?重伤(?:期间|时)[,，]?\s*)?任何(?:进入(?:或(?:在)?(?:该|此)灵气内|该灵气或在其内)?|(?:在该灵气内|在此灵气内|在灵气内))(?:开始和结束回合|开始回合|开始其回合|结束其回合|结束回合)/;
 
@@ -1967,6 +2039,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
     reviewMonsterCoverage(power,power.attackRoll,matched ? power.effectText.replace(/\s/g,"") : choice);
     readRemoval(power,entry.name,CONDITION_ZH);
     reviewDamageText(power);
+    bindMonsterDurations(power);
     if (power.sustain?.includes("擒抱")) {
       // 维持有独立动作费用和目标集合，不能在首次命中时施加伤害或治疗。
       const label=power.effectText.match(/次要维持\s*[：:]/)?.[0]??"维持：";

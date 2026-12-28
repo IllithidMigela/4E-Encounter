@@ -1,6 +1,7 @@
 import { isBloodied } from "./core/rules/hp";
 import {evaluateDamage, evaluateNetDamage, applyTempHp} from "./core/rules/damage";
 import { effectLine, coverLines } from "./battle/effectLine";
+import { effectStatus } from "./battle/auraStatus";
 // 战斗引擎工具：移动路径、距离、射程解析、生命/状态处理、日志
 import type { ActiveEffect, AttackOption, Combatant, CombatantStats, ConditionKey, DefenseKey, LogEntry, MovePreview, OngoingDamage, Zone } from "./types";
 import { DAMAGE_TYPE_LABEL, DAMAGE_TYPE_ZH } from "./types";
@@ -503,6 +504,7 @@ export function clearLinkedCondition(c:Combatant,od:OngoingDamage) {
     delete c.condUntil[key];
     c.conditions=c.conditions.filter(k=>k!==key);
   }
+  if (key==="grabbed") Object.assign(c,syncGrabDamage(c));
 }
 
 /** 追加持续伤害：同类型取最高（不同类型各自生效）；saveOn 缺省 end（豁免终止） */
@@ -579,6 +581,8 @@ function packDeadlines([first, ...parallel]: ReturnType<typeof deadlineList>): D
 export function mergeDeadline(old: Deadline | undefined, incoming: Deadline): Deadline {
   if (!old) return incoming;
   const previous = deadlineList(old);
+  if (incoming.sharedSave && (!old.saveOn || old.sharedSave))
+    return packDeadlines([incoming,...previous.filter(d=>d.saveGroup!==incoming.saveGroup)])!;
   if (incoming.saveGroup)
     return packDeadlines([...previous.filter(d=>d.saveGroup!==incoming.saveGroup),incoming])!;
   if (incoming.untilNonAdjacentStart) {
@@ -587,22 +591,48 @@ export function mergeDeadline(old: Deadline | undefined, incoming: Deadline): De
   if (incoming.untilSourceEnd) {
     return packDeadlines([...previous.filter(d => !d.untilSourceEnd || d.source !== incoming.source), incoming])!;
   }
-  const fixed = previous.filter(d => d.untilSourceEnd || d.saveGroup || d.untilNonAdjacentStart);
+  if (incoming.untilTargetEnd || incoming.untilGrabEnd) {
+    const kind=incoming.untilTargetEnd?"untilTargetEnd":"untilGrabEnd";
+    return packDeadlines([...previous.filter(d=>!d[kind] || d.appliedBy!==incoming.appliedBy),incoming])!;
+  }
+  const fixed = previous.filter(d => d.untilSourceEnd || d.untilTargetEnd || d.untilGrabEnd || d.saveGroup || d.untilNonAdjacentStart);
   return fixed.length ? {...incoming, parallel:fixed} : incoming;
 }
 
-export function removeSavedCondition(until: NonNullable<Combatant["condUntil"]>, k: ConditionKey) {
-  const remaining = packDeadlines(until[k]?.parallel ?? []);
+export function removeSavedCondition(until: NonNullable<Combatant["condUntil"]>, k: ConditionKey, group?:string) {
+  const meta=until[k];
+  if (!meta) return;
+  const remaining = packDeadlines(group ? deadlineList(meta).filter(d=>d.saveGroup!==group) : meta.parallel ?? []);
   if (remaining) until[k] = remaining;
   else delete until[k];
 }
 
-/** 只清除已解除擒抱对应的持续伤害，保留其它来源和其它豁免组。 */
+export function grabbedBy(c:Combatant,sourceId?:string) {
+  const meta=c.condUntil?.grabbed;
+  return !!sourceId && c.conditions.includes("grabbed") && !!meta && deadlineList(meta).some(d=>d.appliedBy===sourceId);
+}
+
+/** 擒抱是期限的依据。共同豁免按组核对，依赖已有擒抱的状态和伤害只认同一擒抱者。 */
 export function syncGrabDamage(c:Combatant):Combatant {
-  if (!c.ongoingDamage?.some(d=>d.linkedCondition==="grabbed")) return c;
-  const meta=c.conditions.includes("grabbed") && c.condUntil?.grabbed;
-  const groups=meta ? deadlineList(meta).map(d=>d.saveGroup) : [];
-  return {...c,ongoingDamage:c.ongoingDamage.filter(d=>d.linkedCondition!=="grabbed" || groups.includes(ongoingGroup(d)))};
+  let next=c;
+  for (const k of Object.keys(c.condUntil??{}) as ConditionKey[]) {
+    const meta=c.condUntil?.[k];
+    if (!meta || !(meta.untilGrabEnd || meta.parallel?.some(d=>d.untilGrabEnd))) continue;
+    const entries=deadlineList(meta);
+    const kept=entries.filter(d=>!d.untilGrabEnd || grabbedBy(c,d.appliedBy));
+    if (kept.length===entries.length) continue;
+    const condUntil={...next.condUntil};
+    if (kept.length) condUntil[k]=packDeadlines(kept);
+    else delete condUntil[k];
+    const active=kept.length || c.effects?.some(e=>effectStatus(e)===k);
+    next={...next,condUntil,conditions:active?next.conditions:next.conditions.filter(v=>v!==k)};
+  }
+  const ongoingDamage=c.ongoingDamage?.filter(d=>{
+    if (d.linkedCondition!=="grabbed") return d.saveOn!=="grabEnd" || grabbedBy(c,d.sourceId);
+    const meta=c.condUntil?.grabbed;
+    return c.conditions.includes("grabbed") && !!meta && deadlineList(meta).some(e=>e.saveGroup===ongoingGroup(d));
+  });
+  return ongoingDamage?.length===c.ongoingDamage?.length ? next : {...next,ongoingDamage};
 }
 
 /** 按擒抱者实例移除对应的期限。 */

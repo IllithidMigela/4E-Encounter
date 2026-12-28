@@ -1,4 +1,4 @@
-import { affectedIn, fmtMod, isDead, removeSavedCondition, syncGrabDamage, zoneCellsOf } from "../engine";
+import { affectedIn, fmtMod, isDead, syncGrabDamage, zoneCellsOf } from "../engine";
 import { CONDITION_LABEL, DAMAGE_TYPE_LABEL, type Combatant, type ConditionKey, type DamageType,
   type EffectApplyTarget, type LogEntry, type Zone } from "../types";
 import type { Settings } from "../uiPrefs";
@@ -12,7 +12,7 @@ import { areaReminders, liveAreas } from "../battle/manualAreas";
 import { done, saveId, tasks } from "../battle/ManualTurn";
 import { arrange, needsChoice, type PhaseChoice, type PhaseItem } from "../battle/phaseOrder";
 import { applyEffectToCombatant, effectApplyParts, applyOngoingAtTurnStart, applyRegenAtTurnStart,
-  rollConditionSaves, rollDeathSave, rollSavesAtTurnEnd } from "../battle/resolve";
+  conditionSaves, finishConditionSave, rollDeathSave, rollSavesAtTurnEnd } from "../battle/resolve";
 import { applyResponses, damageResponseEvents, responseEffectText, responseLabel, responseName, resolveTurnResponse,
   responseSteps, reviewResponse, type ResponseEvent, type ResponseNote } from "../battle/turnResponse";
 import type { saveRoll } from "../battle/saveRoll";
@@ -194,24 +194,18 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
         saveResult(check,ok,effect.label);
       });
     }
-    for (const k of Object.keys(actor.condUntil ?? {}) as ConditionKey[]) {
-      if (actor.condUntil?.[k]?.saveOn !== at) continue;
-      if(settings.manualMode && done(actor,round,"save:"+k))continue;
-      const label = CONDITION_LABEL[k] ?? k;
-      addSave("豁免 · "+label,cur+":"+at+":"+label,auto.turn.saveEnd,({get,log,change,saveResult},rollCheck)=>{
+    for (const {keys,group} of conditionSaves(actor,at)) {
+      if(settings.manualMode && done(actor,round,"save:"+(group??keys[0])))continue;
+      const label = keys.map(k=>CONDITION_LABEL[k]).join("、");
+      addSave("豁免 · "+label,cur+":"+at+":"+(group??label),auto.turn.saveEnd,({get,log,change,saveResult},rollCheck)=>{
         const x = get();
-        if (x.condUntil?.[k]?.saveOn !== at) return;
+        const save=conditionSaves(x,at).find(s=>s.group===group && (group!==undefined || s.keys[0]===keys[0]));
+        if (!save) return;
         if (!auto.turn.saveEnd) return log("请手动豁免 "+label,"warn");
-        const mod = saveModOf(x);
-        const check = rollCheck(mod);
-        const result = rollConditionSaves({...x,condUntil:{[k]:x.condUntil[k]}},()=>check.value,mod,at);
-        const roll = result.rolls[0];
-        if (roll.ok) change(cur,c=>{
-          const until = {...c.condUntil};
-          removeSavedCondition(until,k);
-          return {...c,condUntil:until,conditions:c.conditions.filter(v=>v!==k || until[k] || c.effects?.some(e=>effectStatus(e)===k))};
-        });
-        saveResult(check,roll.ok,label);
+        const check = rollCheck(saveModOf(x));
+        const ok=check.total>=10;
+        if (ok) change(cur,c=>finishConditionSave(c,save));
+        saveResult(check,ok,label);
       });
     }
     for (const od of actor.ongoingDamage ?? []) {

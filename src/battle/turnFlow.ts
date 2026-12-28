@@ -7,7 +7,8 @@ import { drawFace } from "../dice";
 import { advanceTo, CORE_CONDITIONS } from "../flow/runtime";
 import type { FlowToken, FlowWorld, StateInstance, OngoingInstance, TimeAnchor, TraceNode } from "../flow/types";
 import { saveModOf } from "./conditionRules";
-import {clearLinkedCondition} from "../engine";
+import {clearLinkedCondition,syncGrabDamage} from "../engine";
+import {conditionSaves,finishConditionSave} from "./resolve";
 import type { TurnStartOrder } from "./turn";
 
 // ---------- Combatant → FlowToken 完整转换 ----------
@@ -124,11 +125,11 @@ function syncFlowTokenToCombatant(c: Combatant, token: FlowToken): Combatant {
     seen.add(s.condition);
     conditions.push(s.condition as ConditionKey);
     const prev = (c.condUntil ?? {})[s.condition as ConditionKey];
-    if (prev?.manualRemoval || prev?.escapeDC) condUntil[s.condition]=prev;
+    if (prev) condUntil[s.condition]=prev;
     else if (s.expires.kind === "save" || s.savePhase) {
-      condUntil[s.condition] = { at: prev?.at, source: prev?.source, saveOn: s.savePhase ?? "end" };
+      condUntil[s.condition] = { saveOn: s.savePhase ?? "end" };
     } else if (s.expires.kind === "turn" && s.expires.phase) {
-      condUntil[s.condition] = { at: s.expires.phase, source: prev?.source };
+      condUntil[s.condition] = { at: s.expires.phase };
     }
   }
   next.conditions = conditions;
@@ -144,7 +145,7 @@ function syncFlowTokenToCombatant(c: Combatant, token: FlowToken): Combatant {
     if (od.linkedCondition && !token.ongoing.some(og=>og.id===c.cid+":og:"+i)) clearLinkedCondition(next,od);
   });
   next.deathSaveFails = token.deathSaveFails;
-  return next;
+  return syncGrabDamage(next);
 }
 
 // ---------- 回合开始结算（FightFlow） ----------
@@ -316,12 +317,6 @@ export function settleTurnEndWithFlow(
   let savedOngoingAmount = 0;
 
   const endSaveOngoing = token.ongoing.filter((og) => og.expires.kind==="save" && (!og.savePhase || og.savePhase === "end"));
-  const endSaveStates = token.states.filter((s) => (!s.savePhase || s.savePhase === "end") && s.expires.kind === "save");
-
-  if (endSaveOngoing.length === 0 && endSaveStates.length === 0) {
-    const next = syncFlowTokenToCombatant(c, token);
-    return { next, savedOngoingAmount: 0, savedCondKeys: [], trace, hasSaves: false };
-  }
 
   for (const og of endSaveOngoing) {
     const roll = d20();
@@ -343,29 +338,31 @@ export function settleTurnEndWithFlow(
     if (ok) token.ongoing = token.ongoing.filter((x) => x.id !== og.id);
     trace.push(n);
   }
-  for (const s of endSaveStates) {
+  // FlowToken 只记录可见状态。回到棋子期限上分组，避免拆开共同豁免或丢掉并行来源。
+  let next = syncFlowTokenToCombatant(c, token);
+  const saves = conditionSaves(next,"end");
+  for (const save of saves) {
     const roll = d20();
     const ok = roll + saveMod >= 10;
-    const label = (CONDITION_LABEL as Record<string, string>)[s.condition] ?? s.condition;
-    savedCondKeys.push(s.condition as ConditionKey);
+    const label = save.keys.map(k=>CONDITION_LABEL[k]).join("、");
+    savedCondKeys.push(...save.keys);
+    if (ok) next=finishConditionSave(next,save);
     const n: TraceNode = {
-      id: `save-st-end:${s.id}`,
+      id: `save-st-end:${c.cid}:${save.group??save.keys[0]}`,
       op: "save",
       layer: "core",
       label: `${c.name} 豁免 ${label}：d20=${roll}${saveMod !== 0 ? ` ${saveMod >= 0 ? "+" : ""}${saveMod}` : ""} ${ok ? "≥10 成功" : "<10 失败"}`,
       rolls: [{ expr: "1d20", value: roll, manual: false }],
-      changes: ok
-        ? [{ kind: "stateRemoved", cid: c.cid, text: `${c.name} 豁免成功，移除 ${label}`, before: s, after: null }]
-        : [],
+      changes: ok ? save.keys.filter(k=>!next.conditions.includes(k)).map(k=>({
+        kind:"stateRemoved",cid:c.cid,text:`${c.name} 豁免成功，移除 ${CONDITION_LABEL[k]}`,
+        before:token.states.find(s=>s.condition===k),after:null
+      })) : [],
       status: ok ? "ok" : "skipped",
       children: [],
     };
-    if (ok) token.states = token.states.filter((x) => x.id !== s.id);
     trace.push(n);
   }
-
-  const next = syncFlowTokenToCombatant(c, token);
-  return { next, savedOngoingAmount, savedCondKeys, trace, hasSaves: true };
+  return { next, savedOngoingAmount, savedCondKeys, trace, hasSaves: !!(endSaveOngoing.length || saves.length) };
 }
 
 /** 状态/标记时间边界到期清理的 FightFlow 版本（对齐 turn.expiredConditionTargets 签名）。 */

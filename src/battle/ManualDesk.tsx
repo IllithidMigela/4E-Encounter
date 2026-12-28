@@ -6,11 +6,16 @@ import {done,tasks,TurnTasks,type Task} from "./ManualTurn";
 import {affectedIn} from "../engine";
 import type {Zone} from "../types";
 import {areaReminders,type AreaSpec} from "./manualAreas";
+import {conditionSaves} from "./resolve";
+
+export function pendingSaves(c:Combatant,round:number) {
+  return conditionSaves(c).filter(({keys,group})=>!done(c,round,"save:"+(group??keys[0])));
+}
 
 export function manualHints(all:Combatant[],current:string,round=0){
   const actor=all.find(c=>c.cid===current);
   if(!actor)return [];
-  const hints=actor.conditions.filter(k=>actor.condUntil?.[k]?.saveOn && !done(actor,round,"save:"+k)).map(k=>"豁免 · "+CONDITION_LABEL[k]);
+  const hints=pendingSaves(actor,round).map(({keys})=>"豁免 · "+keys.map(k=>CONDITION_LABEL[k]).join("、"));
   hints.push(...tasks(actor,round).map(t=>t.label));
   for(const c of all)for(const e of c.effects??[]){
     if(e.manualTimer && (c===actor || e.manualTimer.source===current || e.manualTimer.owner===current))
@@ -37,7 +42,7 @@ export default function ManualDesk({aimPower,all,current,initialActor,close,star
   round:number;apply:(task:Task,result:string)=>void;advance?:()=>void;
   all:Combatant[];current:string;close:()=>void;
   start:(actor:string,attack:AttackOption,ids:string[],damage?:string)=>void;
-  resolve:(target:Combatant,keys:ConditionKey[],index:number,success:boolean)=>void;
+  resolve:(target:Combatant,keys:ConditionKey[],index:number,success:boolean,group?:string)=>void;
 }){
   const ref=useRef<HTMLDialogElement>(null);
   const roster=all.filter(c=>c.pos);
@@ -57,8 +62,7 @@ export default function ManualDesk({aimPower,all,current,initialActor,close,star
   const title=attack?.name??(power||text.trim());
   const hints=manualHints(all,current,round);
   const active=all.find(c=>c.cid===current);
-  const pending=!!active && (tasks(active,round).length>0 ||
-    active.conditions.some(k=>active.condUntil?.[k]?.saveOn && !done(active,round,"save:"+k)));
+  const pending=!!active && (tasks(active,round).length>0 || pendingSaves(active,round).length>0);
   const advanced=useRef(false);
   useEffect(()=>{
     if(!advance || !active || pending || advanced.current)return;
@@ -96,16 +100,22 @@ export default function ManualDesk({aimPower,all,current,initialActor,close,star
     </details>}
     {roster.slice().sort((a,b)=>Number(b.cid===current)-Number(a.cid===current)).map(c=>{
       if(advance && c!==active)return null;
-      const saves=c.conditions.filter(k=>c.condUntil?.[k]?.saveOn && !done(c,round,"save:"+k));
+      const pendingConditions=pendingSaves(c,round);
+      const saves=pendingConditions.filter(s=>!s.group).flatMap(s=>s.keys);
       const selected=saves.filter(k=>checks[c.cid]?.includes(k));
       const notes=c.effects??[];
       const marker=markerOf(c,all);
-      if(!saves.length && !notes.length && !c.conditions.includes("marked"))return null;
+      if(!pendingConditions.length && !notes.length && !c.conditions.includes("marked"))return null;
       return <section key={c.cid}><b>{name(c)}</b>
         {c.conditions.includes("marked") && <div>标记者 · {marker?name(marker):"请核对来源"}　{c.condUntil?.marked?.dur}
           <button onClick={()=>resolve(c,["marked"],-2,true)}>解除标记</button></div>}
         {notes.map((e,i)=> <div key={i}>{e.label} · {e.source} · {e.duration} <button onClick={()=>resolve(c,[],i,true)}>解除</button></div>)}
-        {!!saves.length && <div className="ff-saves">
+        {!!pendingConditions.length && <div className="ff-saves">
+          {pendingConditions.map(({keys,group})=>group && <div key={group}>
+            <strong>{keys.map(k=>CONDITION_LABEL[k]).join("、")} · 共同豁免</strong>
+            <button onClick={()=>resolve(c,keys,-1,true,group)}>成功</button>
+            <button onClick={()=>resolve(c,keys,-1,false,group)}>失败</button>
+          </div>)}
           {Array.from(new Set(saves.map(k=>c.condUntil?.[k]?.saveGroup))).map(group=>{
             const keys=saves.filter(k=>c.condUntil?.[k]?.saveGroup===group);
             return <div key={group??"unknown"}><small>{group??"未指定来源"}</small>
@@ -123,7 +133,7 @@ export default function ManualDesk({aimPower,all,current,initialActor,close,star
         </div>}
       </section>;
     })}
-    {advance && <button className="md-btn" onClick={advance}>{active && (tasks(active,round).length || active.conditions.some(k=>active.condUntil?.[k]?.saveOn && !done(active,round,"save:"+k)))?"跳过剩余待办并结束回合":"结束回合"}</button>}
+    {advance && <button className="md-btn" onClick={advance}>{pending?"跳过剩余待办并结束回合":"结束回合"}</button>}
     {!advance && actor && <details className="manual-group" open={!!initialActor}>
       <summary>使用威能、区域与自定义动作</summary>
       <section>
