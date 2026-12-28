@@ -12,7 +12,7 @@ import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggered
 import { isBloodied } from "./core/rules/hp";
 import { applySegmentEffects } from "./battle/segmentEffects";
 import { anchorId, endRemoval, returnSquares, returnToPlay, type RemovalEnd } from "./battle/removal";
-import {chargeDefense,checkRequirements,legalPush,monsterHitPush,otherDamageTargets,replacementCharge} from "./battle/monsterAttack";
+import {chargeDefense,checkRequirements,legalPush,monsterHitPush,otherDamageTargets,replacementCharge,validDamageTarget} from "./battle/monsterAttack";
 import { grantedOptions, grantedSlide, recipients, shiftOrder, type PendingGrant } from "./battle/grantedAction";
 import { removeOngoing } from "./battle/ongoingSave";
 import { releaseGrab } from "./engine";
@@ -4575,6 +4575,8 @@ export default function App() {
           if (!c) continue;
           pushTurnLog(attacker.name+" 对 "+c.name+" 使用【"+atkName+"】："+r.attack.effectText, "normal", "action", attacker.cid, { act: atkKind, power: atkName });
         }
+      }
+      if (r.isEffect && !r.attack.effectDamage) {
         if (r.attack.teleports) {completeAttack(attacker,r);return;}
         commitUndo();
         setPendingAttack(null);
@@ -4606,7 +4608,7 @@ export default function App() {
         return;
       }
 
-      for (const t of r.targets) {
+      if (!r.isEffect) for (const t of r.targets) {
         const c = combatants.find((x) => x.cid === t.cid);
         if (!c) continue;
         // 多重攻击：逐段独立日志（命中段合计伤害由后续统一结算）
@@ -4744,10 +4746,10 @@ export default function App() {
         const before=combatants.find(c=>c.cid===h.c.cid);
         if (before) events.push(...damageResponseEvents(before,h.c,round,h.result.actual,attacker.cid));
       }
-      for (const t of r.targets) if (t.hit && !isObjectCid(t.cid))
+      if (!r.isEffect) for (const t of r.targets) if (t.hit && !isObjectCid(t.cid))
         events.push(hitEvent(t.cid,attacker.cid,round,r.attack.range));
       const beforeAura=changed.get(attacker.cid)??attacker;
-      if (!settings.manualMode && settings.auto.trigger.aura && r.targets.length) {
+      if (!r.isEffect && !settings.manualMode && settings.auto.trigger.aura && r.targets.length) {
         const view=checkCombatants.find(c=>c.cid===attacker.cid)??attacker;
         for (const t of r.targets) {
           const target=combatants.find(c=>c.cid===t.cid);
@@ -4780,7 +4782,7 @@ export default function App() {
       for (const h of outcomes) {
         // 阶段 0 重构：命中伤害文案（含吸收/掷骰注记、伤势推导）由纯函数算出（battle/resolve.hitDamageLogText）
         // B1/B4：附上修正链（裸伤害→类型→抗力/易伤→虚弱/虚体→实扣）与临时生命吸收量
-        const type=h.t.segments?.find(s=>s.damage>0)?.damageType ?? r.attack.damageType;
+        const type=h.t.segments?.find(s=>s.damage>0)?.damageType ?? h.t.damageType ?? r.attack.damageType;
         const dmgTypeLabel = type ? DAMAGE_TYPE_LABEL[type as DamageType] ?? type : "";
         pushTurnLog(
           hitDamageLogText(h.c.rosterHidden ? "隐藏单位" : h.t.name, h.result.actual, h.result.absorbed, h.c, extra.includes(h.t)?[]:h.t.segments?.flatMap(s=>s.damageParts) ?? r.damageParts, {
@@ -4807,11 +4809,12 @@ export default function App() {
       }
       // 批 7：被命中反应检测——伤害结算后，对每个命中且存活的 victim 检测其 immediate「被命中」威能；
       // 有则挂 reaction 结算条（复用借机结算条机制），DM 应用/跳过后再继续尾部（commitUndo / 效果挂载）
+      if (r.isEffect) {completeAttack(attacker,r);return;}
       if (record && settings.auto.trigger.oppDetect) {
         // 阶段 0 重构：被命中反应收集由纯函数算出（battle/resolve.collectHitReactions），仅统计存活命中者
         // P0-4：失手半伤不算「被命中」，不触发被命中反应
         const reactions = filterTriggersByEconomy(
-          collectHitReactions(hurt.filter((h) => h.t.hit), (c) => hitReactionDetect(c, attacker, { combatants, cols: mapCols, rows: mapRows, obstacles })),
+          collectHitReactions(hurt.filter((h) => h.t.hit && !extra.includes(h.t)), (c) => hitReactionDetect(c, attacker, { combatants, cols: mapCols, rows: mapRows, obstacles })),
           "immediate",
         ).filter(p=>!pendingAttack.responses?.some(x=>x.cid===p.enemyCid && x.slot==="immediate"));
         if (reactions.length > 0) {
@@ -5208,6 +5211,12 @@ export default function App() {
       }
       const at=liveMoment.current;
       if(!at || liveOA.current || resumePower.current || r.attack.key!==pendingAttack.attack.key)return;
+      if (r.attack.effectDamage && (r.targets.length!==1 ||
+          !validDamageTarget(r.attack,attacker,combatants.find(c=>c.cid===r.targets[0].cid),obstacles))) {
+        pushLog("效果伤害需要射程内的有效目标，请核对卡面和擒抱来源，未扣费。","warn");
+        setPendingAttack(null);
+        return;
+      }
       if (r.attack.teleports) {
         const target=combatants.find(c=>c.cid===r.targets[0]?.cid);
         if (!target?.pos || target.cid===attacker.cid || isDead(target) || r.targets.length!==1 ||

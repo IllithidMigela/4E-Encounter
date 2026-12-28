@@ -9,7 +9,7 @@ export function damagePackets(t:TargetResolution, target: Pick<Combatant, "tier"
   if(t.hit && t.additionalDamage && !t.segments) {
     const {additionalDamage:extra,...base}=t;
     return [{...base,damageTotal:t.damageTotal-extra.value},
-      {...base,damageType:extra.type,damageTotal:extra.value}].filter(p=>p.damageTotal>0);
+      ...(extra.parts??[extra]).map(p=>({...base,damageType:p.type,damageTotal:p.value}))].filter(p=>p.damageTotal>0);
   }
   if(!t.segments?.length || !t.segments.every(s=>s.fullDamage!==undefined))return [t];
   return t.segments.flatMap(s=>{

@@ -2,6 +2,99 @@ import {parseDiceExpr} from "./dice.ts";
 import {DAMAGE_TYPE_ZH,type AttackOption,type ConditionKey,type DefenseKey} from "./types.ts";
 
 const amount=/(\d+d\d+(?:[+-]\d+)?|\d+)(?![\d格])/;
+const direct=new RegExp("^"+amount.source+/(?:点|的)?([\u4e00-\u9fa5]{0,3}?)伤害/.source);
+
+function damageWord(word:string) {
+  return word==="寒冷"?"cold":word==="黯蚀"?"necrotic":DAMAGE_TYPE_ZH[word];
+}
+
+function damageClause(text:string) {
+  const m=direct.exec(text);
+  if (!m || !parseDiceExpr(m[1])) return;
+  const type=damageWord(m[2]);
+  if (m[2] && !type) return;
+  return {expr:m[1],type,rest:text.slice(m[0].length)};
+}
+
+function review(p:AttackOption,reason:string,raw:string) {
+  const notes=p.unparsed??=[];
+  const compact=(s:string)=>s.replace(/\s/g,"").replace(/[。；]$/,"");
+  if (!notes.some(s=>compact(s).includes(compact(raw)))) notes.push("【"+reason+"】"+raw);
+  if (p.coverage==="fully") p.coverage="partial";
+}
+
+/** 无检定只接受明确的单目标射程和第一句直接伤害。后续条件、资源损失独立裁决。 */
+function readEffectDamage(p:AttackOption,owner:string) {
+  if (!p.effect || p.hit || p.attackVar || p.trigger || p.usageReview || p.multiRefs || p.grant ||
+      !["standard","minor","free","move"].includes(p.kind)) return;
+  const m=/^((?:近战|远程|射程)\d+)（(一个(?:被该([^（）]+?)擒抱的)?生物)）。目标受到(.+)$/.exec(p.effect.replace(/\s/g,""));
+  if (!m || (m[3] && !owner.replace(/\s/g,"").includes(m[3]))) return;
+  const base=damageClause(m[4]);
+  if (!base || !/^(?:。|$|并失去)/.test(base.rest)) return;
+  p.range=m[1];
+  p.target=m[2];
+  p.effectDamage=m[3]?"grabbedBySource":"target";
+  p.damageExpr=base.expr;
+  p.damageType=base.type;
+  const loss=/^并失去[^。；]+/.exec(base.rest);
+  if (loss) review(p,"需 DM 扣除资源",loss[0]);
+}
+
+/** 同一命中栏先绑定紧邻数值的类型。重击、条件换骰和同骰多类型仍由各自的整句规则处理。 */
+export function readDirectDamage(p:AttackOption,owner:string) {
+  if (p.attack===null) return readEffectDamage(p,owner);
+  if (!p.hit || p.multiRefs || p.second || p.damageReplacement || p.critExpr || p.criticalReview ||
+      p.additionalDamage || p.damageType?.includes("+") || p.segmentOptions) return;
+  const hit=p.hit.replace(/\s/g,"");
+  const base=damageClause(hit.replace(/^目标受到/,""));
+  if (!base || /^(?:或|（若|（如果)|否则/.test(base.rest.split("。")[0])) return;
+  p.damageExpr=base.expr;
+  p.damageType=base.type;
+  let rest=base.rest;
+  const join=/^[，,]?(?:以及|并加上|加上|和|加)(?=\d)/;
+  for (let plus=join.exec(rest);plus;plus=join.exec(rest)) {
+    const extra=damageClause(rest.slice(plus[0].length));
+    if (!extra?.type || (!join.test(extra.rest) && !/^(?:[。，；,]|$)/.test(extra.rest)) || /重击|暴击/.test(hit)) {
+      if (!/^\d+点?持续/.test(rest.slice(plus[0].length))) review(p,"需核对附伤类型和条件",rest);
+      break;
+    }
+    const part={expr:extra.expr,type:extra.type};
+    const previous:AttackOption["additionalDamage"]=p.additionalDamage;
+    if (previous) (previous.more??=[]).push(part);
+    else p.additionalDamage=part;
+    rest=extra.rest;
+  }
+  const per=/^[，,]爆发内每有一[个名]生物(?:再)?造成(\d+)点额外([^，。；]+?)伤害(?=。|$)/.exec(rest);
+  if (per && !p.multiHits && /^区域\d+爆发\d+$/.test(p.range.replace(/\s/g,"")) &&
+      base.type && damageWord(per[2])===base.type && Number.isSafeInteger(+per[1]) && +per[1]>0)
+    p.damagePerCreature=+per[1];
+  const all=/(?:^|[。；])(?:此外，)?邻接目标的(?:每个|所有)目标的(盟友|敌人)都受到([^。；]+)。?$/.exec(rest);
+  if (all && !p.multiHits && /^(?:近战|射程|远程)/.test(p.range) && /^(?:一个生物|一个敌人|触发的敌人)$/.test(p.target)) {
+    const extra=damageClause(all[2]);
+    if (extra && !extra.rest && /^\d+$/.test(extra.expr) && +extra.expr>0)
+      p.otherDamage={origin:"target",relativeTo:"target",relation:all[1]==="盟友"?"ally":"enemy",
+        distance:1,all:true,value:+extra.expr,type:extra.type};
+  }
+}
+
+/** 最后复核两栏，状态、伤害关键词和另一栏的骰式均不能代替伤害执行字段。 */
+export function reviewDamageText(p:AttackOption) {
+  for (const [raw,when] of [[p.hit,"hit"],[p.effect,undefined]] as const) {
+    if (!raw?.includes("伤害")) continue;
+    const direct=when ? p.damageExpr && !p.effectDamage : p.effectDamage && p.damageExpr;
+    const structured=p.effectSpecs?.some(s=>s.when===when &&
+      (s.kind==="ongoing" || s.kind==="auraDamage" || s.kind==="auraOngoing" || s.kind==="removeFromPlay" && s.removal?.damage));
+    if (!direct && !structured && !p.segmentOptions?.some(o=>o.stats?.damageExpr))
+      review(p,"缺少伤害数值、目标或时点",raw);
+    for (const clause of raw.split(/[，,。；]/)) {
+      if (!clause.includes("伤害")) continue;
+      if (/每有.+伤害/.test(clause) && !p.damagePerCreature)
+        review(p,"需核对范围内生物计数及附伤类型",clause);
+      if (/邻接.+(?:每个|所有).+受到.*伤害/.test(clause) && !p.otherDamage)
+        review(p,"需核对邻接范围、阵营和受伤目标",clause);
+    }
+  }
+}
 const critical=new RegExp(/(?:重击|暴击)(?:时|上的)?，?则?(?:该伤害为|该攻击改为造成|为)?/.source+amount.source);
 const suffix=new RegExp("或"+amount.source+"伤害，?如果[^，。；]{1,15}重击");
 

@@ -1,6 +1,8 @@
 import ManualAttack,{ResponseList,tokenName} from "./battle/ManualAttack";
 import {loadPowers,responseOptions,responseUnavailable,type PowerBook,type ResponsePick} from "./battle/manualResponses";
 import {bonusExpression,chooseHitDamage,type HitContext} from "./battle/hitState";
+import {burstDamageBonus,damageOnlyTarget} from "./battle/monsterAttack";
+import {riderKey} from "./rollBranches";
 import {damagePackets,sumDamage} from "./battle/damagePackets";
 import { areaDamageBonus, damageRoll, type DamagePreview, referencedPlan, withSegmentDamage, submittedParts, initialAttackBonus, riderRoll, hitDamageTotal } from "./attackDamagePreview";
 import {assignedSlots, segmentDice, splitSlots, planAttack, type PlannedAttack, type SegStats} from "./attackPlan";
@@ -319,6 +321,8 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
 
   const workingAttack = attack;
   const isEffect = workingAttack.attack === null && !workingAttack.attackVar;
+  const hasEffectDamage=isEffect && !!workingAttack.effectDamage;
+  const burstBonus=useMemo(()=>burstDamageBonus(workingAttack,battlefield),[workingAttack,battlefield]);
   const independentDmg = rangeType === "melee" || rangeType === "ranged" || rangeType === "none";
 
   // 多重攻击段数（条件多重：仅当威能只以一个生物为目标时触发）
@@ -371,7 +375,10 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
   // 打开即掷骰（自动）：每个目标独立掷一次 d20；多重攻击逐段预掷
   useEffect(() => {
     setChecked(new Set(attack.recipients?[]:targets.map((c) => c.cid)));
-    if (isEffect) return;
+    if (isEffect) {
+      if (hasEffectDamage) setDmgText(workingAttack.damageExpr);
+      return;
+    }
     setDmgText(review?.damageExpr??workingAttack.damageExpr);
     const initialFace=(key:string)=>A.roll ? book.read(key,"1d20")?.total : book.current(key)?.total;
     const r: Record<string, TargetRoll> = {};
@@ -411,7 +418,8 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
   const halfOnMiss = attack.halfDamageOnMiss === true;
   // 单个目标的命中判定（d20 可由 DM 编辑/覆盖）；多重攻击逐段独立判定
   const targetResults: TargetResolution[] = useMemo(() => {
-    if (isEffect) return [];
+    if (isEffect) return workingAttack.effectDamage
+      ? targets.filter(c=>checked.has(c.cid)).map(c=>damageOnlyTarget(c,0)) : [];
     return targets
       .filter((c) => checked.has(c.cid))
       .map((c, ti) => {
@@ -537,10 +545,11 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
     return out;
   },[text,workingAttack,damageTargets,targets,segPlan,attacker,battlefield,rulings,halfOnMiss,byTarget]);
   const pendingDamage=[...choices.values()].some(c=>!c.expr);
+  const autoDamage = A.damage && burstBonus!==undefined && !!parseDiceExpr(text);
 
   // 自动掷伤害（auto.damage 开启时）
   useLayoutEffect(() => {
-    if (pendingDamage || isEffect || !A.damage || !text || !parseDiceExpr(text) || damageTargets.length === 0) {
+    if (pendingDamage || !autoDamage || damageTargets.length === 0) {
       setDmgRolls(null);
       setSegDmg({});
       return;
@@ -560,8 +569,8 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
           byT[t.cid][sg.n-1] = damageRoll({...plan,damageExpr},sg.crit,
             value=>book.read(rollKey(t.cid,sg.crit,sg.n),value));
           const extra=sg.hit && riderRoll(plan,sg.crit,false,
-            value=>book.read(JSON.stringify(["附加伤害",t.cid,sg.n]),value)?.total);
-          if (extra && extra.type) byT[t.cid][sg.n-1].additionalDamage={type:extra.type,value:extra.value};
+            (value,index)=>book.read(riderKey(t.cid,sg.n,index),value)?.total);
+          if (extra && extra.type) byT[t.cid][sg.n-1].additionalDamage={...extra,type:extra.type};
         }
       }
       setDmgRolls(null);
@@ -577,25 +586,26 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       const roll=damageRoll({...workingAttack,damageExpr:base},t.crit,
         value=>book.read(rollKey(t.cid,t.crit),value));
       if(t.hit) riders[t.cid]=riderRoll(workingAttack,t.crit,!!flanking[t.cid],
-        expr=>book.read(JSON.stringify(["附加伤害",t.cid,1]),expr)?.total,
+        (expr,index)=>book.read(riderKey(t.cid,1,index),expr)?.total,
         text===workingAttack.damageExpr ? byTarget.find(row=>row.cid===t.cid)?.bonusExpr : undefined);
       if (independentDmg || t.crit) rollsById[t.cid]=roll;
       else shared=roll;
     }
     setDmgRolls({byTarget:rollsById,shared,riders});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [choices,pendingDamage,segHitKey, text, independentDmg, isEffect, dmgVer, A.damage, effHits, segPlan, halfOnMiss, damageTargets,flanking,byTarget]);
+  }, [choices,pendingDamage,segHitKey, text, independentDmg, isEffect, dmgVer, autoDamage, effHits, segPlan, halfOnMiss, damageTargets,flanking,byTarget]);
 
   /** 逐目标最终伤害（自动骰 / 手动输入；未命中=0，失手半伤=半数）。
    * B1：命中后在「骰值」上加入攻击者伤害骰修正（effectDmgMod），再交给目标侧管线。 */
-  const autoDamage = A.damage && !!parseDiceExpr(text);
   const previewTargets = useMemo(() => targetResults.map(t=>{
     if(!t.segments || !segPlan) {
       const extra=autoDamage && t.hit && dmgRolls?.riders[t.cid];
       const {combatAdvantage,bonusExpr}=byTarget.find(x=>x.cid===t.cid)!;
-      const damageReason=waiveDamage ? "选择不造成伤害" : t.hit && bonusExpr && text===attack.damageExpr
+      const damageReason=waiveDamage ? "选择不造成伤害" : t.hit && attack.damagePerCreature
+        ? burstBonus===undefined ? "缺少爆发中心，需手填含附伤总值" : "爆发内生物附伤 +"+burstBonus
+        : t.hit && bonusExpr && text===attack.damageExpr
         ? "条件附伤 "+bonusExpr+(extra?"（+"+extra.value+"）":"") : choices.get(damageKey(t.cid))?.reason;
-      return {...t,damageReason,combatAdvantage,fixedMiss:!t.hit && attack.fixedMissDamage!==undefined,...(extra && extra.type ? {additionalDamage:{value:extra.value,type:extra.type}} : {})};
+      return {...t,damageReason,combatAdvantage,fixedMiss:!t.hit && attack.fixedMissDamage!==undefined,...(extra && extra.type ? {additionalDamage:{...extra,type:extra.type}} : {})};
     }
     const effectDmgMod=byTarget.find(x=>x.cid===t.cid)!.stats.damage.delta;
     return {...t,combatAdvantage:byTarget.find(x=>x.cid===t.cid)?.parts.some(p=>p.key==="combatAdv"),segments:t.segments.map(s=>{
@@ -606,10 +616,10 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       return withSegmentDamage({...s,damageReason:choice?.reason},plan,halfOnMiss,autoDamage,effectDmgMod,
         segDmg[t.cid]?.[n], Number.isSafeInteger(raw) && raw>=0 ? raw : 0);
     })};
-  }),[choices,targetResults,segPlan,segDmg,segDmgManual,halfOnMiss,autoDamage,byTarget,dmgRolls,attack.fixedMissDamage,waiveDamage,text,attack.damageExpr]);
+  }),[choices,targetResults,segPlan,segDmg,segDmgManual,halfOnMiss,autoDamage,byTarget,dmgRolls,attack.fixedMissDamage,waiveDamage,text,attack.damageExpr,attack.damagePerCreature,burstBonus]);
   const dmgResults: Record<string, number> = useMemo(() => {
     const out: Record<string, number> = {};
-    if (isEffect || !text) return out;
+    if (!text) return out;
     // 表达式无法解析时退化为手动伤害，避免应用被卡死
 
     const manualOf = (cid: string): number => {
@@ -631,9 +641,9 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       const row=byTarget.find(x=>x.cid===t.cid)!;
       const expr=choices.get(damageKey(t.cid))?.expr;
       const delta=expr && !t.crit ? areaDamageBonus(workingAttack,expr) : 0;
-      const effectDmgMod=row.stats.damage.delta;
+      const effectDmgMod=isEffect ? 0 : row.stats.damage.delta;
       if (t.hit) {
-        const base=autoDamage ? baseOf(t)+effectDmgMod+row.damage : manualOf(t.cid);
+        const base=autoDamage ? baseOf(t)+effectDmgMod+row.damage+(burstBonus??0) : manualOf(t.cid);
         out[t.cid]=hitDamageTotal(workingAttack,waiveDamage,base+delta,autoDamage ? dmgRolls?.riders[t.cid]?.value : 0);
         continue;
       }
@@ -647,7 +657,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       out[t.cid] = 0;
     }
     return out;
-  }, [byTarget, isEffect, previewTargets, autoDamage, dmgManual, sharedManual, independentDmg, text, dmgRolls, damageTargets, segPlan, segDmg, segDmgManual, halfOnMiss, effectDmgMod, workingAttack,choices,waiveDamage]);
+  }, [byTarget, isEffect, previewTargets, autoDamage, dmgManual, sharedManual, independentDmg, text, dmgRolls, damageTargets, segPlan, segDmg, segDmgManual, halfOnMiss, effectDmgMod, workingAttack,choices,waiveDamage,burstBonus]);
 
   // 批 3 · 伤害修正：复用 engine.computeDamage 对每个命中/半伤目标做「类型→抗力/易伤/免疫→虚弱/虚体」结算，
   // 在结算条直接显示「裸伤害 → 实扣」；与 App 实际应用共用同一函数与同一组参数（B1）。
@@ -658,7 +668,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
     for (const t of previewTargets) {
       const type = t.segments?.[0]?.damageType ?? workingAttack.damageType;
       const raw = dmgResults[t.cid] ?? 0;
-      const effectDmgMod=byTarget.find(x=>x.cid===t.cid)!.stats.damage.delta;
+      const effectDmgMod=isEffect ? 0 : byTarget.find(x=>x.cid===t.cid)!.stats.damage.delta;
       const applies = raw > 0 && (t.hit || halfOnMiss || t.fixedMiss);
       const target = targets.find((x) => x.cid === t.cid);
       if (!applies || !target) {
@@ -731,16 +741,20 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
   }
   function activeDamageKeys(cid?:string) {
     const keys=new Set<string>();
+    const includeRiders=(target:string,n:number,count=1)=>{
+      for (let i=0;i<count;i++) keys.add(riderKey(target,n,i));
+    };
     for(const t of damageTargets){
       if(cid && t.cid!==cid)continue;
       if(t.segments){
         for(const sg of t.segments) if(sg.hit || halfOnMiss) {
           keys.add(rollKey(t.cid,sg.crit,sg.n));
-          if (sg.hit && !sg.crit && segPlan?.[sg.n-1]?.additionalDamage) keys.add(JSON.stringify(["附加伤害",t.cid,sg.n]));
+          if (sg.hit && !sg.crit && segPlan?.[sg.n-1]?.additionalDamage)
+            includeRiders(t.cid,sg.n,segDmg[t.cid]?.[sg.n-1]?.additionalDamage?.parts?.length);
         }
       } else {
         keys.add(rollKey(t.cid,t.crit));
-        if(t.hit && !t.crit && dmgRolls?.riders[t.cid])keys.add(JSON.stringify(["附加伤害",t.cid,1]));
+        if(t.hit && !t.crit && dmgRolls?.riders[t.cid]) includeRiders(t.cid,1,dmgRolls.riders[t.cid]?.parts?.length);
       }
     }
     return [...keys].filter(key=>book.current(key)?.parts.length);
@@ -750,7 +764,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
     setDmgVer(v=>v+1);
   }
   const amounts=new Map<string,string>();
-  if(!isEffect && text && (!A.damage || !parseDiceExpr(text))){
+  if(text && !autoDamage){
     for(const t of damageTargets){
       if(t.segments){
         for(const sg of t.segments)if((sg.hit||halfOnMiss) && segPlan?.[sg.n-1]?.damageExpr)
@@ -768,7 +782,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
   });
   const apply = () => {
     if(incomplete)return;
-    if (isEffect) {
+    if (isEffect && !hasEffectDamage) {
       const effTargets = targets.filter((c) => checked.has(c.cid));
       onResolve({
         attack:originalAttack,
@@ -809,7 +823,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
     });
     onResolve({
       attack:originalAttack,
-      d20: res[0]?.roll ?? null,
+      d20: isEffect ? null : res[0]?.roll ?? null,
       adjustments:{modifiers:overrides,hits:hitOverride,segmentHits:segHitOverride,waiveDamage},
       dice: book.history().map(e=>({...e,actor:attacker.cid,power:attack.key,branch:replay?.id??review?.dice?.[0]?.branch,choice:replay?"correct":review?.dice?.[0]?.choice})),
       attackBonus: bonus,
@@ -820,7 +834,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       damageParts: autoDamage ? submittedParts(res,independentDmg,halfOnMiss,dmgRolls) : [],
       damageExpr: text,
       rangeText,
-      isEffect: false,
+      isEffect,
     });
   };
 
@@ -866,8 +880,8 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
   const dmgInvalid = !isEffect && dmgText.trim() !== "" && !parseDiceExpr(dmgText.trim());
   // 表达式无法解析：自动展开抽屉，展示手动伤害输入，避免应用被卡死
   useEffect(() => {
-    if (dmgInvalid) setDrawerOpen(true);
-  }, [dmgInvalid]);
+    if (dmgInvalid || burstBonus===undefined) setDrawerOpen(true);
+  }, [dmgInvalid,burstBonus]);
   const settleTone = isEffect ? "effect" : anyCrit ? "crit" : allHit ? "hit" : anyHit ? "mixed" : targetResults.length === 0 ? "none" : "miss";
   const summary = effectSummary(attack);
   const barTone = settleTone;
@@ -986,6 +1000,12 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
         {isEffect && (
           <div className="es-settle-effect">
             <div className="es-settle-effect-title">对 {effCount} 个目标应用效果</div>
+            {hasEffectDamage && targetResults.map(t=><div key={t.cid}>
+              {!attacker.rosterHidden && text+" · "}{autoDamage ? <DmgCell eff={effDamage[t.cid]} half={false}/> :
+                <label>手填伤害 <input type="number" min={0} value={dmgManual[t.cid]??""}
+                  onChange={e=>setDmgManual({...dmgManual,[t.cid]:e.target.value})}/></label>}
+            </div>)}
+            {hasEffectDamage && !attacker.rosterHidden && attack.unparsed?.map((s,i)=><div key={i}>DM 核对 · {s}</div>)}
             {attack.recipients && targets.map(c=><label key={c.cid}>
               <input type="checkbox" checked={checked.has(c.cid)}
                 disabled={!checked.has(c.cid) && effCount>=attack.recipients!.max}
@@ -1028,7 +1048,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
                     <span className="es-settle-row-name">{t.name}</span>
                     {t.segments && <span className="es-settle-multi">×{t.segments.length}</span>}
                     {!attacker.rosterHidden && resolvedExpr && <span className="es-settle-shared">{resolvedExpr}</span>}
-                    {!attacker.rosterHidden && t.hit && attack.bonusDamage && t.damageReason && <span>{t.damageReason}</span>}
+                    {!attacker.rosterHidden && t.hit && (attack.bonusDamage || attack.damagePerCreature) && t.damageReason && <span>{t.damageReason}</span>}
                     {shared && !t.segments && <span className="es-settle-shared">共享</span>}
                     {t.segments ? (
                       <>
@@ -1233,7 +1253,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
             <button
               className="es-settle-apply"
               onClick={apply}
-              disabled={isEffect ? effCount === 0 : incomplete || targetResults.length === 0}
+              disabled={isEffect ? effCount === 0 || hasEffectDamage && (incomplete || !text) : incomplete || targetResults.length === 0}
             >
               {isEffect
                 ? effCount === 0
@@ -1312,7 +1332,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
                     <button className="es-settle-reroll" onClick={() => rerollDamage()}>重掷全部伤害</button>
                   )}
                 </div>
-                {(!A.damage || dmgInvalid) && damageTargets.some(t=>!t.segments) && (
+                {!autoDamage && damageTargets.some(t=>!t.segments) && (
                   independentDmg ? (
                     <div className="es-settle-drawer-dmg es-settle-manual-dmg">
                       {damageTargets.filter(t=>!t.segments).map((ht) => (
@@ -1331,7 +1351,8 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
                   ) : (
                     <div className="es-settle-drawer-dmg">
                       <input value={sharedManual} onChange={(e) => setSharedManual(e.target.value)} placeholder="手动伤害值" />
-                      <span className="es-crit-hint">{dmgInvalid ? "表达式无法解析，请填写伤害值" : "已关闭自动掷伤害：请在行内/此处填写伤害"}</span>
+                      <span className="es-crit-hint">{burstBonus===undefined ? "缺少爆发中心，请填写包含附伤的伤害总值" :
+                        dmgInvalid ? "表达式无法解析，请填写伤害值" : "已关闭自动掷伤害：请在行内/此处填写伤害"}</span>
                     </div>
                   )
                 )}

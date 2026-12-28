@@ -58,13 +58,19 @@ export function replayableAttack(branches:RollBranch[],round:number,actor:string
   }
 }
 
+/** 第一份沿用旧键。后续附伤即使骰式相同，也要能各自重掷和恢复。 */
+export function riderKey(cid:string,n:number,index:number){
+  return JSON.stringify(index ? ["附加伤害",cid,n,index] : ["附加伤害",cid,n]);
+}
+
 export function recoverAttack(events:RollEvent[]){
   if(!events.length)throw Error("无攻击骰记录");
   for(const e of events){
     const key=JSON.parse(e.key);
     if(e.actor!==events[0].actor || e.power!==events[0].power || e.reactionKey ||
       !Array.isArray(key) || !(key.length===1 && ["共享伤害","共享重击伤害"].includes(key[0]) ||
-      key.length===3 && ["攻击","伤害","重击伤害","附加伤害"].includes(key[0]) && typeof key[1]==="string" &&
+      (key.length===3 && ["攻击","伤害","重击伤害","附加伤害"].includes(key[0]) ||
+        key.length===4 && key[0]==="附加伤害" && Number.isSafeInteger(key[3]) && key[3]>0) && typeof key[1]==="string" &&
       key[1].length>0 && Number.isSafeInteger(key[2]) && key[2]>0))
       throw Error("攻击骰标识无效");
   }

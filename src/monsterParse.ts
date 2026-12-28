@@ -13,7 +13,7 @@ import { bindReferences, readReferences } from "./monsterReference.ts";
 import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
 import { bindAttackResponses } from "./battle/readAttackResponse.ts";
 import { readCombinedDamage, readDamageChoice } from "./monsterChoice.ts";
-import { readCritical } from "./monsterDamage.ts";
+import { readCritical, readDirectDamage, reviewDamageText } from "./monsterDamage.ts";
 import { readGrant } from "./monsterGrant.ts";
 import { readDirections } from "./monsterDirection.ts";
 import { reviewMonsterCoverage } from "./monsterCoverage.ts";
@@ -1958,6 +1958,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
     readMonsterForm(power,entry.name);
     const choice=readDamageChoice(power,entry.name);
     reviewBranches(power,entry.name,choice);
+    readDirectDamage(power,entry.name);
     // 仅将整句解析成功、确有替代值的灵气交给已有的条件替换复核入口。
     const aura=power.kind==="aura" && power.coverage==="fully" && power.effectText.includes("重伤") &&
       readAura(power,entry.name);
@@ -1965,6 +1966,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       "amount" in r.effect && (r.effect.ownerBloodiedValue!=null || r.effect.targetBloodiedValue!=null));
     reviewMonsterCoverage(power,power.attackRoll,matched ? power.effectText.replace(/\s/g,"") : choice);
     readRemoval(power,entry.name,CONDITION_ZH);
+    reviewDamageText(power);
   }
   const regen = cardRegeneration(stats.attacks);
   if (regen) stats.regeneration = regen;

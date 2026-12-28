@@ -1,4 +1,7 @@
-import {isDead,losBlocked,sameTeam,tokenDistance} from "../engine";
+import {isDead,losBlocked,parseRange,sameTeam,tokenDistance} from "../engine";
+import {effectLine} from "./effectLine";
+import type {HitContext} from "./hitState";
+import {recheckAttack} from "./recheckAttack";
 import {planAttack,validCount} from "../attackPlan";
 import {currentForm} from "./form";
 import {isObjectCid,type AttackOption,type Combatant,type TargetResolution} from "../types";
@@ -70,7 +73,32 @@ export function legalPush(source:Combatant|undefined,mover:Combatant,to:{x:numbe
   return true;
 }
 
-/** 另选目标只进入伤害管线，不向原攻击添加命中、重击、附效或反应目标。 */
+/** 按爆发中心点名，每个生物只计一次，命中与否和面板勾选不改变计数。 */
+export function burstDamageBonus(power:AttackOption,ctx?:HitContext) {
+  if (!power.damagePerCreature) return 0;
+  const range=parseRange(power.range);
+  if (!ctx?.anchor || range.type!=="area" || range.areaKind!=="burst" || range.areaSize===undefined) return;
+  const {anchor}=ctx;
+  const radius=range.areaSize;
+  return power.damagePerCreature*ctx.combatants.filter(c=>c.pos && !c.removal && !isDead(c) && !isObjectCid(c.cid) &&
+    tokenDistance(anchor,1,c.pos,c.size)<=radius && effectLine(anchor,c.pos,ctx.obstacles,1,c.size)).length;
+}
+
+export function validDamageTarget(power:AttackOption,actor:Combatant,target:Combatant|undefined,walls:Set<string>) {
+  if (!target || target.cid===actor.cid || isObjectCid(target.cid) || isDead(target) || target.removal ||
+      recheckAttack(power.range,actor,target,walls)) return false;
+  if (power.effectDamage==="target") return true;
+  const grab=target.condUntil?.grabbed;
+  return power.effectDamage==="grabbedBySource" && target.conditions.includes("grabbed") && !!grab &&
+    [grab,...grab.parallel??[]].some(d=>d.appliedBy===actor.cid);
+}
+
+/** 只进入伤害管线，不向原攻击添加命中、重击、附效或反应目标。 */
+export function damageOnlyTarget(c:Combatant,value:number):TargetResolution {
+  return {cid:c.cid,name:c.name,damageTotal:value,hit:true,crit:false,fumble:false,
+    roll:0,attackBonus:0,modTotal:0,total:0,defense:0,defenseLabel:"无检定"};
+}
+
 export function otherDamageTargets(power:AttackOption,actor:Combatant,targets:TargetResolution[],
   units:Combatant[],walls:Set<string>,pick:(choices:Combatant[],value:number)=>string|undefined):TargetResolution[] {
   const rule=power.otherDamage,primary=targets[0];
@@ -78,15 +106,15 @@ export function otherDamageTargets(power:AttackOption,actor:Combatant,targets:Ta
       !Number.isSafeInteger(rule.value) || rule.value<=0) return [];
   const field=new Map(units.map(c=>[c.cid,c]));
   const origin=rule.origin==="actor"?actor:field.get(primary.cid);
-  if (!origin?.pos) return [];
-  const choices=units.filter(c=>c.cid!==actor.cid && c.cid!==primary.cid && c.pos && c.hp>0 &&
-    !isDead(c) && !isObjectCid(c.cid) && sameTeam(actor,c,field)===(rule.relation==="ally") &&
+  const reference=rule.relativeTo==="target"?field.get(primary.cid):actor;
+  if (!origin?.pos || !reference) return [];
+  const choices=units.filter(c=>c.cid!==actor.cid && c.cid!==primary.cid && c.pos && !c.removal && (rule.all || c.hp>0) &&
+    !isDead(c) && !isObjectCid(c.cid) && sameTeam(reference,c,field)===(rule.relation==="ally") &&
     tokenDistance(origin.pos!,origin.size,c.pos,c.size)===rule.distance &&
     !losBlocked(origin.pos!,c.pos,walls,origin.size,c.size));
   if (!choices.length) return [];
-  const id=choices.length===1?choices[0].cid:pick(choices,rule.value);
-  const selected=choices.find(c=>c.cid===id);
-  if (!selected) return [];
-  return [{cid:selected.cid,name:selected.name,damageTotal:rule.value,hit:true,crit:false,fumble:false,
-    roll:0,attackBonus:0,modTotal:0,total:0,defense:0,defenseLabel:"无检定"}];
+  const id=rule.all || choices.length===1 ? choices[0].cid : pick(choices,rule.value);
+  return choices.filter(c=>rule.all || c.cid===id).map(c=>({
+    ...damageOnlyTarget(c,rule.value),damageType:rule.type??"untyped"
+  }));
 }

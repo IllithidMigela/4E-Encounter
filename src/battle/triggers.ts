@@ -278,7 +278,7 @@ export function settleOABatch(
     const raw = hit && exprValid ? Math.max(0,rolled+stats.damage.delta) : rolled;
     const extra=hit && !choice?.coverage && riderRoll(p.power,crit,false,expr=>roll.damage(expr));
     const packets=[{raw,damageType:p.power.damageType}];
-    if (extra) packets.push({raw:extra.value,damageType:extra.type});
+    if (extra) for (const part of extra.parts??[extra]) packets.push({raw:part.value,damageType:part.type});
     const damage=packets.reduce((sum,part)=>part.raw<=0 ? sum : sum+computeDamage(target,part.raw,
       {noMod:ctx.noDamageMods,type:part.damageType,weakened:enemy.conditions.includes("weakened")}).actual,0);
     results.push({

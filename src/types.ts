@@ -522,8 +522,13 @@ export interface AttackOption {
   targetZone?: {fog:"light"; radius:number};
   fixedMissDamage?: number;
   criticalReview?: string;
-  /** 命中后另选一个生物，只结算伤害。 */
-  otherDamage?: {origin:"actor"|"target"; relation:"enemy"|"ally"; distance:number; value:number};
+  /** 距离和阵营可分别指定参照者。旧卡默认按施放者阵营另选一个生物。 */
+  otherDamage?: {origin:"actor"|"target"; relation:"enemy"|"ally"; relativeTo?:"actor"|"target";
+    all?:boolean; distance:number; value:number; type?:DamageType};
+  /** 爆发内按生物数增加同类型命中伤害，合并后只减免一次。 */
+  damagePerCreature?: number;
+  /** 无攻击骰的单目标直接伤害，使用 damageExpr 和 damageType。 */
+  effectDamage?: "target"|"grabbedBySource";
   conditionalBasic?: {advAttack:number;advDamage:number;bloodiedDamage:number};
   key: string;
   name: string;
@@ -542,7 +547,7 @@ export interface AttackOption {
   /** 怪物显式重击骰式替换普通伤害。旧存档未指定掷骰时沿用最大值。 */
   critExpr?: string;
   rollCritical?: boolean;
-  additionalDamage?: {expr:string;type:DamageType;critical?:number};
+  additionalDamage?: {expr:string;type:DamageType;critical?:number;more?:{expr:string;type:DamageType}[]};
   flankingDamage?: string;
   bloodiedAttack?: number;
   criticalFrom?: number;
@@ -1081,7 +1086,8 @@ export interface TargetResolution {
   combatAdvantage?: boolean;
   fixedMiss?: boolean;
   damageReason?: string;
-  additionalDamage?: {value:number;type:DamageType};
+  /** value 是附伤合计。多份附伤保留各自的实掷值，单份兼容旧记录。 */
+  additionalDamage?: {value:number;type:DamageType;parts?:{value:number;type:DamageType}[]};
   damageType?: string;
   cid: string;
   name: string;

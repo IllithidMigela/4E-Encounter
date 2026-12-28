@@ -25,12 +25,20 @@ export function areaDamageBonus(power:AttackOption,expr:string) {
 }
 
 export function riderRoll(power:Pick<AttackOption,"additionalDamage"|"flankingDamage">,crit:boolean,flanking:boolean,
-  read:(expr:string)=>number|undefined,bonus?:string) {
+  read:(expr:string,index:number)=>number|undefined,bonus?:string) {
   const extra=power.additionalDamage;
   const expr=extra?.expr ?? bonus ?? (flanking ? power.flankingDamage : undefined);
   if (!expr) return;
-  const value=crit ? extra?.critical??maxDamage(expr) : read(expr);
-  if (value===undefined) throw Error("无法解析附加伤害骰式");
+  function roll(e:string,index:number) {
+    const value=crit ? maxDamage(e) : read(e,index);
+    if (value===undefined) throw Error("无法解析附加伤害骰式");
+    return value;
+  }
+  const value=crit && extra?.critical!==undefined ? extra.critical : roll(expr,0);
+  if (extra?.more?.length) {
+    const parts=[{value,type:extra.type},...extra.more.map((p,i)=>({value:roll(p.expr,i+1),type:p.type}))];
+    return {value:parts.reduce((n,p)=>n+p.value,0),type:extra.type,parts};
+  }
   // 无类型夹击伤害与原伤害相加，只结算一次减免。
   return {value,type:extra?.type};
 }
