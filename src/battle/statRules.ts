@@ -112,6 +112,13 @@ export function readStatRule(raw:string, owner:string, range:string):StatRule | 
 export type AuraReference = {book:string; bookMatched:boolean; id:string; powers?:{name:string;text:string}[]};
 export function completeAuraRange(rule:StatRule, name:string, raw:string, references:AuraReference[]) {
   if (!rule.aura || rule.target.distance!==null) return;
+  const match=uniqueAuraRange(name,raw,references);
+  if (match) {
+    rule.target.distance=match.radius;
+    rule.evidence=match.text;
+  }
+}
+export function uniqueAuraRange(name:string, raw:string, references:AuraReference[]) {
   const compact=(s:string)=>s.replace(/\s/g,"");
   const matches=references.flatMap(ref=>ref.powers ?? []).filter(p=>p.name===name).flatMap(p=>{
     const text=compact(p.text);
@@ -119,8 +126,5 @@ export function completeAuraRange(rule:StatRule, name:string, raw:string, refere
     const m=/^(?:灵气|光环)([1-9]\d*)[；;](.+)$/.exec(text.slice(compact(name).length));
     return m && m[2]===compact(raw) ? [{radius:+m[1],text:p.text}] : [];
   });
-  if (matches.length===1) {
-    rule.target.distance=matches[0].radius;
-    rule.evidence=matches[0].text;
-  }
+  if (matches.length===1) return matches[0];
 }

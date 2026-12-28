@@ -10,13 +10,14 @@ export type AuraAmount = {
 };
 type AuraCondition = {
   inside:true; without?:ConditionKey; creature?:"活体"|"不死"|"构装"|"植物";
+  hitOwner?:"melee";
   minLevel?:number; maxLevel?:number;
   ownerBloodied?:boolean; targetBloodied?:boolean; families?:string[];
 };
 export type AuraStatus = {
   kind: "condition";
   status: ConditionKey | "grantCA";
-  duration: "inside" | "ownerStart" | "ownerEnd" | "targetStart" | "targetEnd";
+  duration: "inside" | "ownerStart" | "ownerEnd" | "targetStart" | "targetEnd" | "save";
 };
 type AuraEffect =
   | AuraStatus
@@ -36,6 +37,7 @@ type AuraRule = {
   raw: string;
 };
 export type AuraSpec = AuraRule & { additional?: AuraRule[] };
+export type AuraDamage = Pick<AuraRule,"events"|"condition"|"target"> & Omit<AuraAmount,"kind">;
 type AuraReview = {mode:"manual";event:AuraEvent;raw:string;reason?:string;condition?:AuraCondition;
   target?:AuraRule["target"];targetAttack?:boolean};
 type AuraReading = AuraSpec | AuraReview | {mode:"phase";specs:EffectSpec[]};
@@ -257,7 +259,9 @@ function opponentBonus(text:string,owner:string,raw:string):AuraRule|undefined {
       opponentBloodied:true,value:+bonus[2],damageValue:bonus[3] ? +bonus[3] : undefined}};
 }
 
-function bloodiedClause(text:string,owner:string,raw:string):AuraRule[]|AuraReview|undefined {
+const attackInAura=/^(?:任何|所有)?在(?:该|此)?灵气内(?:进行攻击|以近战攻击命中(该[^，,。；]+?))的(敌人|盟友|生物)(.+)$/;
+
+function amountClause(text:string,owner:string,raw:string):AuraRule[]|AuraReview|undefined {
   const condition:AuraCondition={inside:true};
   const gate=/^在([^，,。；]+?)(?:处于)?(非)?重伤(?:期间|时|的时候)[，,]/.exec(text);
   if (gate) {
@@ -289,15 +293,23 @@ function bloodiedClause(text:string,owner:string,raw:string):AuraRule[]|AuraRevi
     if (families) condition.families=families.split(/[、或]/);
     text=lead+(relation??"生物")+body;
   }
-  const attack=/^(?:任何|所有)?在该灵气内进行攻击的(敌人|盟友|生物)(.+)$/.exec(text);
+  const attack=attackInAura.exec(text);
   const crossing=/^(?:任何|所有)?(该.+?)的灵气内的进入重伤的(敌人|盟友|生物)(.+)$/.exec(text);
   if (crossing && !auraOwner(crossing[1],owner)) return;
-  const timing=attack ? {events:["attack" as const],who:attack[1],body:attack[2]} :
+  const timing=attack ? {events:["attack" as const],who:attack[2],body:attack[3]} :
     crossing ? {events:["bloodied" as const],who:crossing[2],body:crossing[3]} : targetTiming(text);
   if (!timing) return;
   const subject=readSubject(timing.who,false);
-  const effect=readAmount(timing.body);
+  // 原文未写“持续”，只施加一次伤害。迟缓独立按豁免终止，保留“两者”供 DM 核对。
+  const slow=!attack && !crossing && !alt && timing.events.length===1 && timing.events[0]==="targetStart"
+    ? /^(.+伤害)且迟缓（豁免终止两者）$/.exec(timing.body) : null;
+  const effect=readAmount(slow?.[1] ?? timing.body);
   if (!subject || !effect || (attack && effect.kind!=="damage") || (crossing && effect.kind!=="ongoing")) return;
+  if (attack?.[1]) {
+    if (!auraOwner(attack[1],owner))
+      return review("attack",subject.target,"缺近战命中对象与灵气持有者的对应关系");
+    condition.hitOwner="melee";
+  }
   if (alt) {
     if (effect.kind==="heal") return;
     const short=/^([1-9]\d*)点$/.exec(alt[2]);
@@ -308,7 +320,28 @@ function bloodiedClause(text:string,owner:string,raw:string):AuraRule[]|AuraRevi
     else if (condition.ownerBloodied===undefined && auraOwner(alt[1],owner)) effect.ownerBloodiedValue=replacement.amount;
     else return;
   }
-  return [{mode:"auto",raw,events:timing.events,target:subject.target,condition:{...subject.condition,...condition},effect}];
+  const rule:AuraRule={mode:"auto",raw,events:timing.events,target:subject.target,condition:{...subject.condition,...condition},effect};
+  if (slow && effect.kind==="damage")
+    return [rule,{...rule,effect:{kind:"condition",status:"slowed",duration:"save"}}];
+  return [rule];
+}
+
+function parseAuraClause(text:string,owner:string,raw:string) {
+  if (text.includes("重伤") || attackInAura.test(text) || text.endsWith("且迟缓（豁免终止两者）"))
+    return amountClause(text,owner,raw);
+  return readClause(text,owner,raw);
+}
+
+/** 缺标题的分册仅从完整、单句的定值伤害认出灵气。这里不推断范围。 */
+export function readDamageAura(raw:string,owner:string):AuraSpec|AuraReview|undefined {
+  const text=raw.trim().replace(/^效果[:：]/,"").replace(/\s/g,"").replace(/[。.]$/,"");
+  if (!text.includes("灵气") || /[。；;]/.test(text)) return;
+  const rules=parseAuraClause(text,owner,raw);
+  if (!Array.isArray(rules))
+    return rules && rules!=="manual" && rules.event==="attack" ? rules : undefined;
+  if (rules[0]?.effect.kind!=="damage" || rules[0].events.includes("ownerStart") ||
+      !rules.slice(1).every(r=>r.effect.kind==="condition" && r.effect.duration==="save")) return;
+  return rules.length===1 ? rules[0] : {...rules[0],additional:rules.slice(1)};
 }
 
 /** 整项匹配。不得从一个可识别的数字或旧的描述性 buff 推测余下的限制。 */
@@ -328,15 +361,14 @@ export function readAura(power: AttackOption, ownerName: string): AuraReading {
     if (bonus) return bonus;
     const sight=clauses.length===2 && /^如果该敌人处于晕眩[，,]则它必须以一个自由动作对它最近的盟友进行一次基本攻击$/.test(clauses[1]);
     if (sight) {
-      const first=bloodiedClause(clauses[0],ownerName,raw);
+      const first=amountClause(clauses[0],ownerName,raw);
       if (first && !Array.isArray(first) && first.event==="targetEnd")
         return {...first,targetAttack:true,reason:first.reason+"，晕眩时另需裁决最近盟友与自由动作基本攻击"};
     }
   }
   const rules: AuraRule[] = [];
   for (const clause of clauses) {
-    const rule = clause.includes("重伤")
-      ? bloodiedClause(clause,ownerName,raw) : readClause(clause, ownerName, raw);
+    const rule=parseAuraClause(clause,ownerName,raw);
     if (rule && rule!=="manual" && !Array.isArray(rule)) return clauses.length===1 ? rule : manual;
     if (rule === "manual") return manual;
     if (!rule) {

@@ -6,8 +6,8 @@ import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey
 import { readRemoval } from "./monsterRemoval.ts";
 import { readMonsterForm } from "./monsterForm.ts";
 import { DAMAGE_TYPE_ZH } from "./types.ts";
-import { readAura, readAuraSize } from "./battle/auraSpec.ts";
-import { completeAuraRange, readStatRule, type AuraReference } from "./battle/statRules.ts";
+import { auraRules, readAura, readAuraSize, readDamageAura, type AuraSpec } from "./battle/auraSpec.ts";
+import { completeAuraRange, readStatRule, uniqueAuraRange, type AuraReference } from "./battle/statRules.ts";
 import { bindSegmentOptions } from "./monsterSegments.ts";
 import { bindReferences, readReferences } from "./monsterReference.ts";
 import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
@@ -1533,6 +1533,23 @@ export function cardRegeneration(attacks: AttackOption[]) {
   return Math.max(0, ...attacks.map(a => a.passiveRegen ?? 0)) || undefined;
 }
 
+function bindAuraReading(opt:AttackOption,reading:AuraSpec) {
+  const rules=auraRules(reading);
+  const notes:string[]=[];
+  if (reading.effect.kind==="damage" && rules.filter(r=>r.effect.kind==="damage").length===1) {
+    const {events,target,condition}=reading;
+    const {kind:_,...amount}=reading.effect;
+    opt.auraDamage={events,target,condition,...amount};
+  }
+  if (!opt.range) notes.push("缺灵气半径，需 DM 确认范围后才能自动结算。");
+  if (rules.some(r=>r.events.includes("attack")))
+    notes.push("进行攻击时仅自动结算普通单目标攻击，多段、借机与额外攻击需 DM 核对。");
+  if (rules.some(r=>r.effect.kind==="condition" && r.effect.duration==="save"))
+    notes.push("原文未写持续伤害，按一次伤害和迟缓豁免终止处理，需 DM 核对“豁免终止两者”。");
+  opt.coverage=notes.length ? "partial" : "fully";
+  opt.unparsed=notes.length ? notes : undefined;
+}
+
 /** 从单条怪物正文解析出 CombatantStats；返回 null 表示非属性块怪物（召唤生物/模板） */
 export function parseCreature(entry: Entry): CombatantStats | null {
   const html = entry.sourceText;
@@ -1727,11 +1744,16 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       let {freq}=ability;
       let { kind: attackKind, usageReview } = ability;
       // 部分分册标题把灵气半径直接放在关键词后，保留原名与来源位置。
-      const inlineAura=!freq && (attackKind==="trait" || attackKind==="aura") && desc.includes("重伤") &&
+      const damageAura=(!freq || freq==="灵气") && !usageReview && !roundLimit && !ability.trigger &&
+        (attackKind==="trait" || attackKind==="aura") && desc.includes("伤害") && readDamageAura(desc,entry.name);
+      const inlineAura=!freq && (attackKind==="trait" || attackKind==="aura") && (desc.includes("重伤") || damageAura) &&
         /^[^✦（(]+(?:[（(][^；;（）()动作]+[）)])?\s*(灵气\s*[1-9]\d*)$/.exec(name);
       if (inlineAura) {
         attackKind="aura";
         freq=inlineAura[1];
+      } else if (damageAura) {
+        attackKind="aura";
+        freq="";
       }
       let rangeStr = attackKind === "aura" ? freq : "";
 
@@ -1991,16 +2013,14 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         opt.unparsed=[desc];
       }
       if (opt.kind === "aura" && !opt.turnResponse && !opt.statRule) {
-        const reading = readAura(opt,entry.name);
+        const reading = !opt.range && damageAura ? damageAura : readAura(opt,entry.name);
         if (reading.mode === "manual") {
           // 灵气里的受令者攻击不能当成持有者引用自己的连击。
           if (reading.targetAttack) opt.multiRefs=undefined;
           opt.coverage = reading.reason ? "partial" : "manual";
           opt.unparsed = reading.reason ? [reading.reason+"。原文「"+desc+"」"] : [desc];
         } else if (reading.mode === "auto") {
-          const attackEvent=reading.events.includes("attack") || reading.additional?.some(r=>r.events.includes("attack"));
-          opt.coverage = attackEvent ? "partial" : "fully";
-          opt.unparsed = attackEvent ? ["进行攻击时仅自动结算普通单目标攻击，多段、借机与额外攻击需 DM 核对。"] : undefined;
+          bindAuraReading(opt,reading);
         }
       }
       bindSegmentOptions(opt,stats.attacks,DEFENSE_MAP,CONDITION_ZH);
@@ -2128,10 +2148,23 @@ export function parseMonsterLibrary(entries: Entry[], classMap: CreatureClassMap
       }
       applyCreatureClass(s, classMap[s.name]);
       for (const p of s.attacks) {
-        if (p.statRule?.target.distance!==null) continue;
+        const missingDamageRange=p.auraDamage && !p.range;
+        if (!missingDamageRange && p.statRule?.target.distance!==null) continue;
         const book=e.source==="MM" ? "MM1" : e.source;
-        completeAuraRange(p.statRule,p.name,p.effectText,
-          references.filter(r=>r.bookMatched && r.book===book && r.id===e.id));
+        const refs=references.filter(r=>r.bookMatched && r.book===book && r.id===e.id);
+        if (missingDamageRange) {
+          const match=uniqueAuraRange(p.name,p.effectText,refs);
+          if (!match || !Number.isSafeInteger(match.radius)) continue;
+          const range="灵气 "+match.radius;
+          const reading=readAura({...p,range,freq:range},s.name);
+          if (reading.mode!=="auto") continue;
+          p.range=p.freq=range;
+          p.auraRangeEvidence=match.text;
+          bindAuraReading(p,reading);
+          continue;
+        }
+        if (!p.statRule) continue;
+        completeAuraRange(p.statRule,p.name,p.effectText,refs);
         if (p.statRule.evidence) {
           p.coverage="fully";
           p.unparsed=undefined;

@@ -582,6 +582,9 @@ export interface AttackOption {
   sustain?: string;
   /** 是否灵气（kind=aura 或威能名带 ✦灵气N） */
   aura?: boolean;
+  /** 单句灵气伤害的导入结果，独立于主动攻击的 damageExpr。战斗仍按当前原文复核。 */
+  auraDamage?: import("./battle/auraSpec").AuraDamage;
+  auraRangeEvidence?: string;
   /** 怪物持有者重伤期间的替代半径。通常半径仍由 range 提供。 */
   bloodiedAuraRadius?: number;
   /** 触发条件（「触发：」段内容；借机/即时反应/中断威能） */

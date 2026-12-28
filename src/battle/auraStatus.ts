@@ -11,6 +11,10 @@ export function sameAuraEffect(a:ActiveEffect,b:ActiveEffect) {
 export function auraStatusTarget(holder:Combatant, power:AttackOption, target:Combatant,
   {status,duration}:AuraStatus, current?:string): EffectApplyTarget {
   const source = holder.name+"【"+power.name+"】";
+  if (duration==="save" && status!=="grantCA")
+    return {cid:target.cid,conditions:[status],condUntil:{
+      [status]:{at:"end",saveOn:"end",appliedBy:holder.cid,dur:"豁免终止"},
+    }};
   const byOwner = duration.startsWith("owner");
   const owner = byOwner ? holder.cid : target.cid;
   const at = duration.endsWith("Start") ? "start" : "end";

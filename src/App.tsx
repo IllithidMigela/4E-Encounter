@@ -4760,7 +4760,8 @@ export default function App() {
         }
         const multi=r.targets.length!==1 || !!r.attack.multiHits || !!r.targets[0].segments?.length;
         const {next,logs}=resolveAuraEvent("attack",attacker,{combatants,cols:mapCols,rows:mapRows,blocked:obstacles},
-          beforeAura,settings.auto.life.damageMods ? undefined : {noMod:true},multi);
+          beforeAura,settings.auto.life.damageMods ? undefined : {noMod:true},multi,
+          {range:r.attack.range,targets:r.targets});
         for (const text of logs) pushTurnLog(text,"warn","action",attacker.cid);
         if (next!==beforeAura) {
           changed.set(attacker.cid,next);

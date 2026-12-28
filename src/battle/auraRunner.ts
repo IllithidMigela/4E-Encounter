@@ -1,5 +1,5 @@
 import { isBloodied } from "../core/rules/hp";
-import { addOngoingDamage, applyAuraCondition, dealDamage, heal, affectedIn, auraRadius, currentAuraRadius, closeBurstCells, fmtMod, isDead, losBlocked, sameTeam, type Point, type DamageOpts } from "../engine";
+import { addOngoingDamage, applyAuraCondition, dealDamage, heal, affectedIn, auraRadius, currentAuraRadius, closeBurstCells, fmtMod, isDead, losBlocked, parseRange, sameTeam, type Point, type DamageOpts } from "../engine";
 import { DEFENSE_LABEL, type AttackOption, type BattlePhase, type Combatant, type EffectApplyTarget, type EffectSpec, type PhaseTriggerHit } from "../types";
 import { auraRules, matchesAuraCondition, readAura, type AuraAmount, type AuraSpec } from "./auraSpec";
 import { auraStatusTarget, withAuraEffects } from "./auraStatus";
@@ -102,8 +102,9 @@ function specTriggerPhase(trigger?: EffectSpec["trigger"]): BattlePhase | null {
   return null;
 }
 
+type AuraAttack = {range:string;targets:readonly {cid:string;hit:boolean}[]};
 type AuraEvent =
-  | {kind:"bloodied"|"attack";actor:Combatant}
+  | {kind:"bloodied"|"attack";actor:Combatant;attack?:AuraAttack}
   | {kind:"enter"; mover:Combatant; from:Point; to:Point; current:string}
   | {kind:"ownerStart"; holder:Combatant}
   | {kind:"project"}
@@ -159,6 +160,14 @@ function collectAuras(event:AuraEvent, {combatants,cols,rows,blocked}:Field) {
         for (const rule of rules) {
           const hit = auraHit(owner,power,target,byCid,rule,current);
           if (!hit) continue;
+          if (rule.condition?.hitOwner) {
+            if (event.kind!=="attack" || !event.attack?.targets.some(t=>t.hit && t.cid===owner.cid)) continue;
+            const {type}=parseRange(event.attack.range);
+            if (type==="none") {
+              hit.eff=null;
+              hit.reason="缺攻击类型，需核对是否为近战命中";
+            } else if (type!==rule.condition.hitOwner) continue;
+          }
           if (event.kind!=="target") {
             if (event.kind!=="project" || hit.passive) active.push(hit);
             continue;
@@ -319,8 +328,8 @@ export function applyAuraHit(target:Combatant,hit:AuraHit,opts?:DamageOpts) {
 
 /** 由实际攻击或跨线事件调用，使用原动作的写集和撤回单元。攻击发生时的来源与范围取攻击前快照。 */
 export function resolveAuraEvent(kind:"attack"|"bloodied",actor:Combatant,field:Field,
-  current=actor,opts?:DamageOpts,reviewOnly=false) {
-  const {active}=collectAuras({kind,actor},field);
+  current=actor,opts?:DamageOpts,reviewOnly=false,attack?:AuraAttack) {
+  const {active}=collectAuras({kind,actor,attack},field);
   const logs:string[]=[];
   let next=current;
   for (const hit of active) {
@@ -329,7 +338,7 @@ export function resolveAuraEvent(kind:"attack"|"bloodied",actor:Combatant,field:
     const title=hidden ? "【隐藏特性】" : actor.name+(kind==="attack"?"进行攻击":"进入重伤")+
       "，触发"+hit.owner.name+"【"+hit.power.name+"】";
     if (reviewOnly || !hit.eff) {
-      logs.push(title+"，需 DM 核对触发次数与结算。"+(hidden?"":"原文「"+hit.raw+"」"));
+      logs.push(title+"，需 DM 核对触发次数与结算。"+(hidden?"":(hit.reason ? hit.reason+"。" : "")+"原文「"+hit.raw+"」"));
       continue;
     }
     next=applyAuraHit(next,hit,opts);
