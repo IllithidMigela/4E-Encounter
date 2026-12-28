@@ -3,24 +3,51 @@ import {applyEffectToCombatant,effectApplyParts,splitAttackSpecs} from "./resolv
 import {matchesState} from "./hitState";
 import {normalizeDamageType} from "../engine";
 import {specsToApplyTarget} from "./triggers";
+import {removeFromPlay} from "./removal";
 
 /** 在伤害后的副本上依次挂载已核准的段效果，同次提交保留攻击前的撤回快照。 */
-export function applySegmentEffects(targets:TargetResolution[],changed:Map<string,Combatant>,
-  units:Combatant[],actor:Combatant,activeId:string,power?:AttackOption) {
+export function applySegmentEffects(targets:Pick<TargetResolution,"cid"|"hit"|"crit"|"segments"|"combatAdvantage">[],changed:Map<string,Combatant>,
+  units:Combatant[],actor:Combatant,activeId:string,power?:AttackOption,
+  confirmRemoval?:(target:Combatant,review:string)=>boolean) {
   const notes=[];
   const direct=power?.effectSpecs?.filter(e=>e.onResolve);
-  for (const t of targets) for (const s of t.segments??[{
+  const singleRemoval=direct?.some(e=>e.removal);
+  for (const t of targets) for (const s of (!singleRemoval && t.segments ? t.segments : [{
     hit:t.hit,crit:t.crit,label:power?.name,effectSpecs:direct
-  }]) {
+  }])) {
     const {hitSpecs,missSpecs}=splitAttackSpecs(s.effectSpecs??[]);
-    for (const spec of s.hit?hitSpecs:missSpecs) {
+    const specs=s.hit?hitSpecs:missSpecs;
+    const original=units.find(c=>c.cid===t.cid);
+    if (actor.removal || original?.removal) continue;
+    const removal=specs.find(e=>e.kind==="removeFromPlay")?.removal;
+    if (removal && original) {
+      const target=changed.get(t.cid)??original;
+      const source=changed.get(actor.cid)??actor;
+      const link=removal.linkedSave;
+      const conflict=link && target.ongoingDamage?.some(d=>normalizeDamageType(d.type)===link.type);
+      const missing=!target.pos || !source.pos || target.cid===source.cid || target.removal || source.removal;
+      if (missing || conflict || (removal.review && !confirmRemoval?.(target,removal.review))) {
+        changed.set(t.cid,target);
+        notes.push({cid:t.cid,label:s.label,parts:[missing?"离场双方或位置无效，请 DM 核对":
+          conflict?"共同豁免与已有持续伤害冲突，请 DM 处理":"离场及连带效果未确认，请 DM 处理"]});
+        continue;
+      }
+    }
+    for (const spec of specs) {
       if (spec.requiresAdvantage && !t.combatAdvantage) continue;
       if (spec.critical!==undefined && spec.critical!==s.crit) continue;
       if (!spec.onResolve && spec.kind!=="ongoing" && spec.kind!=="condition" && spec.kind!=="prone") continue;
-      const original=units.find(c=>c.cid===t.cid);
       if (spec.ifState && (!original || !matchesState(spec.ifState,actor,original))) continue;
       const before=changed.get(t.cid)??original;
       if (!before) continue;
+      if (spec.kind==="removeFromPlay" && spec.removal && power) {
+        const next=removeFromPlay(changed.get(actor.cid)??actor,before,power.key,spec.removal);
+        if (next) {
+          changed.set(next.cid,next);
+          notes.push({cid:next.cid,label:s.label,parts:["除出游戏"]});
+        }
+        continue;
+      }
       const effect=specsToApplyTarget(before,[spec],actor.rosterHidden?"隐藏单位":actor.name,
         {sourceId:actor.cid,activeId});
       if (!effect) continue;

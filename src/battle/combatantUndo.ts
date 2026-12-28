@@ -1,10 +1,11 @@
 import type { Combatant, UndoUnit } from "../types";
+import { anchorId } from "./removal";
 
 /** 同一操作若使来源死亡或离场，其定时灵气也须由同一个撤回单元恢复。 */
 export function snapshotBefore(unit: UndoUnit, combatants: Combatant[], cid: string) {
   for (const c of combatants) {
     if (unit.before[c.cid]) continue;
-    if (c.cid === cid || c.effects?.some(e => e.aura?.ownerCid === cid)) {
+    if (c.cid === cid || (c.removal && anchorId(c.removal)===cid) || c.effects?.some(e => e.aura?.ownerCid === cid)) {
       unit.before[c.cid] = {...c, conditions:[...c.conditions]};
     }
   }

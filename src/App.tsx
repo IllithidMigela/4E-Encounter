@@ -11,6 +11,7 @@ import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
 import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
 import { isBloodied } from "./core/rules/hp";
 import { applySegmentEffects } from "./battle/segmentEffects";
+import { anchorId, endRemoval, returnSquares, returnToPlay, type RemovalEnd } from "./battle/removal";
 import {chargeDefense,checkRequirements,legalPush,monsterHitPush,otherDamageTargets,replacementCharge} from "./battle/monsterAttack";
 import { grantedOptions, grantedSlide, recipients, shiftOrder, type PendingGrant } from "./battle/grantedAction";
 import { removeOngoing } from "./battle/ongoingSave";
@@ -181,6 +182,7 @@ import {
   positionsFromWorld,
   replaceCharacterPositions,
   setCharacterPosition,
+  syncRemovals,
 } from "./app/characterWorld";
 import { replaceZones, zonesFromWorld } from "./app/zoneWorld";
 import {
@@ -305,6 +307,10 @@ function resolveCombatants(
   prev: Combatant[],
 ): Combatant[] {
   return typeof next === "function" ? next(prev) : next;
+}
+
+function confirmRemoval(target:Combatant,review:string) {
+  return window.confirm(responseName(target)+" · 请 DM 核对"+review+"。\n确认后结算离场与连带效果，例外由 DM 处理。取消则交 DM 手动结算。");
 }
 
 /** 棋子只保留自己的账本：位置归永久物、行动经济归 world.economy，写入时清空重复字段。 */
@@ -508,6 +514,7 @@ export default function App() {
   const [aimOrigin, setAimOrigin] = useState<Point | null>(null);
   /** 复用落点选择及取消操作。快步在提交前另行寻路。 */
   const [grants,setGrants]=useState<PendingGrant[]>([]);
+  const [showRemovals,setShowRemovals]=useState(false);
   const [endingGrant,setEndingGrant]=useState(false);
   const [teleportMode, setTeleportMode] = useState<{ cid: string; range: number; grantedShift?:boolean;
     sequence?:TeleportSequence;
@@ -738,7 +745,7 @@ export default function App() {
           if (n !== c) dirty = true;
           return n;
         });
-        return { ...w, combatants: dirty ? normalized : resolved, version: w.version + 1 };
+        return syncRemovals({ ...w, combatants: dirty ? normalized : resolved, version: w.version + 1 });
       });
     },
     [updateWorld],
@@ -751,7 +758,7 @@ export default function App() {
       world.combatants.map((c) => ({
         ...c,
         ...(world.economy.get(c.cid) ?? {}),
-        pos: characterPositions.get(c.cid) ?? null,
+        pos: c.removal ? null : characterPositions.get(c.cid) ?? null,
       })),
     [world, characterPositions],
   );
@@ -2856,7 +2863,7 @@ export default function App() {
         if (next[key]!==before?.[key]) merged[key]=next[key];
       };
       for (const key of ["hp","tempHp","conditions","condUntil","effects","deathSaveFails","customResources",
-        "ongoingDamage","regeneration","turnResponseHistory","bloodiedThisEncounter"] as const) copy(key);
+        "ongoingDamage","regeneration","turnResponseHistory","bloodiedThisEncounter","removal"] as const) copy(key);
       return merged;
     }));
   },[setCombatants,snapBefore,combatants]);
@@ -3417,6 +3424,7 @@ export default function App() {
       // 1) 待放置令牌（校验整块占地）
       if (pendingPlace) {
         const target = combatants.find((c) => c.cid === pendingPlace);
+        if (target?.removal) { setPendingPlace(null); return; }
         if (target) {
           const size = Math.max(1, target.size);
           let reason = insideEdge(obstacles,x,y,size) ? "棋子不能跨墙放置。" : "";
@@ -3451,7 +3459,7 @@ export default function App() {
             return;
           }
           setCombatantPos(target.cid, { x, y }, target.size);
-          const next = combatants.find((c) => c.pos == null && c.cid !== target.cid);
+          const next = combatants.find((c) => !c.removal && c.pos == null && c.cid !== target.cid);
           setPendingPlace(next ? next.cid : null);
           pushLog(`${target.name} 已放置于 (${x + 1}, ${y + 1})。`);
           return;
@@ -4070,6 +4078,8 @@ export default function App() {
         case "write":
           snapBefore(event.next.cid);
           patchCombatant(event.next.cid,()=>event.next);
+          if (event.next.pos && combatants.find(c=>c.cid===event.next.cid)?.removal)
+            setCombatantPos(event.next.cid,event.next.pos,event.next.size);
           break;
         case "log":
           if (event.note && skipped.has(event.note)) break;
@@ -4092,7 +4102,7 @@ export default function App() {
     else done?.();
     });
   },[askResponses,turnOrder,turnIndex,combatants,round,settings,snapBefore,patchCombatant,pushTurnLog,beginUndo,commitUndo,
-    snapshotCombatants,mapCols,mapRows,obstacles,zones,onCombatantDied]);
+    snapshotCombatants,mapCols,mapRows,obstacles,zones,onCombatantDied,setCombatantPos]);
 
   const advanceAfterSaves=useCallback(()=>{
     expireZones(zones.filter(z=>z.duration==="untilOwnerTurnEnd" && z.ownerCid===turnOrder[turnIndex] &&
@@ -4111,7 +4121,7 @@ export default function App() {
     if (liveExtra.current || liveOA.current || oaDeferredRef.current || resumePower.current || moveSessionRef.current) return;
     if (startOrderPrompt || phase==="start") return;
     const active=combatants.find(c=>c.cid===turnOrder[turnIndex]);
-    if(settings.manualMode && phase==="action" && active && (tasks(active,round).length ||
+    if(settings.manualMode && phase==="action" && active && !active.removal && (tasks(active,round).length ||
       active.conditions.some(k=>active.condUntil?.[k]?.saveOn && !done(active,round,"save:"+k)))){
       setReviewEnd(true);
       setDesk(true);
@@ -4725,7 +4735,7 @@ export default function App() {
       },text=>window.confirm(text),text=>window.alert(text)):undefined;
       if(plan && undoRef.current)undoRef.current.damages=plan.receipts;
       const changed=new Map((plan?.changes??outcomes.map(h=>h.c)).map(c=>[c.cid,c]));
-      for (const {cid,label,parts} of applySegmentEffects(r.targets,changed,combatants,attacker,turnOrder[turnIndex],r.attack)) {
+      for (const {cid,label,parts} of applySegmentEffects(r.targets,changed,combatants,attacker,turnOrder[turnIndex],r.attack,confirmRemoval)) {
         pushTurnLog(responseName(changed.get(cid)!)+" 受【"+label+"】影响："+parts.join("；")+"。","normal","action",attacker.cid,
           {act:atkKind,power:atkName,targetIds:[cid]});
       }
@@ -5015,7 +5025,7 @@ export default function App() {
     if (!pendingAttack || liveAttack.current!==pendingAttack || (!manual && !response && pendingAttack.manualDamage===undefined)) return;
     const {attackerId,attack}=response?.power?{attackerId:response.cid,attack:response.power}:pendingAttack;
     const actor=combatants.find(c=>c.cid===attackerId);
-    if (!actor || rows.some(r=>!objects[r.cid] && !combatants.some(c=>c.cid===r.cid))) {
+    if (!actor || actor.removal || rows.some(r=>!objects[r.cid] && !combatants.some(c=>c.cid===r.cid && !c.removal))) {
       pushLog("参战者已变化，请重新选择目标。","warn");
       if(!response)setPendingAttack(null);
       return;
@@ -5129,6 +5139,21 @@ export default function App() {
         response?"interrupt":"action",response?turnOrder[turnIndex]:attackerId,{actorId:attackerId,act:row.followup==="自由动作"?"free":row.followup==="即时动作"?"immediate":row.followup==="借机动作"?"none":attack.kind,power:row.segment?.trim()||attack.name,targetIds:[row.cid]});
     }
     if (extra) writeExtra(extra);
+    // 手动记录仍以录入的伤害为准。仅命中主段可请求离场，和本次记录一起撤回。
+    if (attack.effectSpecs?.some(e=>e.removal)) {
+      const hits=rows.filter(r=>r.segment===undefined && (r.result==="命中" || r.result==="重击"));
+      const changed=new Map<string,Combatant>();
+      for (const row of hits) {
+        const target=combatants.find(c=>c.cid===row.cid);
+        if (target) changed.set(target.cid,extra?.changes.find(c=>c.cid===target.cid)??plan?.next??
+          manualResult(target,row,attackerId,turnOrder[turnIndex],title));
+      }
+      const targets=hits.map(row=>({cid:row.cid,hit:true,crit:row.result==="重击"}));
+      for (const note of applySegmentEffects(targets,changed,combatants,actor,turnOrder[turnIndex],attack,confirmRemoval)) {
+        pushTurnLog(responseName(changed.get(note.cid)!)+" · "+note.parts.join("、"),"normal","action",attackerId,{targetIds:[note.cid]});
+      }
+      writeResponses(changed);
+    }
     commitUndo();
     if(!response)setPendingAttack(null);
     else if(!manual)setPendingAttack(prev=>prev && {...prev,responses:[...prev.responses??[],response]});
@@ -5140,6 +5165,12 @@ export default function App() {
       const attacker = combatants.find((c) => c.cid === pendingAttack.attackerId);
       if (!attacker) {
         setPendingAttack(null);
+        return;
+      }
+      if (attacker.removal || r.targets.some(t=>combatants.find(c=>c.cid===t.cid)?.removal)) {
+        pushLog("攻击者或目标已除出游戏，取消攻击。","warn");
+        if (pendingAttack.review) resolveAttackBody(pendingAttack.review,true);
+        else setPendingAttack(null);
         return;
       }
       if (checkRequirements(attacker,r.attack,combatants).unmet.length) {
@@ -5479,7 +5510,8 @@ export default function App() {
       const closing = actor && patch.effects && !patch.effects.some(e=>e.kind==="stance") && currentStance(actor);
       const escaped=actor?.conditions.includes("grabbed") && patch.conditions && !patch.conditions.includes("grabbed");
       const effectChange = escaped ? "解除擒抱" : closing ? "关闭架势「"+closing.source+"」" : "调整当前效果";
-      const tracksEffects = escaped || !!patch.effects || auraChange;
+      const removalChange=patch.hp!==undefined && combatants.some(c=>c.removal && anchorId(c.removal)===cid);
+      const tracksEffects = escaped || !!patch.effects || auraChange || removalChange;
       const ownUndo = tracksEffects && !undoRef.current;
       if (ownUndo) beginUndo(round,turnOrder[turnIndex],effectChange);
       if (tracksEffects) snapBefore(cid);
@@ -7241,10 +7273,45 @@ export default function App() {
     }
     return ()=>{for(const key of ["S","T","L"])root.style.removeProperty("--wall-"+key)};
   },[wallPalette]);
+  const absent=combatants.filter(c=>c.removal);
+  function resolveRemoval(c:Combatant,event:RemovalEnd,choice?:Point) {
+    if (!c.removal || undoRef.current || undoBusy || grantBusy) return;
+    const anchor=combatants.find(x=>x.cid===anchorId(c.removal!));
+    const ended=endRemoval(c,anchor,event);
+    const next=returnToPlay(ended,{combatants,cols:mapCols,rows:mapRows,obstacles},choice);
+    const reason=typeof event==="object" ? ("escape" in event?"挣脱检定 "+event.escape:"豁免 "+event.save)
+      : c.removal.ended?"选择返场格":event==="release"?"来源自由动作释放":"DM 确认效果终止";
+    const text=responseName(c)+" · "+reason+(next.pos?"，返场 ("+(next.pos.x+1)+","+(next.pos.y+1)+")":
+      next.removal?.ended?"，等待合法返场格":"，失败");
+    // 紧随死亡或豁免的选格继续归入原操作。若期间已有其他操作，另建撤回记录。
+    const last=undoStack.at(-1);
+    const prior=last?.before[c.cid]?.removal;
+    const completing=c.removal.ended && prior && !prior.ended && prior.powerKey===c.removal.powerKey &&
+      prior.sourceId===c.removal.sourceId && prior.targetId===c.removal.targetId;
+    if (!completing) {
+      beginUndo(round,turnOrder[turnIndex],text);
+      snapBefore(c.cid);
+    }
+    if (c.removal.rule.linkedSave && !c.removal.ended && anchor && event==="effect") {
+      const link=c.removal.rule.linkedSave;
+      const index=anchor.ongoingDamage?.findIndex(d=>d.sourceId===c.cid && d.type===link.type && d.linkedCondition===link.condition)??-1;
+      if (index>=0) {
+        snapBefore(anchor.cid);
+        patchCombatant(anchor.cid,x=>removeOngoing(x,index));
+      }
+    }
+    patchCombatant(c.cid,()=>next);
+    if (next.pos) setCombatantPos(c.cid,next.pos,c.size);
+    pushTurnLog(text,"normal","action",turnOrder[turnIndex],{targetIds:[c.cid],undo:completing?last?.id:undefined});
+    if (!completing) commitUndo();
+    if (next.pos && absent.length===1) setShowRemovals(false);
+  }
   const topActions =
     view === "battle" && stage === "run" ? (
       <>
         <div className="es-battle-tools">
+          {!!absent.length && <button className="es-top-tool on" disabled={!!(pendingAttack||aim||pendingOA||startOrderPrompt)}
+            onClick={()=>setShowRemovals(true)}>{absent.some(c=>c.removal?.ended)?"待返场":"离场"} · {absent.length}</button>}
           {manual && <button className={"es-top-tool"+(reminders.length?" on":"")} title={reminders.join("\n")||"记录威能、管理效果和豁免"}
             disabled={!!(pendingAttack||pendingEffect||pendingOA||startOrderPrompt||zoneBuild||aim||effectMove||pendingPlace||teleportMode)} onClick={()=>setDesk(true)}>效果与待办{reminders.length?" · "+reminders.length:""}</button>}
           <SceneExtras cols={mapCols} rows={mapRows} cell={CELL} palette={wallPalette} change={setWallPalette}
@@ -7864,7 +7931,41 @@ export default function App() {
         }}/>}
 
       {/* 攻击结算条（底部固定、非模态；瞄准点选目标后出现）。借机结算条弹出时隐藏，避免双条重叠 */}
-      {order && <div className="es-overlay"><section className="es-dialog" role="dialog" aria-label="受令行动"
+        {showRemovals && stage==="run" && !!absent.length && <div className="es-overlay">
+          <section className="es-dialog" role="dialog" aria-label="离场与返场">
+            <h3>离场与返场</h3>
+            {absent.map(c=>{
+              const r=c.removal!,rule=r.rule;
+              const source=combatants.find(x=>x.cid===r.sourceId);
+              const anchor=combatants.find(x=>x.cid===anchorId(r));
+              const preview=endRemoval(c,anchor,"effect");
+              const squares=returnSquares(preview,{combatants,cols:mapCols,rows:mapRows,obstacles});
+              return <form key={c.cid} onSubmit={e=>{
+                e.preventDefault();
+                const data=new FormData(e.currentTarget);
+                const action=(e.nativeEvent as SubmitEvent).submitter?.getAttribute("value");
+                const score=Number(data.get("score"));
+                if (!action) return;
+                resolveRemoval(c,action==="escape"?{escape:score}:action==="save"?{save:score}:
+                  action==="release"?"release":"effect",squares[Number(data.get("square"))]);
+              }}>
+                <p>{tokenName(c,combatants)} · {source && responseName(source)}【{source?.attacks.find(a=>a.key===r.powerKey)?.name??"离场"}】</p>
+                {!r.ended && rule.review && <p>DM 核对{rule.review}</p>}
+                {squares.length ? <label>返场格 <select name="square">{squares.map((p,i)=>
+                  <option key={i} value={i}>({p.x+1}, {p.y+1})</option>)}</select></label> : "暂无合法返场格"}
+                {!r.ended && (rule.escapeDC || rule.saveOn) && <>
+                  <input type="number" required name="score" aria-label="检定总值" placeholder="检定总值"/>
+                  <button className="md-btn" value={rule.escapeDC?"escape":"save"}>{rule.escapeDC?"挣脱 DC"+rule.escapeDC:"豁免"}</button>
+                </>}
+                {!r.ended && rule.freeRelease && <button className="md-btn" formNoValidate value="release">来源自由动作释放</button>}
+                <button className="md-btn" formNoValidate value="effect" disabled={!!r.ended && !squares.length}>
+                  {r.ended?"确认返场":"DM 确认效果已终止"}</button>
+              </form>;
+            })}
+            <button className="md-btn" onClick={()=>setShowRemovals(false)}>关闭</button>
+          </section>
+        </div>}
+        {order && <div className="es-overlay"><section className="es-dialog" role="dialog" aria-label="受令行动"
         style={{padding:20,maxWidth:560,maxHeight:"75vh",overflowY:"auto"}}>
         <strong>{options?responseName(options.unit):"受令者"} · {order.rule.cost==="free"?"自由动作":order.rule.shift?"快步":"受令攻击"}</strong>
         {shiftAllies.map(c=><button key={c.cid} className="md-btn" onClick={()=>

@@ -19,6 +19,7 @@ import type { saveRoll } from "../battle/saveRoll";
 import { expiredConditionTargets } from "../battle/turn";
 import { planPhaseTriggers, resolvePhaseHit } from "./phaseTriggers";
 import { ongoingSave } from "../battle/ongoingSave";
+import { anchorId, checkRemoval, endRemoval, returnToPlay } from "../battle/removal";
 import type { PendingGrant } from "../battle/grantedAction";
 
 type Check = ReturnType<typeof saveRoll>;
@@ -107,8 +108,42 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
     rows.push({id,label,source:responseName(actor),scope:cur,manual:!enabled,
       run:step=>run(step,mod=>step.roll(saveKey,mod))});
   };
+  let mayTakeDamage = false;
+  const removal=actor.removal;
+  if (removal && !removal.ended) {
+    const rule=removal.rule;
+    const source=responseName(combatants.find(c=>c.cid===removal.sourceId)??actor);
+    const tick=rule.damage;
+    if (tick?.at===at) {
+      mayTakeDamage=true;
+      const label="离场期间 · "+tick.value+" 点"+(tick.type?DAMAGE_TYPE_LABEL[tick.type]:"")+"伤害";
+      add(label,source,({get,change,log,died})=>{
+        if (!get().removal || get().removal?.ended || isDead(get())) return;
+        if (!auto.turn.ongoing) return log("请手动处理"+label,"warn");
+        const hp=get().hp;
+        change(cur,c=>applyEffectToCombatant(c,{cid:cur,conditions:[],damage:tick.value,damageType:tick.type},dmg));
+        log(responseName(actor)+" "+label+"，HP "+hp+" → "+get().hp,"warn");
+        if (isDead(get())) died(get());
+      },{scope:cur,manual:!auto.turn.ongoing});
+    }
+    if (rule.saveOn===at) {
+      addSave("豁免 · 除出游戏",JSON.stringify([cur,"removal",removal.powerKey]),auto.turn.saveEnd,
+        ({get,change,log,saveResult},rollCheck)=>{
+          if (!get().removal || get().removal?.ended) return;
+          if (!auto.turn.saveEnd) return log("请手动处理离场豁免","warn");
+          const check=rollCheck(saveModOf(get()));
+          if (check.total>=10) change(cur,c=>endRemoval(c,get(anchorId(removal)),{save:check.total}));
+          saveResult(check,check.total>=10,"除出游戏");
+        });
+    }
+    if (!start && rule.turns) add("离场剩余 "+rule.turns+" 回合",source,({get,change,log})=>{
+      change(cur,c=>endRemoval(c,get(anchorId(removal)),"turnEnd"));
+      log(responseName(actor)+" 离场计时推进");
+    },{scope:cur});
+  }
   if (auto.turn.stateExpire) {
     for (const target of expiredConditionTargets(combatants,cur,at)) {
+      if (target.removal) continue;
       const original = combatants.find(c=>c.cid===target.cid)!;
       const keys = Object.keys(original.condUntil ?? {}).filter(k => {
         const state = k as ConditionKey;
@@ -134,6 +169,7 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
   }
   // DM 可调换边界任务顺序。先刷新的状态不能再被旧的到期任务删掉。
   for(const target of combatants){
+    if (target.removal) continue;
     const due=target.effects?.filter(e=>e.manualTimer?.owner===cur && e.manualTimer.at===at);
     if(!due?.length) continue;
     const labels=due.filter(e=>!e.manualTimer?.skip).map(e=>responseEffectText(e,combatants));
@@ -143,6 +179,7 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
     },{scope:target.cid});
   }
   const saves = () => {
+    if (removal) return;
     // 手动模式已有 ManualTurn.effectSave，不能在这里再掷一次。
     if (!start && !settings.manualMode) for (const effect of actor.effects??[]) {
       if (!effect.form?.ends.includes("save")) continue;
@@ -202,7 +239,7 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
   };
   const fixedRegen = start && !settings.manualMode && auto.turn.regen && actor.regeneration
     ? actor.attacks?.find(p=>p.passiveRegen===actor.regeneration && p.turnResponse?.event==="turnStart") : undefined;
-  if (start) {
+  if (start && !removal) {
     saves();
     if (actor.regeneration && !fixedRegen) add("再生 "+fmtMod(actor.regeneration),responseName(actor),({log,get,change})=>{
       if (!auto.turn.regen) return log("请手动处理再生","warn");
@@ -230,7 +267,6 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
       if(msg.startsWith(prefix))add("区域提醒",responseName(actor),({log})=>log(responseName(actor)+" · "+msg,"warn"),{scope:cur,manual:true});
     }
   }
-  let mayTakeDamage = false;
   const area = (label:string,targets:Combatant[],eff:Parameters<typeof effectApplyParts>[0] | null | undefined) => {
     for (const target of targets) {
       const id = target.cid;
@@ -429,6 +465,14 @@ export function applyBoundary(plan:Ready, seq:number, draw:typeof saveRoll) {
       }
     }
     for (const c of deaths) if (isDead(get(c.cid))) events.push({kind:"death",target:get(c.cid)});
+    for (const [id,c] of local) {
+      if (!c.removal || before.get(id)?.removal?.ended) continue;
+      const checked=checkRemoval(c,local.get(anchorId(c.removal)));
+      if (!checked.removal?.ended) continue;
+      const next=returnToPlay(checked,{combatants:[...local.values()],cols:input.mapCols,rows:input.mapRows,obstacles:input.obstacles});
+      if (next!==c) change(id,()=>next);
+      log(responseName(c)+(next.removal?" 离场效果结束，待选返场格":" 已返场"),"normal",id);
+    }
     for (const [id,c] of local) {
       const old = before.get(id)!;
       if (old.hp!==c.hp) node.changes.push({kind:"hp",cid:id,text:responseName(c)+" HP "+old.hp+" → "+c.hp,before:old.hp,after:c.hp});

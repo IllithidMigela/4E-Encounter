@@ -47,7 +47,7 @@ export function invalidTarget(cid:string,actor:Combatant,range:string,units:Comb
     return recheckAttack(range,actor,{pos:{x:obj.x,y:obj.y},size:1},line);
   }
   const target=cid===actor.cid?actor:units.find(c=>c.cid===cid);
-  if(!target || isDead(target))return "目标已失效";
+  if(!target || target.removal || isDead(target))return "目标已失效";
   return recheckAttack(range,actor,target,blocked,anchor,footprint);
 }
 

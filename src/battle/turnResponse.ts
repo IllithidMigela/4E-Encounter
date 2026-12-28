@@ -214,7 +214,7 @@ function reviewTiming(event:ResponseEvent,holder:Combatant,actor:Combatant,p:Att
 /** 与自动匹配共用持有者、事件和原卡顺序，不将待裁决项算作一次发动。 */
 export function responseSteps(event:ResponseEvent,holder:Combatant,field:Map<string,Combatant>) {
   const actor=field.get(event.cid);
-  if (!actor) return [];
+  if (!actor || actor.removal || holder.removal) return [];
   const auto=new Map(turnResponses(event,holder,field).map(hit=>[hit.power,hit]));
   const steps: (Match | ResponseNote)[]=[];
   for (const p of holder.attacks??[]) {

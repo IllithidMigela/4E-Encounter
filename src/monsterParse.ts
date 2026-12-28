@@ -3,6 +3,7 @@
 // 保证「构建时预解析」与「运行时解析」逻辑完全一致。
 // 注意：本文件相对导入必须带 .ts 扩展名（Node 原生 TS 执行要求）。
 import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey, EffectSpec, TurnEffect, TurnResponse } from "./types.ts";
+import { readRemoval } from "./monsterRemoval.ts";
 import { readMonsterForm } from "./monsterForm.ts";
 import { DAMAGE_TYPE_ZH } from "./types.ts";
 import { readAura, readAuraSize } from "./battle/auraSpec.ts";
@@ -1963,6 +1964,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
     const matched=aura && aura.mode==="auto" && [aura,...aura.additional??[]].some(r=>
       "amount" in r.effect && (r.effect.ownerBloodiedValue!=null || r.effect.targetBloodiedValue!=null));
     reviewMonsterCoverage(power,power.attackRoll,matched ? power.effectText.replace(/\s/g,"") : choice);
+    readRemoval(power,entry.name,CONDITION_ZH);
   }
   const regen = cardRegeneration(stats.attacks);
   if (regen) stats.regeneration = regen;

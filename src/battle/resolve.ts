@@ -286,7 +286,7 @@ function applyCombatantHitDamageFor(
   // P0-4：未命中但带「失手：一半伤害」标记（t.half）仍结算
   if ((!t.hit && !t.half && !t.fixedMiss) || t.damageTotal <= 0) return undefined;
   const c = findByCid(t.cid);
-  if (!c) return undefined;
+  if (!c || c.removal) return undefined;
   let current=c;
   const parts:DamageResult[]=[];
   for(const packet of damagePackets(t,c)){
@@ -346,7 +346,7 @@ export function resolveCombatantHitDamagesWithFlow(
   for (const t of targets) {
     if ((!t.hit && !t.half && !t.fixedMiss) || t.damageTotal <= 0) continue;
     const c = findByCid(t.cid);
-    if (!c) continue;
+    if (!c || c.removal || attacker.removal) continue;
     const packets=damagePackets(t,c);
     if(!packets.length)continue;
     const source = flowTokenOf(attacker);
@@ -426,7 +426,7 @@ export function hasMountableEffect<T>(targets: Combatant[], specs: EffectSpec[],
 export function collectHitReactions<T>(hurt: HitDamageOutcome[], detect: (target: Combatant) => T[]): T[] {
   const out: T[] = [];
   for (const h of hurt) {
-    if (h.c.hp <= 0) continue;
+    if (h.c.hp <= 0 || h.c.removal) continue;
     out.push(...detect(h.c));
   }
   return out;

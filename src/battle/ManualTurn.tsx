@@ -13,6 +13,7 @@ export function markDone(c:Combatant,round:number,ids:string[]):Combatant{
 }
 export function tasks(c:Combatant,round:number){
   const rows:Task[]=[];
+  if (c.removal) return rows;
   if(c.regeneration)rows.push({id:"regen",kind:c.regeneration>0?"regen":"damage",label:c.regeneration>0?"再生":"生命损失",amount:Math.abs(c.regeneration),at:"start"});
   for(const od of c.ongoingDamage??[]){
     const label="持续"+(DAMAGE_TYPE_LABEL[od.type as DamageType]??od.type??"")+"伤害 "+od.value;

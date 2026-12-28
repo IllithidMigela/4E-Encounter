@@ -13,6 +13,7 @@ import type { Point } from "../core/map";
 import type { Permanent } from "../core/permanent";
 import { characterFootprint } from "../core/permanent";
 import type { World } from "../core/world";
+import { anchorId, checkRemoval, returnToPlay } from "../battle/removal";
 
 const CHARACTER_ID_PREFIX = "app:char:";
 
@@ -62,6 +63,7 @@ export function positionsFromWorld(world: World): Map<string, Point> {
  * 位置与占地都未变时不产生新 World，避免无意义的版本自增。
  */
 export function setCharacterPosition(world: World, cid: string, pos: Point | null, size = 1): World {
+  if (pos && world.combatants.some(c=>c.cid===cid && c.removal)) return world;
   const id = characterPermanentId(cid);
   const current = world.permanents.get(id);
   const n = Math.max(1, Math.floor(size || 1));
@@ -82,6 +84,26 @@ export function setCharacterPosition(world: World, cid: string, pos: Point | nul
   const permanents = new Map(world.permanents);
   permanents.set(id, makeAppCharacter(cid, { x: pos.x, y: pos.y }, n));
   return { ...world, permanents, version: world.version + 1 };
+}
+
+/** 与生命、豁免写入同一世界。按当前永久物检查返场，不使用命中时的旧坐标。 */
+export function syncRemovals(world:World):World {
+  if (!world.combatants.some(c=>c.removal)) return world;
+  const positions=positionsFromWorld(world);
+  const units=world.combatants.map(c=>({...c,pos:c.removal?null:positions.get(c.cid)??null}));
+  const field={combatants:units,cols:world.map.width,rows:world.map.height,obstacles:world.map.obstacles};
+  const combatants=world.combatants.map((c,i)=>{
+    if (!c.removal) return c;
+    const id=anchorId(c.removal);
+    const checked=checkRemoval(units[i],units.find(x=>x.cid===id));
+    units[i]=returnToPlay(checked,field);
+    return units[i].removal===c.removal ? c : {...units[i],pos:null};
+  });
+  let next={...world,combatants};
+  world.combatants.forEach((c,i)=>{
+    if (c.removal) next=setCharacterPosition(next,c.cid,units[i].pos,c.size);
+  });
+  return next;
 }
 
 /** 清除全部应用层角色永久物（清空遭遇/读档前用）。 */

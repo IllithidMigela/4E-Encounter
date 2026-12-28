@@ -88,7 +88,7 @@ export function teleportSequence(power:AttackOption,source:string,target:string,
 }
 
 /** 地图按棋子左上格选位。大型棋子的合法邻接起点可以离目标左上格超过一格。 */
-export function adjacentOrigins(anchor:Combatant,size:number,cols:number,rows:number) {
+export function adjacentOrigins(anchor:Pick<Combatant,"pos"|"size">,size:number,cols:number,rows:number) {
   const cells=new Set<string>();
   if (!anchor.pos) return cells;
   const {x,y}=anchor.pos;

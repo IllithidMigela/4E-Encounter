@@ -223,7 +223,34 @@ export interface FormRule {
   review?:string[];
 }
 
+export type RemovalRule = {
+  subject: "source" | "target";
+  returnTo: "original" | "adjacent" | {x:number;y:number};
+  /** 另一方的生命值或共同豁免决定返场。 */
+  zeroHp?: boolean;
+  death?: boolean;
+  linkedSave?: {type:DamageType; condition:ConditionKey};
+  freeRelease?: boolean;
+  escapeDC?: number;
+  saveOn?: "start" | "end";
+  turns?: number;
+  damage?: {at:"start"|"end"; value:number; type?:DamageType};
+  /** 依赖人工核对的前提和例外。未确认时不得执行。 */
+  review?: string;
+};
+
+export interface RemovalState {
+  rule: RemovalRule;
+  sourceId: string;
+  targetId: string;
+  powerKey: string;
+  origin: {x:number;y:number};
+  /** 效果已终止，等候选格。冻结结束时的锚点。 */
+  ended?: {anchor?:{x:number;y:number;size:number}};
+}
+
 export interface EffectSpec {
+  removal?: RemovalRule;
   form?:FormRule;
   /** 未写时限的擒抱保留至解除。共同豁免由 linkedCondition 所在的持续伤害负责。 */
   grab?: {escapeDC?:number; expires?:{subject:"source"|"target";at:"start"|"end"}};
@@ -239,6 +266,7 @@ export interface EffectSpec {
   prohibit?: Prohibition;
   sourceOnly?: boolean;
   kind:
+    | "removeFromPlay"
     | "condition" // 施加状态（可豁免终止）
     | "ongoing" // 持续伤害
     | "push"
@@ -792,6 +820,7 @@ export type CustomResource = { current: number; max: number; onFull?: "reset" | 
 /** 战斗中一个参战者 */
 export interface Combatant extends CombatantStats {
   cid: string;
+  removal?: RemovalState;
   /** 当前棋子按数组顺序执行，id 在本棋子内唯一。缺省时兼容旧单条绑定。 */
   damageTriggers?: DamageTrigger[];
   damageTrigger?: DamageTrigger;

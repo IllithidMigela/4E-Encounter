@@ -71,6 +71,8 @@ function effectSummary(attack: AttackOption): string[] {
   if (specs.length === 0) return [];
   return specs.map((s) => {
     switch (s.kind) {
+      case "removeFromPlay":
+        return (s.removal?.subject==="source"?"使用者":"目标")+"除出游戏"+(s.removal?.review?"（需 DM 确认）":"");
       case "condition":
         return `状态：${s.condition ?? "?"}${s.saveOn ? "（豁免终止）" : ""}`;
       case "ongoing":
