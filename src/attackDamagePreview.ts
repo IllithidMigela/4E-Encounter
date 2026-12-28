@@ -6,6 +6,12 @@ import { maxDamage, parseDiceExpr } from "./dice";
 
 export interface DamagePreview {total:number;parts:number[];expr?:string;additionalDamage?:AttackSegment["additionalDamage"]}
 
+/** 放弃伤害保留命中结果。条件附伤和基础伤害共用修正及减免。 */
+export function hitDamageTotal(power:Pick<AttackOption,"optionalDamage"|"bonusDamage">,waive:boolean,base:number,rider=0) {
+  if (waive && power.optionalDamage) return 0;
+  return power.bonusDamage ? Math.max(0,base+rider) : Math.max(0,base)+rider;
+}
+
 export function initialAttackBonus(power:AttackOption,actor:Combatant) {
   return formAttackBase(actor,power) ??
     (power.bloodiedAttack!==undefined && isBloodied(actor) ? power.bloodiedAttack : power.attack??0);
@@ -18,9 +24,10 @@ export function areaDamageBonus(power:AttackOption,expr:string) {
   return parseDiceExpr(expr)!.bonus-parseDiceExpr(power.damageExpr)!.bonus;
 }
 
-export function riderRoll(power:Pick<AttackOption,"additionalDamage"|"flankingDamage">,crit:boolean,flanking:boolean,read:(expr:string)=>number|undefined) {
+export function riderRoll(power:Pick<AttackOption,"additionalDamage"|"flankingDamage">,crit:boolean,flanking:boolean,
+  read:(expr:string)=>number|undefined,bonus?:string) {
   const extra=power.additionalDamage;
-  const expr=extra?.expr ?? (flanking ? power.flankingDamage : undefined);
+  const expr=extra?.expr ?? bonus ?? (flanking ? power.flankingDamage : undefined);
   if (!expr) return;
   const value=crit ? extra?.critical??maxDamage(expr) : read(expr);
   if (value===undefined) throw Error("无法解析附加伤害骰式");

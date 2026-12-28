@@ -9,6 +9,9 @@ import { actionSlotOf, freshActionBudget, spendAction } from "./resolve";
 /** 保留原威能的身份和费用。内部 segRefs 只由结算面板按最终目标数生成。 */
 export function powerEntry(attack: AttackOption, attacks: AttackOption[]) {
   if (attack.attack !== null || attack.attackVar) return {kind:"attack", attack} as const;
+  if (attack.teleports?.length && attack.coverage==="fully" && !attack.usageReview &&
+      !attack.trigger && !attack.triggerAction && !attack.multiRefs)
+    return {kind:"targetEffect"} as const;
   const form=attack.effectSpecs?.find(s=>s.kind==="transform")?.form;
   if (form) return {kind:"form",form} as const;
   if (attack.movingAttack) {

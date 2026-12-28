@@ -19,7 +19,7 @@ import { packetDetailText } from "./battle/resolve";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
 import MoveStopDialog,{type Waypoint} from "./battle/MoveStopDialog";
 import {countAttempts,leavingOA,left,modeName,moveLimit,nextEntry,onEntry,skipReason,type Journey,type MoveStop} from "./battle/movingAttack";
-import { planSegment,planSelfMove,beforeSelfMove,attackAfterShift } from "./battle/selfMove";
+import { planSegment,planSelfMove,beforeSelfMove,attackAfterShift,teleportSequence,planTeleportStep,adjacentOrigins,type TeleportSequence } from "./battle/selfMove";
 import { beginPowerUse, powerAction, powerEntry, triggeredCost } from "./battle/powerEntry";
 import {forkTimeline,readBranches,replayableAttack,type RollBranch} from "./rollBranches";
 // 遭遇战模拟器主应用（DM 工具型，手动/半自动）
@@ -510,6 +510,7 @@ export default function App() {
   const [grants,setGrants]=useState<PendingGrant[]>([]);
   const [endingGrant,setEndingGrant]=useState(false);
   const [teleportMode, setTeleportMode] = useState<{ cid: string; range: number; grantedShift?:boolean;
+    sequence?:TeleportSequence;
     power?: {attack:AttackOption; round:number; origin:Point} } | null>(null);
   // 多目标威能（如 一个或两个生物）已点选的目标 cid 列表
   const [aimSel, setAimSel] = useState<string[]>([]);
@@ -2183,6 +2184,7 @@ export default function App() {
       if (pr.type === "melee" || pr.type === "ranged") {
         const target = occupantAt(x, y);
         if (!target) {
+          if (aim.attack.teleports) {pushLog("请选择生物作为瞬移目标。","warn");return;}
           if (aim.attack.segmentOptions) {pushLog("请为该段选择生物目标。","warn");return;}
           if(aim.attack.key==="es-act-charge"){pushLog("冲锋需选择生物。","warn");return;}
           // 批 4-4a-3：无生物但该格是墙/陷阱 → 物体目标（点墙/陷阱即可攻击）
@@ -2869,6 +2871,7 @@ export default function App() {
       to: Point,
       moverNext: Combatant,
       fired?: { zones?: Set<string>; auras?: Set<string> },
+      afterEnter?:()=>void,
     ): {
       notices: PendingNotice[];
       touched: boolean;
@@ -2951,7 +2954,10 @@ export default function App() {
       }
       if (changed.get(moverNext.cid)===moverNext) changed.delete(moverNext.cid);
       for (const id of changed.keys()) snapBefore(id);
-      finishResponses(notes,()=>writeResponses(changed));
+      finishResponses(notes,()=>{
+        writeResponses(changed);
+        afterEnter?.();
+      });
       return { notices, touched, firedNow };
     },
     [zones, combatants, mapCols, mapRows, obstacles, settings, snapBefore, respond,finishResponses,writeResponses,round,pushTurnLog, turnOrder, turnIndex],
@@ -3172,6 +3178,52 @@ export default function App() {
     combatants,obstacles,chasm,traps,difficult,water,fog,beginUndo,snapBefore,patchCombatant,writeEconomy,
     setCombatantPos,applyEnterSideEffects,enqueueNotices,pushTurnLog,commitUndo]);
 
+  const promptTeleport=useCallback((sequence:TeleportSequence,landed?:Combatant)=>{
+    const {mover,destination}=sequence.steps[0];
+    const cid=sequence[mover];
+    const adjacent="adjacentTo" in destination;
+    const center=adjacent ? sequence[destination.adjacentTo] : cid;
+    const anchor=landed?.cid===center ? landed : combatants.find(c=>c.cid===center);
+    const size=combatants.find(c=>c.cid===cid)?.size??1;
+    const range=adjacent ? Math.max(size,anchor?.size??1) : destination.distance;
+    const label="选择"+(mover==="source"?"使用者":"目标")+"瞬移落点（"+(adjacent?"邻接"+(center===sequence.target?"目标":"使用者"):range+" 格内")+"）";
+    setTeleportMode({cid,range,sequence});
+    const cells=!anchor?.pos ? new Set<string>() : adjacent ? adjacentOrigins(anchor,size,mapCols,mapRows)
+      : burstCells(anchor.pos,Math.min(range,Math.max(mapCols,mapRows)),mapCols,mapRows);
+    setAimArea({cells,label,teleport:true});
+    pushLog(label,"normal");
+  },[combatants,mapCols,mapRows,pushLog]);
+
+  const placeTeleport=useCallback((sequence:TeleportSequence,dest:Point)=>{
+    if (!undoRef.current || startOrderPrompt) return;
+    const result=planTeleportStep(sequence,dest,{combatants,cols:mapCols,rows:mapRows,obstacles,chasm,traps,difficult,water,fog:sightFog});
+    if (typeof result==="string") {pushLog(result,"warn");return;}
+    const {mover,from,to,next}=result;
+    snapBefore(mover.cid);
+    setCombatantPos(mover.cid,to,mover.size);
+    const landed={...mover,pos:to};
+    pushTurnLog(responseName(mover)+" 瞬移至 ("+(to.x+1)+","+(to.y+1)+")。","normal","action",sequence.source,
+      {act:sequence.power.kind,power:sequence.power.name,targetIds:[mover.cid]});
+    const enter=applyEnterSideEffects(mover,from,to,landed,undefined,()=>{
+      if (next) {promptTeleport(next,landed);return;}
+      const target=combatants.find(c=>c.cid===sequence.target);
+      if (target && sequence.power.effectSpecs?.length) {
+        const effect=specsToApplyTarget(target,sequence.power.effectSpecs,undefined,
+          {sourceId:sequence.source,activeId:turnOrder[turnIndex]});
+        if (effect) {
+          snapBefore(target.cid);
+          patchCombatant(target.cid,c=>applyEffectToCombatant(c,effect));
+          pushTurnLog(responseName(target)+" "+effectApplyParts(effect).join("、"),"normal","action",sequence.source);
+        }
+      }
+      commitUndo();
+      setTeleportMode(null);
+      setAimArea(null);
+    });
+    enqueueNotices(enter.notices);
+  },[combatants,mapCols,mapRows,obstacles,chasm,traps,difficult,water,sightFog,startOrderPrompt,pushLog,snapBefore,
+    setCombatantPos,applyEnterSideEffects,enqueueNotices,pushTurnLog,promptTeleport,turnOrder,turnIndex,patchCombatant,commitUndo]);
+
   const onCellClick = useCallback(
     (x: number, y: number, apply?: boolean, axis?: "L" | "LV") => {
       // 0) 场景绘制模式（墙体/困难/遮蔽）：apply=true 为画笔拖动涂抹（只上色），否则单击切换
@@ -3284,6 +3336,7 @@ export default function App() {
 
       // 0.45) 传送落点模式（P1-4）：范围内空格，不引发借机、不走路径
       if (teleportMode) {
+        if (teleportMode.sequence) {placeTeleport(teleportMode.sequence,{x,y});return;}
         const mover = combatants.find((c) => c.cid === teleportMode.cid);
         if (!mover?.pos) {
           setTeleportMode(null);
@@ -3422,7 +3475,7 @@ export default function App() {
         setMovePreview(null);
       }
     },
-    [combatants, mapCombatants, occupantAt, patchCombatant, pendingPlace, pushLog, selected, sceneTool, paintTerrain, obstacles, mapCols, mapRows, aim, handleAimPick, effectMove, applyForcedMoveStraight, beginUndo, snapBefore, commitUndo, round, pushTurnLog, applyEnterSideEffects, zoneBuild, handleZoneBuildClick, bindTarget, bindMaster, teleportMode, setCombatantPos,applyPowerEffects,pendingAttack,placeSelfMove],
+    [combatants, mapCombatants, occupantAt, patchCombatant, pendingPlace, pushLog, selected, sceneTool, paintTerrain, obstacles, mapCols, mapRows, aim, handleAimPick, effectMove, applyForcedMoveStraight, beginUndo, snapBefore, commitUndo, round, pushTurnLog, applyEnterSideEffects, zoneBuild, handleZoneBuildClick, bindTarget, bindMaster, teleportMode, setCombatantPos,applyPowerEffects,pendingAttack,placeSelfMove,placeTeleport],
   );
 
   // ---------- 逐格移动（D-053：触发点暂停 + 弹窗裁决后继续剩余路径） ----------
@@ -4050,7 +4103,7 @@ export default function App() {
     runBoundary("end",choice,advanceAfterSaves);
   },[runBoundary,advanceAfterSaves]);
   const endTurn = useCallback(()=>{
-    if (grants.length || endingGrant || teleportMode?.grantedShift || pendingAttack?.attack.grantedBy) return;
+    if (grants.length || endingGrant || teleportMode?.grantedShift || teleportMode?.sequence || pendingAttack?.attack.grantedBy) return;
     if (settings.manualMode && pendingAttack) {
       pushLog("请先确认或取消本次手动记录。","warn");
       return;
@@ -4395,6 +4448,12 @@ export default function App() {
   // Both live and restored hit reactions continue here, after damage and action costs.
   const completeAttack=useCallback((attacker:Combatant,r:AttackResolution)=>{
     setPendingAttack(null);
+    const first=r.targets[0];
+    const sequence=first && teleportSequence(r.attack,attacker.cid,first.cid,first.hit);
+    if (sequence) {
+      promptTeleport(sequence);
+      return;
+    }
     for (const t of r.targets) for (const s of t.segments??[]) {
       const slide=s.hit && s.effectSpecs?.find(e=>e.kind==="slide");
       if (!slide || isObjectCid(t.cid)) continue;
@@ -4414,7 +4473,7 @@ export default function App() {
       pushTurnLog(responseName(attacker)+" 生成轻度模糊结界，持续至其下回合结束。","normal","action",attacker.cid);
     }
     commitUndo(undefined,newZones.length?[...zones,...newZones]:undefined);
-    const shift=shiftOrder(r.attack,attacker.cid);
+    const shift=shiftOrder(r.attack,attacker.cid,r.targets.some(t=>t.hit && !isObjectCid(t.cid)));
     if (shift) setGrants(prev=>[...prev,shift]);
     // 攻击命中 + 含推拉滑 → 进入强制移动方向模式（仅命中目标，批 1-8）；无推拉滑 → 直接语义化挂载效果
     // 批 4-4a-3：物体不参与强制移动/状态挂载（墙/陷阱不可被推拉、不受状态影响）
@@ -4443,7 +4502,7 @@ export default function App() {
     if (missCids.length > 0 && missSpecs.length > 0) {
       afterResolveApplyEffects(attacker, r.attack, missCids, missSpecs);
     }
-  },[commitUndo,afterResolveApplyEffects,combatants,mapCols,mapRows,round,turnIndex,zones,setZones,pushLog,pushTurnLog]);
+  },[commitUndo,afterResolveApplyEffects,combatants,mapCols,mapRows,round,turnIndex,zones,setZones,pushLog,pushTurnLog,promptTeleport]);
 
   // 先让原攻击的费用、伤害以及既有受击反应落到战场。下一帧再读取实际剩余资格。
   const finishAttack=useCallback((attacker:Combatant,r:AttackResolution)=>{
@@ -4506,6 +4565,7 @@ export default function App() {
           if (!c) continue;
           pushTurnLog(attacker.name+" 对 "+c.name+" 使用【"+atkName+"】："+r.attack.effectText, "normal", "action", attacker.cid, { act: atkKind, power: atkName });
         }
+        if (r.attack.teleports) {completeAttack(attacker,r);return;}
         commitUndo();
         setPendingAttack(null);
         const rule=r.attack.grant;
@@ -4755,7 +4815,7 @@ export default function App() {
       finishAttack(attacker,r);
       });
     },
-    [respond,finishResponses,writeResponses,finishAttack,combatants,checkCombatants,damageBindings, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
+    [respond,finishResponses,writeResponses,finishAttack,completeAttack,combatants,checkCombatants,damageBindings, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
   );
 
   useEffect(() => {
@@ -5117,6 +5177,15 @@ export default function App() {
       }
       const at=liveMoment.current;
       if(!at || liveOA.current || resumePower.current || r.attack.key!==pendingAttack.attack.key)return;
+      if (r.attack.teleports) {
+        const target=combatants.find(c=>c.cid===r.targets[0]?.cid);
+        if (!target?.pos || target.cid===attacker.cid || isDead(target) || r.targets.length!==1 ||
+            recheckAttack(r.attack.range,attacker,target,obstacles)) {
+          pushLog("瞬移威能需要射程内的一个有效生物，请重新选择。","warn");
+          setPendingAttack(null);
+          return;
+        }
+      }
       if (r.attack.recipients) {
         const rule=r.attack.recipients;
         const choices=recipients(attacker,rule,combatants,obstacles);
@@ -5657,7 +5726,7 @@ export default function App() {
         return;
       }
       const entry = powerEntry(attack,attacker.attacks);
-      const isEffectLike = entry.kind !== "attack" && entry.kind !== "reference";
+      const isEffectLike = entry.kind !== "attack" && entry.kind !== "reference" && entry.kind!=="targetEffect";
       if (entry.kind === "reference") attack = entry.attack;
       const review = (reason:string) => window.alert(attacker.rosterHidden
         ? "请 DM 核对隐藏卡片原文并裁决，未消耗动作或次数。"
@@ -5679,7 +5748,7 @@ export default function App() {
         review("引用攻击未能整项核准，需 DM 裁决。");
         return;
       }
-      if(teleportMode?.power){pushLog("请先选择移动落点，或右键取消。","warn");return;}
+      if(teleportMode?.power || teleportMode?.sequence){pushLog("请先选择移动落点，或右键取消。","warn");return;}
       const slot = actionSlotOf(attack.kind);
       // P0-6：状态约束动作入口（震慑/无助/失去意识/石化/支配不能行动）
       if (slot && !settings.manualMode) {
@@ -6198,6 +6267,11 @@ export default function App() {
   );
 
   const cancelAim = useCallback(() => {
+    if (teleportMode?.sequence) {
+      if (startOrderPrompt || !window.confirm("保留已结算的费用、伤害和移动，剩余瞬移与附效交 DM 裁决？")) return;
+      pushLog("剩余瞬移和附效未执行，请 DM 核对原文。","warn");
+      commitUndo();
+    }
     setAim(null);
     setAimOrigin(null);
     setAimSel([]);
@@ -6205,7 +6279,7 @@ export default function App() {
     setMovePreview(null);
     setAuraView(null);
     setTeleportMode(null);
-  }, []);
+  }, [teleportMode,startOrderPrompt,commitUndo,pushLog]);
 
   const clearEncounter = useCallback(() => {
     setGrants([]);

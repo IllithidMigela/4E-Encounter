@@ -14,11 +14,13 @@ export function matchesState(test:HitState,source:Combatant,target:Combatant):bo
 }
 
 export type HitContext = {combatants:readonly Combatant[]; obstacles:ReadonlySet<string>; fog?:Record<string,FogLevel>;
+  combatAdvantage?:boolean;
   mode?:"normal"|"charge"|"opportunity"; anchor?:Point; cover?:Record<string,CoverLevel>};
 
 /** undefined 表示缺少事实。当前形态不能证明正是本次攻击结束了形态。 */
 export function checkBattlefield(test:BattlefieldCondition,source:Combatant,target:Combatant,ctx?:HitContext):boolean|undefined {
   if (!ctx || test.kind==="hiddenFromTarget") return;
+  if (test.kind==="combatAdvantage") return ctx.combatAdvantage;
   if (test.kind==="endedForm") {
     // 只有卡面明确把本次发动攻击列为结束事件时，才可在宣告前预判。
     const form=source.effects?.find(e=>e.form?.physical)?.form;
@@ -75,6 +77,11 @@ export function checkBattlefield(test:BattlefieldCondition,source:Combatant,targ
 }
 
 type DamagePlan=Pick<AttackOption,"damageExpr"|"damageReplacement">;
+export function bonusExpression(p:Pick<AttackOption,"bonusDamage">,source:Combatant,target:Combatant,advantage:boolean) {
+  const rule=p.bonusDamage;
+  if (rule && ("ifState" in rule ? matchesState(rule.ifState,source,target) : advantage)) return rule.expr;
+}
+
 export function chooseHitDamage(p:DamagePlan,source:Combatant,target:Combatant,ctx?:HitContext,ruling?:boolean) {
   const rule=p.damageReplacement;
   if (!rule || "ifState" in rule) return {expr:rule && matchesState(rule.ifState,source,target)?rule.expr:p.damageExpr};

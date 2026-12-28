@@ -3,6 +3,7 @@ import type { AttackOption, Combatant, FogLevel } from "../types";
 import { removeConditions } from "./resolve";
 import { canAct, canMove, prohibited } from "./conditionRules";
 import { insideEdge } from "./edgeWall";
+import { effectLine } from "./effectLine";
 import { visionBetween } from "./vision";
 import { powerAction } from "./powerEntry";
 
@@ -40,11 +41,11 @@ export function beforeSelfMove(actor:Combatant,attack:AttackOption) {
 
 /** 已支付动作的后续路段只检查战场、当前状态和剩余移动力。 */
 export function planSegment(actor:Combatant,mode:NonNullable<AttackOption["movingAttack"]>["mode"],
-  limit:number,dest:Point,field:MoveField,throughEnemies=false) {
+  limit:number,dest:Point,field:MoveField,throughEnemies=false,teleporter=actor) {
   if (mode==="shift" && prohibited(actor,"shift")) return "当前不能快步。";
   if (mode==="teleport" && prohibited(actor,"teleport")) return "当前不能瞬移。";
   const from=actor.pos;
-  if (!from || actor.hp<=0 || !canAct(actor).ok || !Number.isSafeInteger(limit) || limit<1) return "无法继续移动。";
+  if (!from || actor.hp<=0 || !canAct(mode==="teleport"?teleporter:actor).ok || !Number.isSafeInteger(limit) || limit<1) return "无法继续移动。";
   const {cols,rows,combatants,obstacles,chasm,traps,difficult,water,fog} = field;
   const {x,y} = dest, size = actor.size;
   const distance = tokenDistance(from,1,dest,1);
@@ -58,8 +59,8 @@ export function planSegment(actor:Combatant,mode:NonNullable<AttackOption["movin
       if (obstacles.has(key)) return "瞬移落点被阻挡。";
       if (chasm.has(key) || traps.has(key)) return "危险落点请交 DM 裁决。";
     }
-    if (actor.conditions.includes("blinded") ||
-        !visionBetween({pos:from,size,unit:actor},{pos:dest,size},obstacles,fog).line)
+    if (!teleporter.pos || teleporter.hp<=0 || teleporter.conditions.includes("blinded") ||
+        !visionBetween({pos:teleporter.pos,size:teleporter.size,unit:teleporter},{pos:dest,size},obstacles,fog).line)
       return "必须能看见瞬移落点。";
     return {path:[dest],cost:distance,dist:distance,limited:false};
   }
@@ -75,4 +76,42 @@ export function planSegment(actor:Combatant,mode:NonNullable<AttackOption["movin
   const path = buildPath(from,dest,limit,cols,rows,blocked,obstacles,terrainCostFor({movementModes},difficult,water),size);
   if (path.limited || !path.path.length) return mode==="shift"?"路径受阻或超出快步距离。":"路径受阻或超出剩余移动力。";
   return path;
+}
+
+export type TeleportSequence = {
+  source:string; target:string; power:AttackOption; steps:NonNullable<AttackOption["teleports"]>;
+};
+
+export function teleportSequence(power:AttackOption,source:string,target:string,hit:boolean):TeleportSequence|undefined {
+  const steps=power.teleports?.filter(s=>!s.when || s.when===(hit?"hit":"miss"));
+  if (steps?.length) return {power,source,target,steps};
+}
+
+/** 地图按棋子左上格选位。大型棋子的合法邻接起点可以离目标左上格超过一格。 */
+export function adjacentOrigins(anchor:Combatant,size:number,cols:number,rows:number) {
+  const cells=new Set<string>();
+  if (!anchor.pos) return cells;
+  const {x,y}=anchor.pos;
+  for (let i=Math.max(0,x-size);i<=Math.min(cols-size,x+anchor.size);i++)
+    for (let j=Math.max(0,y-size);j<=Math.min(rows-size,y+anchor.size);j++)
+      if (tokenDistance(anchor.pos,anchor.size,{x:i,y:j},size)===1) cells.add(i+","+j);
+  return cells;
+}
+
+/** 距离从被移动者算，视线由使用威能者提供。被动瞬移不要求目标能行动。 */
+export function planTeleportStep(order:TeleportSequence,dest:Point,field:MoveField) {
+  const [step,...rest]=order.steps;
+  const source=field.combatants.find(c=>c.cid===order.source);
+  const mover=field.combatants.find(c=>c.cid===order[step.mover]);
+  if (!source?.pos || !mover?.pos) return "瞬移对象已离场，请 DM 核对。";
+  const rule=step.destination;
+  if ("adjacentTo" in rule) {
+    const anchor=field.combatants.find(c=>c.cid===order[rule.adjacentTo]);
+    if (!anchor?.pos || tokenDistance(anchor.pos,anchor.size,dest,mover.size)!==1 ||
+        !effectLine(anchor.pos,dest,field.obstacles,anchor.size,mover.size)) return "请选择邻接指定生物的落点。";
+  }
+  const limit="distance" in rule ? rule.distance : Math.max(field.cols,field.rows);
+  const plan=planSegment(mover,"teleport",limit,dest,field,false,source);
+  if (typeof plan==="string") return plan;
+  return {mover,from:mover.pos,to:dest,next:rest.length ? {...order,steps:rest} : undefined};
 }

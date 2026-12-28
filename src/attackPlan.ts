@@ -79,7 +79,7 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
     const choices = exact.length ? exact : candidates;
     if (choices.length !== 1) return "找不到唯一引用攻击：" + name;
     const found = choices[0];
-    if (found.shiftBefore || found.shiftAfter || found.targetZone || found.fixedMissDamage || (found.damageReplacement && found.halfDamageOnMiss) ||
+    if (found.shiftBefore || found.shiftAfter || found.teleports || found.targetZone || found.fixedMissDamage || (found.damageReplacement && found.halfDamageOnMiss) ||
         (found.charge && (attack.charge?.powerKey!==found.key || count!==1)) || found.otherDamage || found.criticalReview)
       return "引用攻击另有移动、选目标或伤害裁决，请核对原文。";
     for (const r of found.requirements??[])

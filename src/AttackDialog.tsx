@@ -1,8 +1,8 @@
 import ManualAttack,{ResponseList,tokenName} from "./battle/ManualAttack";
 import {loadPowers,responseOptions,responseUnavailable,type PowerBook,type ResponsePick} from "./battle/manualResponses";
-import {chooseHitDamage,type HitContext} from "./battle/hitState";
+import {bonusExpression,chooseHitDamage,type HitContext} from "./battle/hitState";
 import {damagePackets,sumDamage} from "./battle/damagePackets";
-import { areaDamageBonus, damageRoll, type DamagePreview, referencedPlan, withSegmentDamage, submittedParts, initialAttackBonus, riderRoll } from "./attackDamagePreview";
+import { areaDamageBonus, damageRoll, type DamagePreview, referencedPlan, withSegmentDamage, submittedParts, initialAttackBonus, riderRoll, hitDamageTotal } from "./attackDamagePreview";
 import {assignedSlots, segmentDice, splitSlots, planAttack, type PlannedAttack, type SegStats} from "./attackPlan";
 import { recoverAttack } from "./rollBranches";
 // 攻击结算条（底部固定、非模态，替代弹窗）——批1 核心 UI：
@@ -26,6 +26,7 @@ import { StatValue } from "./battle/StatValue";
 
 export interface AttackResolution {
   adjustments?:{
+    waiveDamage?:boolean;
     modifiers:Record<string,boolean>;
     hits:Record<string,boolean>;
     segmentHits:Record<string,(boolean|undefined)[]>;
@@ -64,6 +65,8 @@ const MODIFIERS: { key: string; label: string; value: number; tooltip?: string }
 
 /** 效果型威能：已语义化的效果摘要（供结算条直接展示） */
 function effectSummary(attack: AttackOption): string[] {
+  // 顺序瞬移的对象、距离和附效需要一起展示，沿用下方的完整原文。
+  if (attack.teleports) return [];
   const specs = attack.effectSpecs ?? [];
   if (specs.length === 0) return [];
   return specs.map((s) => {
@@ -275,13 +278,15 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
         if(cover[t.cid]==="partial")keys.add("cover");
       }
       const parts=MODIFIERS.filter(m=>overrides[m.key]??keys.has(m.key));
-      const {attack:advAttack,damage}=basicSituationalBonus(attack.conditionalBasic,parts.some(p=>p.key==="combatAdv"),t);
+      const combatAdvantage=parts.some(p=>p.key==="combatAdv");
+      const {attack:advAttack,damage}=basicSituationalBonus(attack.conditionalBasic,combatAdvantage,t);
       if (advAttack) parts.push({key:"nimbleBlade",label:"灵巧之刃",value:advAttack});
       const stats=effectiveStatsOf(attacker,bonus,{...attack,opponent:t});
       const defense=effectiveStatsOf(t,0,{...attack,opponent:attacker});
       const pending=new Set([...(attacker.rosterHidden ? [] : [...stats.attack.pending??[],...stats.damage.pending??[]]),
         ...(t.rosterHidden ? [] : defense[attack.defense].pending??[])]);
-      return {cid:t.cid,name:t.name,parts,damage,stats,defense,pending,total:parts.reduce((v,m)=>v+m.value,0)};
+      const bonusExpr=bonusExpression(attack,attacker,t,combatAdvantage);
+      return {cid:t.cid,name:t.name,parts,damage,stats,defense,pending,combatAdvantage,bonusExpr,total:parts.reduce((v,m)=>v+m.value,0)};
     });
   },[targets,checked,attacker,rangeType,flanking,conceal,cover,A.mods,auto.life.condMods,overrides,attack,bonus]);
   const modCount=(key:string)=>byTarget.filter(t=>t.parts.some(m=>m.key===key)).length;
@@ -501,9 +506,11 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
     : independentDmg || n ? damageKey(cid,n) : sharedKey;
 
   /** 需要掷伤害的目标：命中者 + （失手半伤时）未命中者 */
+  const [waive,setWaive]=useState(review?.adjustments?.waiveDamage??false);
+  const waiveDamage=!!attack.optionalDamage && waive && hitTargets.length>0;
   const damageTargets = useMemo(
-    () => (halfOnMiss ? targetResults : hitTargets),
-    [halfOnMiss, targetResults, hitTargets],
+    () => waiveDamage ? [] : (halfOnMiss ? targetResults : hitTargets),
+    [waiveDamage,halfOnMiss, targetResults, hitTargets],
   );
 
   // 每段在掷伤害前读取同一份战场，复核时沿用原段号。DM 明改全局表达式时沿用原覆盖规则。
@@ -516,7 +523,9 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       const add=(plan:Pick<AttackOption,"damageExpr"|"damageReplacement">,n?:number)=>{
         if (!plan.damageReplacement) return;
         const key=damageKey(t.cid,n);
-        out.set(key,{...chooseHitDamage(plan,attacker,target,battlefield,rulings[key]),
+        const combatAdvantage=byTarget.find(row=>row.cid===t.cid)?.combatAdvantage;
+        const context=battlefield && {...battlefield,combatAdvantage};
+        out.set(key,{...chooseHitDamage(plan,attacker,target,context,rulings[key]),
           cid:t.cid,n,base:plan.damageExpr,other:plan.damageReplacement.expr});
       };
       if (t.segments && segPlan) {
@@ -524,7 +533,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       } else add(workingAttack);
     }
     return out;
-  },[text,workingAttack,damageTargets,targets,segPlan,attacker,battlefield,rulings,halfOnMiss]);
+  },[text,workingAttack,damageTargets,targets,segPlan,attacker,battlefield,rulings,halfOnMiss,byTarget]);
   const pendingDamage=[...choices.values()].some(c=>!c.expr);
 
   // 自动掷伤害（auto.damage 开启时）
@@ -557,7 +566,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       setSegDmg(byT);
       return;
     }
-    const byTarget:Record<string,DmgRoll>={};
+    const rollsById:Record<string,DmgRoll>={};
     const riders:Record<string,ReturnType<typeof riderRoll>>={};
     let shared:DmgRoll|null=null;
     for (const t of damageTargets) {
@@ -566,13 +575,14 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       const roll=damageRoll({...workingAttack,damageExpr:base},t.crit,
         value=>book.read(rollKey(t.cid,t.crit),value));
       if(t.hit) riders[t.cid]=riderRoll(workingAttack,t.crit,!!flanking[t.cid],
-        expr=>book.read(JSON.stringify(["附加伤害",t.cid,1]),expr)?.total);
-      if (independentDmg || t.crit) byTarget[t.cid]=roll;
+        expr=>book.read(JSON.stringify(["附加伤害",t.cid,1]),expr)?.total,
+        text===workingAttack.damageExpr ? byTarget.find(row=>row.cid===t.cid)?.bonusExpr : undefined);
+      if (independentDmg || t.crit) rollsById[t.cid]=roll;
       else shared=roll;
     }
-    setDmgRolls({byTarget,shared,riders});
+    setDmgRolls({byTarget:rollsById,shared,riders});
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [choices,pendingDamage,segHitKey, text, independentDmg, isEffect, dmgVer, A.damage, effHits, segPlan, halfOnMiss, damageTargets,flanking]);
+  }, [choices,pendingDamage,segHitKey, text, independentDmg, isEffect, dmgVer, A.damage, effHits, segPlan, halfOnMiss, damageTargets,flanking,byTarget]);
 
   /** 逐目标最终伤害（自动骰 / 手动输入；未命中=0，失手半伤=半数）。
    * B1：命中后在「骰值」上加入攻击者伤害骰修正（effectDmgMod），再交给目标侧管线。 */
@@ -580,8 +590,9 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
   const previewTargets = useMemo(() => targetResults.map(t=>{
     if(!t.segments || !segPlan) {
       const extra=autoDamage && t.hit && dmgRolls?.riders[t.cid];
-      const damageReason=choices.get(damageKey(t.cid))?.reason;
-      const combatAdvantage=byTarget.find(x=>x.cid===t.cid)?.parts.some(p=>p.key==="combatAdv");
+      const {combatAdvantage,bonusExpr}=byTarget.find(x=>x.cid===t.cid)!;
+      const damageReason=waiveDamage ? "选择不造成伤害" : t.hit && bonusExpr && text===attack.damageExpr
+        ? "条件附伤 "+bonusExpr+(extra?"（+"+extra.value+"）":"") : choices.get(damageKey(t.cid))?.reason;
       return {...t,damageReason,combatAdvantage,fixedMiss:!t.hit && attack.fixedMissDamage!==undefined,...(extra && extra.type ? {additionalDamage:{value:extra.value,type:extra.type}} : {})};
     }
     const effectDmgMod=byTarget.find(x=>x.cid===t.cid)!.stats.damage.delta;
@@ -593,7 +604,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       return withSegmentDamage({...s,damageReason:choice?.reason},plan,halfOnMiss,autoDamage,effectDmgMod,
         segDmg[t.cid]?.[n], Number.isSafeInteger(raw) && raw>=0 ? raw : 0);
     })};
-  }),[choices,targetResults,segPlan,segDmg,segDmgManual,halfOnMiss,autoDamage,byTarget,dmgRolls,attack.fixedMissDamage]);
+  }),[choices,targetResults,segPlan,segDmg,segDmgManual,halfOnMiss,autoDamage,byTarget,dmgRolls,attack.fixedMissDamage,waiveDamage,text,attack.damageExpr]);
   const dmgResults: Record<string, number> = useMemo(() => {
     const out: Record<string, number> = {};
     if (isEffect || !text) return out;
@@ -620,12 +631,8 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       const delta=expr && !t.crit ? areaDamageBonus(workingAttack,expr) : 0;
       const effectDmgMod=row.stats.damage.delta;
       if (t.hit) {
-        const extra=row.damage;
-        if (!autoDamage) {
-          out[t.cid] = Math.max(0,manualOf(t.cid)+delta);
-        } else {
-          out[t.cid]=Math.max(0,baseOf(t)+delta+effectDmgMod+extra)+(dmgRolls?.riders[t.cid]?.value??0);
-        }
+        const base=autoDamage ? baseOf(t)+effectDmgMod+row.damage : manualOf(t.cid);
+        out[t.cid]=hitDamageTotal(workingAttack,waiveDamage,base+delta,autoDamage ? dmgRolls?.riders[t.cid]?.value : 0);
         continue;
       }
       if (halfOnMiss) {
@@ -638,7 +645,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
       out[t.cid] = 0;
     }
     return out;
-  }, [byTarget, isEffect, previewTargets, autoDamage, dmgManual, sharedManual, independentDmg, text, dmgRolls, damageTargets, segPlan, segDmg, segDmgManual, halfOnMiss, effectDmgMod, workingAttack,choices]);
+  }, [byTarget, isEffect, previewTargets, autoDamage, dmgManual, sharedManual, independentDmg, text, dmgRolls, damageTargets, segPlan, segDmg, segDmgManual, halfOnMiss, effectDmgMod, workingAttack,choices,waiveDamage]);
 
   // 批 3 · 伤害修正：复用 engine.computeDamage 对每个命中/半伤目标做「类型→抗力/易伤/免疫→虚弱/虚体」结算，
   // 在结算条直接显示「裸伤害 → 实扣」；与 App 实际应用共用同一函数与同一组参数（B1）。
@@ -801,7 +808,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
     onResolve({
       attack:originalAttack,
       d20: res[0]?.roll ?? null,
-      adjustments:{modifiers:overrides,hits:hitOverride,segmentHits:segHitOverride},
+      adjustments:{modifiers:overrides,hits:hitOverride,segmentHits:segHitOverride,waiveDamage},
       dice: book.history().map(e=>({...e,actor:attacker.cid,power:attack.key,branch:replay?.id??review?.dice?.[0]?.branch,choice:replay?"correct":review?.dice?.[0]?.choice})),
       attackBonus: bonus,
       modTotal: totalMod,
@@ -1019,6 +1026,7 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
                     <span className="es-settle-row-name">{t.name}</span>
                     {t.segments && <span className="es-settle-multi">×{t.segments.length}</span>}
                     {!attacker.rosterHidden && resolvedExpr && <span className="es-settle-shared">{resolvedExpr}</span>}
+                    {!attacker.rosterHidden && t.hit && attack.bonusDamage && t.damageReason && <span>{t.damageReason}</span>}
                     {shared && !t.segments && <span className="es-settle-shared">共享</span>}
                     {t.segments ? (
                       <>
@@ -1204,6 +1212,9 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
         {/* 底部操作 */}
         <div className="es-settle-actions">
           <div className="es-settle-actions-left">
+            {attack.optionalDamage && hitTargets.length>0 && <label>
+              <input type="checkbox" checked={waive} onChange={e=>setWaive(e.target.checked)}/>不造成伤害，保留瞬移
+            </label>}
             {prior && !review && <button className={"es-settle-manual"+(replay?" on":"")} onClick={switchReplay}
               title="相同目标的额外攻击也沿用原骰">{replay?"已沿用 · 改为新掷":"沿用撤回骰值"}</button>}
             {A.roll && A.hit && A.damage && A.mods && (

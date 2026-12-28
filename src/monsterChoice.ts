@@ -161,8 +161,64 @@ function choiceContext(p:AttackOption,owner:string) {
   return {fields,effects,free};
 }
 
+/** 只在整个威能的主语、时点、落点和附效均明确时替换初读结果。 */
+function readMovementChoice(p:AttackOption,owner:string) {
+  if (p.usageReview || p.triggerAction || p.trigger || p.multiHits || p.multiRefs || p.second ||
+      p.sustain || p.attackVar || p.conditionalBasic || p.critExpr || p.target!=="一个生物") return;
+  const text=p.effectText.replace(/\s/g,"");
+  const effect=/^效果：该([^。，]+?)瞬移一个邻接它的生物([1-9]\d*)格然后瞬移到一个邻接该生物的格子。该生物提供战斗优势给该\1直到该\1下回合结束。$/.exec(text);
+  const pair=(distance:number,when?:"hit"):NonNullable<AttackOption["teleports"]>=>[
+    {when,mover:"target",destination:{distance}},
+    {when,mover:"source",destination:{adjacentTo:"target"}},
+  ];
+  if (effect && effect[1]===owner && p.kind==="minor" && p.attack===null && p.effect && Number.isSafeInteger(+effect[2])) {
+    p.range="近战 1";
+    p.teleports=pair(+effect[2]);
+    p.effectSpecs=[{kind:"grantCA",raw:p.effect.split("。")[1],grantCA:true,sourceOnly:true,
+      untilSourceEnd:true,duration:"直到来源下回合结束",label:"向来源提供战斗优势"}];
+  } else {
+    if (p.kind!=="standard" || p.attack===null || !p.hit) return;
+    const prefix=/^攻击：近战[1-9]\d*（一个生物）\+\d+vs\.?(?:AC|反射)命中：/.exec(text);
+    if (!prefix) return;
+    const body=text.slice(prefix[0].length);
+    const base=baseHit.exec(body);
+    if (!base || base[1]!==p.damageExpr || !parseDiceExpr(base[1])) return;
+    const rest=body.slice(base[0].length);
+    const teleport=/^，且该([^。，]+?)瞬移目标([1-9]\d*)格。然后该\1瞬移到一个邻接目标的空间。该\1可以选择让这次攻击不造成伤害。失手：该\1瞬移([1-9]\d*)格。$/.exec(rest);
+    const advantage=/^，若该([^。，]+?)对目标拥有战斗优势则(外加|为)(\d+d\d+(?:[+-]\d+)?)伤害。(效果：|此外，)该\1可以快步([一二两三四五六七八九十]|[1-9]\d*)格。$/.exec(rest);
+    const states=/^，若目标处于((?:定身|受缚|震慑|昏迷)(?:、(?:定身|受缚|震慑|昏迷))*或(?:定身|受缚|震慑|昏迷))则外加(\d+d\d+(?:[+-]\d+)?)伤害。此外，目标定身（豁免终止）。效果：该([^。，]+?)快步最多([一二两三四五六七八九十]|[1-9]\d*)格。$/.exec(rest);
+    if (teleport && teleport[1]===owner && base[2]==="光耀" && p.damageType==="radiant" &&
+        Number.isSafeInteger(+teleport[2]) && Number.isSafeInteger(+teleport[3])) {
+      p.teleports=[...pair(+teleport[2],"hit"),{when:"miss",mover:"source",destination:{distance:+teleport[3]}}];
+      p.optionalDamage=true;
+      p.effectSpecs=undefined;
+    } else if (!base[2] && advantage && owner.startsWith(advantage[1]) && parseDiceExpr(advantage[3]) &&
+        Number.isSafeInteger(quantity(advantage[5]))) {
+      const hitOnly=advantage[4]==="此外，";
+      const replace=advantage[2]==="为";
+      if (hitOnly!==replace) return;
+      if (replace) p.damageReplacement={ifBattle:{kind:"combatAdvantage"},expr:advantage[3],label:"对目标拥有战斗优势"};
+      else p.bonusDamage={requiresAdvantage:true,expr:advantage[3]};
+      p.shiftAfter={distance:quantity(advantage[5]),hitOnly};
+      p.effectSpecs=undefined;
+    } else if (!base[2] && states && owner.endsWith(states[3]) && parseDiceExpr(states[2]) &&
+        Number.isSafeInteger(quantity(states[4]))) {
+      const ifState=stateOf("若目标"+states[1],owner);
+      if (!ifState) return;
+      p.bonusDamage={ifState,expr:states[2]};
+      p.shiftAfter={distance:quantity(states[4])};
+      p.effectSpecs=[{kind:"condition",condition:"immobilized",raw:"目标定身（豁免终止）",when:"hit",saveOn:"end",onResolve:true}];
+    } else return;
+  }
+  p.coverage="fully";
+  p.unparsed=undefined;
+  return text;
+}
+
 /** 整段匹配，先读攻击前的状态。作为前提的倒地、定身不写到目标。 */
 export function readDamageChoice(p:AttackOption,owner:string) {
+  const movement=readMovementChoice(p,owner);
+  if (movement) return movement;
   // 固定值没有骰式时，初读可能把整句标为手动。仅重试唯一未读的完整命中栏，
   // 不覆盖使用限制、触发、未知前缀或其他段落的裁决。
   if (p.coverage==="manual" && p.hit && !p.usageReview && !p.triggerAction && p.kind==="standard" &&

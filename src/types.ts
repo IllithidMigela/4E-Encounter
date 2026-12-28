@@ -193,6 +193,7 @@ export interface OngoingDamage {
 export type HitState = { subject:"source"|"target"; condition:ConditionKey|"bloodied"; negate?:boolean;
   otherSource?:boolean; or?:HitState[] };
 export type BattlefieldCondition =
+  | { kind:"combatAdvantage" }
   | { kind:"attackMode"; mode:"charge"|"opportunity" }
   | { kind:"burstOrigin" } | { kind:"noCover" } | { kind:"hiddenFromTarget" }
   | { kind:"perception"; observer:"source"|"target"; test:"unseen"|"invisible"|"concealed"|"totalConcealment" }
@@ -483,7 +484,13 @@ export interface AttackOption {
   /** 攻击前后各自选格。盟友快步在命中推移完成后选人，失手仍可执行。 */
   shiftBefore?: number;
   prepaidShift?: boolean;
-  shiftAfter?: {distance:number; allyWithin?:number};
+  shiftAfter?: {distance:number; allyWithin?:number; hitOnly?:boolean};
+  /** 顺序选格。邻接以本步开始时的实际位置为准。 */
+  teleports?: {when?:"hit"|"miss"; mover:"source"|"target"; destination:
+    {distance:number} | {adjacentTo:"target"|"source"}}[];
+  optionalDamage?: boolean;
+  /** 与基础伤害合并后只做一次减免。 */
+  bonusDamage?: {expr:string} & ({ifState:HitState} | {requiresAdvantage:true});
   targetZone?: {fog:"light"; radius:number};
   fixedMissDamage?: number;
   criticalReview?: string;

@@ -5,9 +5,9 @@ import {canAct,canMove,prohibited} from "./conditionRules";
 export interface PendingGrant {actor:string;source:string;rule:GrantedAction;allyWithin?:number}
 
 /** 先结算推移，再按最新位置选择一名受令盟友。 */
-export function shiftOrder(power:AttackOption,source:string):PendingGrant|undefined {
+export function shiftOrder(power:AttackOption,source:string,hit=false):PendingGrant|undefined {
   const move=power.shiftAfter;
-  if (!move) return;
+  if (!move || (move.hitOnly && !hit)) return;
   return {source,actor:source,allyWithin:move.allyWithin,
     rule:{basic:[],cost:move.allyWithin?"free":"none",target:"normal",shift:move.distance}};
 }
