@@ -160,8 +160,22 @@ export const DAMAGE_TYPE_ZH: Record<string, DamageType> = {
   挥砍: "physical",
 };
 
+/** 由受令者自己的基本攻击和速度实例化，目标关系也以受令者为准。 */
+export interface GrantedAction {
+  basic: ("melee"|"ranged")[];
+  cost: "free"|"none";
+  target: "chosen"|"nearestAlly"|"normal";
+  shift?: "speed";
+  onHitSlide?: number;
+}
+export type SaveFailure = {grant:GrantedAction} | {linkedCondition:ConditionKey};
+
 /** 持续伤害（结构化）：不同类型各自生效各自豁免，相同类型取最高 */
 export interface OngoingDamage {
+  failures?: SaveFailure[];
+  failed?: number;
+  sourceId?: string;
+  linkedCondition?: ConditionKey;
   /** 伤害类型（标准键或原始中文；缺省/空 = 无类型） */
   type?: string;
   value: number;
@@ -179,6 +193,7 @@ export type HitState = { subject:"source"|"target"; condition:ConditionKey|"bloo
 export type Prohibition = "concealment" | "shift" | "stand" | "teleport";
 
 export interface EffectSpec {
+  failures?: SaveFailure[];
   /** 随攻击结果提交，和伤害共用撤回记录。 */
   onResolve?: boolean;
   ifState?: HitState;
@@ -385,6 +400,11 @@ export interface TurnResponse {
 
 /** 一条攻击/特性选项 */
 export interface AttackOption {
+  basicMode?: "melee"|"ranged";
+  grant?: GrantedAction;
+  recipients?: {distance:number;alliesOnly:boolean;max:number};
+  /** 仅在受令者的本次检定上携带。 */
+  grantedBy?: {source:string;rule:GrantedAction};
   statRule?: import("./battle/statRules").StatRule;
   /** 由攻击来源明确提供，不能从攻击者脚下的地形推定。 */
   sourceType?: string;
@@ -432,6 +452,9 @@ export interface AttackOption {
   /** 怪物显式重击骰式替换普通伤害。旧存档未指定掷骰时沿用最大值。 */
   critExpr?: string;
   rollCritical?: boolean;
+  additionalDamage?: {expr:string;type:DamageType;critical?:number};
+  flankingDamage?: string;
+  bloodiedAttack?: number;
   criticalFrom?: number;
   attackRoll?: {count:2;keep:"either"};
   damageReplacement?: { ifState:HitState; expr:string };
@@ -444,7 +467,7 @@ export interface AttackOption {
   /** 次命中（「如果…则」条件附加命中） */
   second?: string;
   /** SEQ-05。只在主段完成后读取，次段独立检定，共用主段费用。 */
-  primary?: { fixedAbility?: boolean; levelDamage?: boolean; onHit?: { radius: number; attack: AttackOption } };
+  primary?: { fixedAbility?: boolean; levelDamage?: boolean; onHit?: { radius: number; sameTarget?:boolean; attack: AttackOption } };
   secondaryOf?: string;
   /** 未命中效果 */
   miss?: string;
@@ -954,6 +977,7 @@ export interface DiceResult {
 
 /** 攻击结算中单个目标的命中判定结果（每个目标独立掷攻击骰） */
 export interface TargetResolution {
+  additionalDamage?: {value:number;type:DamageType};
   damageType?: string;
   cid: string;
   name: string;

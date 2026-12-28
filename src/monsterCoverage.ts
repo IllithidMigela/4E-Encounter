@@ -97,8 +97,12 @@ const patterns: Pattern[] = [
     name: "复合引用",
     match: /(?:使用|进行)([一二两三四\d]+次)?([^，,。；或]{1,16}?)[，,]?或(?:使用|进行)?([^，,。；]{1,24})(?:[，,]分别对不同的生物使用)?/g,
     missing: (p, m) => {
+      if (p.grant || p.effectSpecs?.some(s=>s.failures?.some(f=>"grant" in f))) return false;
       if (!p.multiRefs?.length && !p.segmentOptions && !(m[1] && /^(?:[一二两三四\d]+次)|攻击$/.test(m[3]))) return false;
       const move=p.movingAttack;
+      if (move?.timing==="after" && move.attacks.length===2 && move.mode==="shift" &&
+          m.input.endsWith("快步"+move.distance+"格并"+m[0]+(m.input.endsWith("。")?"。":"")) &&
+          m[1]==="一次" && m[2].endsWith("攻击") && m[3].endsWith("攻击")) return false;
       if (move?.segmentCounts?.join(",")==="1,2" && p.segmentRule?.distinct && move.attacks.length===1 &&
           m[1]==="一次" && m[3]==="两次" && m[0].endsWith("分别对不同的生物使用")) return false;
       // 固定的引用列表不能表达任选。编号表也不能证明段数可变。

@@ -18,6 +18,8 @@ import { applyResponses, damageResponseEvents, responseEffectText, responseLabel
 import type { saveRoll } from "../battle/saveRoll";
 import { expiredConditionTargets } from "../battle/turn";
 import { planPhaseTriggers, resolvePhaseHit } from "./phaseTriggers";
+import { ongoingSave } from "../battle/ongoingSave";
+import type { PendingGrant } from "../battle/grantedAction";
 
 type Check = ReturnType<typeof saveRoll>;
 type Tone = LogEntry["tone"];
@@ -28,6 +30,7 @@ interface BoundaryInput {
   settings:Pick<Settings,"auto"|"manualMode">;
 }
 type BoundaryEvent =
+  | {kind:"grant"; order:PendingGrant}
   | {kind:"battle"; event:ResponseEvent}
   | {kind:"snapshot"; cid:string}
   | {kind:"write"; next:Combatant}
@@ -36,6 +39,7 @@ type BoundaryEvent =
   | {kind:"hpZero"; cid:string; hp:number};
 
 interface Step {
+  grant:(order:PendingGrant)=>void;
   node:TraceNode;
   field:Map<string,Combatant>;
   get:(id?:string)=>Combatant;
@@ -162,8 +166,9 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
     for (const od of actor.ongoingDamage ?? []) {
       if ((od.saveOn ?? "end") !== at) continue;
       if(settings.manualMode && done(actor,round,saveId(od)))continue;
-      const label = "持续"+(od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : "")+"伤害 "+od.value;
-      addSave("豁免 · "+label,cur+":"+at+":"+label,auto.turn.saveEnd,({get,log,change,saveResult},rollCheck)=>{
+      const label = "持续"+(od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : "")+"伤害 "+od.value+
+        (od.linkedCondition?"与"+CONDITION_LABEL[od.linkedCondition]:"");
+      addSave("豁免 · "+label,cur+":"+at+":"+label,auto.turn.saveEnd,({get,log,change,saveResult,grant},rollCheck)=>{
         const x = get();
         const idx = x.ongoingDamage?.findIndex(v=>v.type===od.type && v.value===od.value && (v.saveOn??"end")===at) ?? -1;
         if (idx<0) return;
@@ -171,8 +176,13 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
         const mod = saveModOf(x);
         const check = rollCheck(mod);
         const roll = rollSavesAtTurnEnd({...x,ongoingDamage:[od]},()=>check.value,mod,at).rolls[0];
-        if (roll.ok) change(cur,c=>({...c,ongoingDamage:c.ongoingDamage?.filter((_,i)=>i!==idx)}));
+        const result=ongoingSave(x,idx,roll.ok);
+        if (result.next!==x) change(cur,()=>result.next);
         saveResult(check,roll.ok,label);
+        if (result.review) log(result.review,"warn");
+        if (result.grant) grant({actor:cur,source:od.sourceId??cur,rule:result.grant});
+        const linked=result.next.ongoingDamage?.[idx]?.linkedCondition;
+        if (!roll.ok && linked && !od.linkedCondition) log("附加"+CONDITION_LABEL[linked]+"，与持续伤害共同豁免终止。");
       });
     }
   };
@@ -387,7 +397,8 @@ export function applyBoundary(plan:Ready, seq:number, draw:typeof saveRoll) {
     }
     deathCheck=false;
     const deaths:Combatant[]=[];
-    row.run({node,field:local,get,change,log,roll,saveResult,deathSave,refreshed,died:target=>deaths.push(target)});
+    row.run({node,field:local,get,change,log,roll,saveResult,deathSave,refreshed,died:target=>deaths.push(target),
+      grant:order=>events.push({kind:"grant",order})});
     if (!settings.manualMode && !deathCheck) for (const [id,old] of before) {
       const after=get(id);
       if (after.hp>=old.hp) continue;

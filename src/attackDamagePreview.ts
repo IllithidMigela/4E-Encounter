@@ -1,8 +1,23 @@
-import type { AttackSegment } from "./types";
+import type { AttackOption, AttackSegment, Combatant } from "./types";
+import { isBloodied } from "./core/rules/hp";
 import type { SegStats } from "./attackPlan";
 import { maxDamage } from "./dice";
 
 export interface DamagePreview {total:number;parts:number[];expr?:string}
+
+export function initialAttackBonus(power:AttackOption,actor:Combatant) {
+  return power.bloodiedAttack!==undefined && isBloodied(actor) ? power.bloodiedAttack : power.attack??0;
+}
+
+export function riderRoll(power:AttackOption,crit:boolean,flanking:boolean,read:(expr:string)=>number|undefined) {
+  const extra=power.additionalDamage;
+  const expr=extra?.expr ?? (flanking ? power.flankingDamage : undefined);
+  if (!expr) return;
+  const value=crit ? extra?.critical??maxDamage(expr) : read(expr);
+  if (value===undefined) throw Error("无法解析附加伤害骰式");
+  // 无类型夹击伤害与原伤害相加，只结算一次减免。
+  return {value,type:extra?.type};
+}
 
 export function damageRoll(plan:Pick<SegStats,"damageExpr"|"critExpr"|"rollCritical">,crit:boolean,
   read:(expr:string)=>DamagePreview|null|undefined):DamagePreview {

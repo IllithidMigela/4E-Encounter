@@ -101,7 +101,7 @@ it.each([["罗刹妖弓箭手","基本远程：长弓（武器）"],["罗刹妖�
 });
 it("重击范围、附加伤害和歧义保留边界",()=>{
   expect(original("MM","巴洛炎魔","枭首斩（闪电，武器）").criticalFrom).toBe(15);
-  expect(original("MM2","地亚空地震先锋","战镐（雷鸣，武器）").coverage).toBe("partial");
+  expect(original("MM2","地亚空地震先锋","战镐（雷鸣，武器）").additionalDamage).toEqual({expr:"1d8",type:"thunder",critical:8});
   const p=original("MM","火巨灵卡拉金","弯刀（火焰，武器）");
   expect(p.coverage).toBe("partial");
   expect(p.critExpr).toBeUndefined();

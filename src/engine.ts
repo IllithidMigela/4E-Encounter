@@ -488,7 +488,7 @@ export function addOngoingDamage(c: Combatant, od: OngoingDamage): void {
   if (idx >= 0) {
     if (od.value > list[idx].value) list[idx] = { ...od, type: list[idx].type };
   } else {
-    list.push({ type: od.type, value: od.value, saveOn: od.saveOn ?? "end", ...(od.note ? { note: od.note } : {}) });
+    list.push({ ...od, saveOn: od.saveOn ?? "end" });
   }
   c.ongoingDamage = list;
 }

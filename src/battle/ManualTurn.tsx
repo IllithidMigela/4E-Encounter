@@ -1,4 +1,5 @@
 import {dealDamage,heal,freqKindOf,isDead} from "../engine";
+import {ongoingSave} from "./ongoingSave";
 import {DAMAGE_TYPE_LABEL, type Combatant,type DamageType,type OngoingDamage} from "../types";
 
 export type Task={id:string;label:string;at:"start"|"end";kind:"damage"|"regen"|"save"|"effectSave"|"charge"|"death";amount?:number;key?:string;od?:OngoingDamage};
@@ -44,7 +45,10 @@ export function settleTask(c:Combatant,round:number,t:Task,result:string){
     }
   }
   if(t.kind==="charge" && result==="充能成功" && t.key)next.powerUses={...c.powerUses,[t.key]:0};
-  if(t.kind==="save" && result==="成功")next.ongoingDamage=c.ongoingDamage?.filter(o=>saveId(o)!==t.id);
+  if(t.kind==="save" && (result==="成功" || result==="失败")){
+    const index=c.ongoingDamage?.findIndex(o=>saveId(o)===t.id)??-1;
+    return ongoingSave(next,index,result==="成功").next;
+  }
   if(t.kind==="effectSave" && result==="成功")next.effects=c.effects?.filter(e=>
     e.duration!=="豁免终止" || e.kind!=="buff" ||
     JSON.stringify(["effectSave",e.label,e.source,e.manualTimer?.source])!==t.id);

@@ -11,6 +11,8 @@ import {invalidTarget,recheckAttack,attackBasis} from "./battle/recheckAttack";
 import { paidUses, paymentIntact, PowerDeclarations, powerPayment, planTriggeredUses } from "./battle/declaration";
 import { isBloodied } from "./core/rules/hp";
 import { applySegmentEffects } from "./battle/segmentEffects";
+import { grantedOptions, grantedSlide, recipients, type PendingGrant } from "./battle/grantedAction";
+import { ongoingSave } from "./battle/ongoingSave";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
 import MoveStopDialog,{type Waypoint} from "./battle/MoveStopDialog";
 import {countAttempts,leavingOA,left,modeName,moveLimit,nextEntry,onEntry,skipReason,type Journey,type MoveStop} from "./battle/movingAttack";
@@ -500,7 +502,9 @@ export default function App() {
   // 近程爆发的起始格（大型生物可点自身占用格选择；null=默认左上格）
   const [aimOrigin, setAimOrigin] = useState<Point | null>(null);
   /** 复用落点选择及取消操作。快步在提交前另行寻路。 */
-  const [teleportMode, setTeleportMode] = useState<{ cid: string; range: number;
+  const [grants,setGrants]=useState<PendingGrant[]>([]);
+  const [endingGrant,setEndingGrant]=useState(false);
+  const [teleportMode, setTeleportMode] = useState<{ cid: string; range: number; grantedShift?:boolean;
     power?: {attack:AttackOption; round:number; origin:Point} } | null>(null);
   // 多目标威能（如 一个或两个生物）已点选的目标 cid 列表
   const [aimSel, setAimSel] = useState<string[]>([]);
@@ -3055,6 +3059,21 @@ export default function App() {
   const placeSelfMove = useCallback((intent:NonNullable<typeof teleportMode>, actor:Combatant, dest:Point)=>{
     const power = intent.power;
     const from = actor.pos;
+    if (intent.grantedShift) {
+      const checked=checkCombatants.find(c=>c.cid===actor.cid)??actor;
+      if (!from || pendingAttack || pendingOA || moveSessionRef.current || undoRef.current) return;
+      const plan=planSegment(checked,"shift",Math.min(intent.range,effectiveMoveLimit(checked)),dest,
+        {cols:mapCols,rows:mapRows,combatants,obstacles,chasm,traps,difficult,water,fog});
+      if (typeof plan==="string") {pushLog(plan,"warn");return;}
+      beginUndo(round,actor.cid,responseName(actor)+" 受令快步");
+      snapBefore(actor.cid);
+      setTeleportMode(null);
+      setAimArea(null);
+      moveSessionRef.current={mover:actor,remaining:plan.path,traveled:[],startPos:from,
+        opts:{dist:plan.dist,limited:false,shift:true}};
+      runMoveSessionRef.current();
+      return;
+    }
     const attack = actor.attacks.find(a=>a.key===power?.attack.key);
     if (!power || !from || !attack || attack!==power.attack || round!==power.round ||
         from.x!==power.origin.x || from.y!==power.origin.y || actor.cid!==turnOrder[turnIndex] ||
@@ -3217,7 +3236,7 @@ export default function App() {
           return;
         }
         const dest = { x, y };
-        if (teleportMode.power?.attack.selfMove) {
+        if (teleportMode.grantedShift || teleportMode.power?.attack.selfMove) {
           placeSelfMove(teleportMode,mover,dest);
           return;
         }
@@ -3930,6 +3949,7 @@ export default function App() {
     for (const edge of plan.edges) battleBus.emit(edge);
     for (const event of events) {
       switch (event.kind) {
+        case "grant": setGrants(prev=>[...prev,event.order]);break;
         case "battle": battleBus.emit(event.event); break;
         case "snapshot": snapBefore(event.cid); break;
         case "write":
@@ -3953,18 +3973,21 @@ export default function App() {
       snapshotCombatants(title+"时画面",after);
       setPhase("action");
     }
-    done?.();
+    if (!start && events.some(e=>e.kind==="grant")) setEndingGrant(true);
+    else done?.();
     });
   },[askResponses,turnOrder,turnIndex,combatants,round,settings,snapBefore,patchCombatant,pushTurnLog,beginUndo,commitUndo,
     snapshotCombatants,mapCols,mapRows,obstacles,zones,onCombatantDied]);
 
+  const advanceAfterSaves=useCallback(()=>{
+    expireZones(zones.filter(z=>z.duration==="untilOwnerTurnEnd" && z.ownerCid===turnOrder[turnIndex]).map(z=>z.id),"区域效果到期","end");
+    nextTurn();
+  },[turnOrder,turnIndex,expireZones,zones,nextTurn]);
   const finishTurn = useCallback((choice?:PhaseChoice)=>{
-    runBoundary("end",choice,()=>{
-      expireZones(zones.filter(z=>z.duration==="untilOwnerTurnEnd" && z.ownerCid===turnOrder[turnIndex]).map(z=>z.id),"区域效果到期","end");
-      nextTurn();
-    });
-  },[runBoundary,turnOrder,turnIndex,round,expireZones,zones,nextTurn]);
+    runBoundary("end",choice,advanceAfterSaves);
+  },[runBoundary,advanceAfterSaves]);
   const endTurn = useCallback(()=>{
+    if (grants.length || endingGrant || teleportMode?.grantedShift || pendingAttack?.attack.grantedBy) return;
     if (settings.manualMode && pendingAttack) {
       pushLog("请先确认或取消本次手动记录。","warn");
       return;
@@ -3980,7 +4003,7 @@ export default function App() {
     }
     if (phase==="end") nextTurn(); // 回退到已结算的回合末，不能重掷。
     else finishTurn();
-  },[startOrderPrompt,phase,finishTurn,nextTurn,settings.manualMode,pendingAttack,pushLog,combatants,turnOrder,turnIndex,round]);
+  },[startOrderPrompt,phase,finishTurn,nextTurn,settings.manualMode,pendingAttack,pushLog,combatants,turnOrder,turnIndex,round,grants,endingGrant,teleportMode]);
 
   useEffect(()=>{
     if (phase==="start" && !startOrderPrompt) runBoundary("start");
@@ -4280,14 +4303,19 @@ export default function App() {
   );
 
   // SEQ-05：等主段伤害与响应写回后，按主目标所在格重新核对爆发范围。
-  const [follow,setFollow]=useState<{actor:string; origin:string; radius:number; attack:AttackOption}>();
+  const [follow,setFollow]=useState<{actor:string; origin:string; radius:number; sameTarget?:boolean; attack:AttackOption}>();
   useLayoutEffect(()=>{
     if(!follow)return;
     setFollow(undefined);
     const actor=combatants.find(c=>c.cid===follow.actor);
     const origin=combatants.find(c=>c.cid===follow.origin);
-    if(!actor?.pos || isDead(actor) || !canAct(actor).ok || !origin?.pos || origin.size!==1 || pendingAttack || manual){
+    if(!actor?.pos || isDead(actor) || !canAct(actor).ok || !origin?.pos ||
+        (follow.sameTarget ? isDead(origin) : origin.size!==1) || pendingAttack || manual){
       pushLog("次攻击的施放者、起始格或结算条件需 DM 核对，请按原文处理。","warn");
+      return;
+    }
+    if(follow.sameTarget){
+      settleAttack(actor,follow.attack,[origin.cid],"次要攻击 · 原目标，不另扣动作与次数");
       return;
     }
     const center=origin.pos;
@@ -4314,6 +4342,12 @@ export default function App() {
     // 攻击命中 + 含推拉滑 → 进入强制移动方向模式（仅命中目标，批 1-8）；无推拉滑 → 直接语义化挂载效果
     // 批 4-4a-3：物体不参与强制移动/状态挂载（墙/陷阱不可被推拉、不受状态影响）
     const hitCids = r.targets.filter((t) => t.hit && !isObjectCid(t.cid)).map((t) => t.cid);
+    const rule=r.attack.grant;
+    if (rule && hitCids.length) setGrants(prev=>[...prev,...hitCids.map(actor=>({actor,source:attacker.cid,rule}))]);
+    const slide=grantedSlide(r.attack,hitCids.length>0);
+    if (slide) {
+      setEffectMove({...slide,moved:[],mover:attacker.cid,hitOnly:[attacker.cid],origPts:{}});
+    }
     const next=r.attack.primary?.onHit;
     if(next && hitCids.length===1 && r.targets.length===1){
       setFollow({actor:attacker.cid,origin:hitCids[0],...next});
@@ -4397,6 +4431,11 @@ export default function App() {
         }
         commitUndo();
         setPendingAttack(null);
+        const rule=r.attack.grant;
+        if (rule && r.attack.recipients) {
+          setGrants(prev=>[...prev,...r.targets.map(t=>({actor:t.cid,source:attacker.cid,rule}))]);
+          return;
+        }
         // 批 2b-4：区域效果 zone / 墙（效果型威能射程为 区域N… 或 区域N墙M → 进入放置模式）
         const wallMatch = r.attack.range.match(/区域(\d+)墙(\d+)/);
         const zonePr = parseRange(r.attack.range);
@@ -4952,6 +4991,20 @@ export default function App() {
       }
       const at=liveMoment.current;
       if(!at || liveOA.current || resumePower.current || r.attack.key!==pendingAttack.attack.key)return;
+      if (r.attack.recipients) {
+        const rule=r.attack.recipients;
+        const choices=recipients(attacker,rule,combatants,obstacles);
+        if (!r.targets.length || r.targets.length>rule.max || r.targets.some(t=>!choices.some(c=>c.cid===t.cid))) {
+          window.alert("请在范围内选择 1 至 "+rule.max+" 名有效受令者。");
+          return;
+        }
+      }
+      if (r.attack.grantedBy) {
+        const options=grantedOptions({...r.attack.grantedBy,actor:attacker.cid},checkCombatants,obstacles,settings.auto.turn.actionBudget);
+        if (r.targets.length!==1 || !options?.attacks.some(a=>a.target.cid===r.targets[0].cid && a.attack.key===r.attack.key)) {
+          pushLog("受令攻击条件已改变，请 DM 核对。","warn");setPendingAttack(null);return;
+        }
+      }
       const payment = beginPowerUse(declarations.current,pendingAttack,attacker,r.attack,round,r.targets.length > 0,()=>{
         beginUndo(round, attacker.cid, `${attacker.name} 使用【${r.attack.name}】`);
       });
@@ -4994,7 +5047,7 @@ export default function App() {
       }
       resolveAttackBody(r);
     },
-    [armPower,checkSegments,pendingAttack, combatants, settings, mapCols, mapRows, obstacles, applyOaTo, resolveAttackBody, filterTriggersByEconomy, pushLog, beginUndo, snapBefore, patchCombatant, round, pushTurnLog],
+    [armPower,checkSegments,pendingAttack,combatants,checkCombatants,settings,mapCols,mapRows,obstacles,applyOaTo,resolveAttackBody,filterTriggersByEconomy,pushLog,beginUndo,snapBefore,patchCombatant,round,pushTurnLog],
   );
 
   /** 批 2-3：借机结算条回调——应用（结算伤害 + 继续原动作）/ 跳过（DM 裁决，继续原动作）/ 取消（放弃原动作） */
@@ -5582,6 +5635,12 @@ export default function App() {
         setPendingPlace(null);
         setSceneToolState(null);
         setSelectedId(attackerId);
+        if (attack.recipients && attack.grant && !manual) {
+          const choices=recipients(attacker,attack.recipients,combatants,obstacles);
+          if (!choices.length) {pushLog("范围内没有可选的受令者。","warn");return;}
+          settleAttack(attacker,attack,choices.map(c=>c.cid),attack.range+" · 选择"+attack.target);
+          return;
+        }
         if (entry.kind==="movingAttack") {
           const limit=moveLimit(attacker,entry.move);
           if (manual || phase!=="action" || attackerId!==turnOrder[turnIndex] || pendingOA ||
@@ -5679,7 +5738,7 @@ export default function App() {
         pushLog(`选中威能【${attack.name}】：在地图上点击目标（点击攻击者自身可取消瞄准）。`, "normal");
       }
     },
-    [pendingAttack, pendingEffect, effectMove, combatants, pushLog, turnOrder, turnIndex, round, settings, autoMasterTeleport, startTeleport,teleportMode,manual,phase,pendingOA,mapCols,mapRows],
+    [pendingAttack, pendingEffect, effectMove, combatants, pushLog, turnOrder, turnIndex, round, settings, autoMasterTeleport, startTeleport,teleportMode,manual,phase,pendingOA,mapCols,mapRows,obstacles,settleAttack],
   );
 
   // ---------- 批 3-3b：基础动作（移动动作/标准动作快捷入口，顶栏动作槽旁按钮组触发） ----------
@@ -5909,7 +5968,7 @@ export default function App() {
       beginUndo(round, turnOrder[turnIndex], `${c.name} 移除持续伤害`);
       snapBefore(cid);
       const od = c.ongoingDamage[index];
-      patchCombatant(cid, (x) => ({ ...x, ongoingDamage: (x.ongoingDamage ?? []).filter((_, i) => i !== index) }));
+      patchCombatant(cid, x=>ongoingSave(x,index,true).next);
       pushTurnLog(`${c.name} 移除了持续伤害：${od.type ?? "无类型"} ${od.value}。`, "normal", "action", cid);
       commitUndo();
     },
@@ -5981,6 +6040,8 @@ export default function App() {
   }, []);
 
   const clearEncounter = useCallback(() => {
+    setGrants([]);
+    setEndingGrant(false);
     setCombatants([]);
     // 世界账本一并清空：角色位置、行动经济、回合指针
     updateWorld((w) => setTurn(clearEconomy(clearCharacterPositions(w)), { order: [], index: 0, round: 1 }));
@@ -6812,6 +6873,8 @@ export default function App() {
     setAimArea(null);
     setSceneToolState(null);
     setCurrentEnc(null);
+    setGrants([]);
+    setEndingGrant(false);
     setStage("manage");
     pushLog("遭遇已封存，存入存档库，返回管理阶段。", "normal");
   }, [addToLib, pushLog, setCombatants]);
@@ -6992,7 +7055,16 @@ export default function App() {
   }, [effectMove]);
 
   // 遭遇流整页视图的数据投影：地图/待决点读当前状态；节点读持久化记录（不再每次从日志临时投影）
-  const undoBusy=!!(pendingAttack || pendingOA || pendingEffect || aim || zoneBuild || effectMove || startOrderPrompt || desk || initReview);
+  const grantBusy=!!(pendingAttack || pendingOA || pendingEffect || pendingExtra || follow || teleportMode ||
+    effectMove || moveSessionRef.current || startOrderPrompt || notices.length || undoRef.current);
+  const order=!grantBusy && stage==="run" ? grants[0] : undefined;
+  const options=order && grantedOptions(order,checkCombatants,obstacles,settings.auto.turn.actionBudget);
+  useEffect(()=>{
+    if (!endingGrant || grants.length || grantBusy || stage!=="run") return;
+    setEndingGrant(false);
+    advanceAfterSaves();
+  },[endingGrant,grants,grantBusy,stage,advanceAfterSaves]);
+  const undoBusy=!!(grants.length || endingGrant || teleportMode?.grantedShift || pendingAttack || pendingOA || pendingEffect || aim || zoneBuild || effectMove || startOrderPrompt || desk || initReview);
   const requestUndo=(run:()=>void)=>{
     if(undoBusy || teleportMode?.power || undoRef.current || moveSessionRef.current){
       pushLog("请先完成或取消当前操作。","warn");
@@ -7511,6 +7583,10 @@ export default function App() {
           if(!actor)return;
           const next=settleTask(actor,round,task,result);
           if(next===actor)return;
+          if(task.kind==="save" && result==="失败" && task.od?.failures){
+            const step=task.od.failures[task.od.failed??0];
+            if(step && "grant" in step) pushLog("首次豁免失败，请手动执行对最近盟友的自由基本攻击。","warn");
+          }
           const label=tokenName(actor,combatants)+" · "+task.label+" · "+result+(next.hp!==actor.hp?" HP "+actor.hp+" → "+next.hp:"");
           beginUndo(round,actor.cid,label);
           snapBefore(actor.cid);
@@ -7541,6 +7617,29 @@ export default function App() {
         }}/>}
 
       {/* 攻击结算条（底部固定、非模态；瞄准点选目标后出现）。借机结算条弹出时隐藏，避免双条重叠 */}
+      {order && <div className="es-overlay"><section className="es-dialog" role="dialog" aria-label="受令行动"
+        style={{padding:20,maxWidth:560,maxHeight:"75vh",overflowY:"auto"}}>
+        <strong>{options?responseName(options.unit):"受令者"} · {order.rule.cost==="free"?"自由动作":"受令攻击"}</strong>
+        <p>{order.rule.target==="nearestAlly"?"攻击最近的一个盟友":order.rule.target==="chosen"?
+          "由施令者选择攻击目标":"选择基本攻击或快步"}</p>
+        {options?.attacks.map(({attack,target,label})=><div key={JSON.stringify([attack.key,target.cid])}>
+          <button className="md-btn" onClick={()=>{
+            setGrants(prev=>prev.slice(1));
+            settleAttack(options.unit,attack,[target.cid],"受令攻击 · "+label);
+          }}>{options.unit.rosterHidden?"基本攻击":attack.name} → {responseName(target)} · {label}</button>
+        </div>)}
+        {options && options.shift>0 && <button className="md-btn" onClick={()=>{
+          setGrants(prev=>prev.slice(1));
+          setTeleportMode({cid:options.unit.cid,range:options.shift,grantedShift:true});
+          setAimArea({cells:burstCells(options.unit.pos!,options.shift,mapCols,mapRows),teleport:true,
+            label:"选择快步落点，右键取消"});
+        }}>快步至多 {options.shift} 格</button>}
+        {!options?.attacks.length && !options?.shift && <p>没有可确认的基本攻击或移动，请 DM 核对原文与行动资格。</p>}
+        <button className="md-btn" onClick={()=>{
+          pushLog("本次受令行动交 DM 裁决。","warn");
+          setGrants(prev=>prev.slice(1));
+        }}>交 DM 裁决</button>
+      </section></div>}
       {waypoint && routeActor?.pos && <MoveStopDialog key={waypoint.journey.spent+"-"+waypoint.journey.attacked}
         actor={routeActor} power={waypoint.power} journey={waypoint.journey} started={!!moveSessionRef.current}
         field={routeField} submit={chooseWaypoint}

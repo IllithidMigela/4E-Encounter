@@ -322,13 +322,17 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
         if (!out.conditions.includes("marked")) {
           out.conditions.push("marked");
           // 标记来源：4e 需知道被谁标记（source 归属已并入 stampCond，影响状态展示与到期归属）
-          stampCond("marked", s.duration);
+          if(s.untilSourceEnd && turn?.sourceId && turn.activeId) {
+            (out.condUntil??={}).marked={at:"end",source:turn.sourceId,markerId:turn.sourceId,
+              phase:turn.sourceId===turn.activeId?2:1,dur:s.duration,untilSourceEnd:true};
+          } else stampCond("marked", s.duration);
           has = true;
         }
         break;
       case "ongoing":
         if ((s.value ?? 0) > 0) {
-          out.ongoingDamage = { value: s.value!, saveOn: s.saveOn ?? "end", ...(s.type ? { type: s.type } : {}) };
+          out.ongoingDamage = { value: s.value!, saveOn: s.saveOn ?? "end", ...(s.type ? { type: s.type } : {}),
+            ...(s.failures ? {failures:s.failures,sourceId:turn?.sourceId} : {}) };
           has = true;
         }
         break;

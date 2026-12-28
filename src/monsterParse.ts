@@ -12,6 +12,7 @@ import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
 import { bindAttackResponses } from "./battle/readAttackResponse.ts";
 import { readDamageChoice } from "./monsterChoice.ts";
 import { readCritical } from "./monsterDamage.ts";
+import { readGrant } from "./monsterGrant.ts";
 import { readDirections } from "./monsterDirection.ts";
 import { reviewMonsterCoverage } from "./monsterCoverage.ts";
 
@@ -1664,7 +1665,8 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         else if (rm2) rangeStr = `远程${rm2[1]}`;
       }
 
-      const targetMatch = action ? atkMatch?.[1].match(/[（(]([^）)]*)[）)]/) : desc.match(/攻击：[^\（(]*（([^）)]*)）/);
+      // 只在检定之前取目标，避免把命中栏的（暴击…）或（豁免终止）当成目标。
+      const targetMatch = action || atkMatch ? atkMatch?.[1].match(/[（(]([^）)]*)[）)]/) : desc.match(/攻击：[^\（(：]*（([^）)]*)）/);
       if (targetMatch) target = targetMatch[1];
 
       // 结构化分段：命中/次命中/未命中/效果/维持，供回合日志精确撰写「威能→命中→伤害→效果」
@@ -1876,12 +1878,15 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         multiSplit: multiSplit || undefined,
         halfDamageOnMiss: halfDamageOnMiss || undefined,
       };
-      readCritical(opt);
+      const basic=/^\s*\{\{\$:\/dnd\/images\/(melee|ranged)basic\}\}/.exec(headerHtml);
+      if (basic) opt.basicMode=basic[1]==="melee"?"melee":"ranged";
+      readCritical(opt,DEFENSE_MAP);
+      readGrant(opt,entry.name);
       readDirections(opt,entry.name);
       readFixedTrait(opt, stripTags(headerHtml).replace(/^(?:\{\{[^}]*\}\}\s*)+/, ""), entry.name);
       // 无攻值空规格不等于纯伤害。灵气在下方整句核对，引用另核对被引用的攻击。
       if (opt.attack==null && !opt.attackVar && !opt.turnResponse && !opt.opportunityReach && !opt.statRule &&
-          !opt.selfMove && !opt.multiRefs && !opt.effectSpecs?.some(e=>e.kind!=="manual")) {
+          !opt.grant && !opt.selfMove && !opt.multiRefs && !opt.effectSpecs?.some(e=>e.kind!=="manual")) {
         opt.coverage="manual";
         opt.unparsed=[desc];
       }

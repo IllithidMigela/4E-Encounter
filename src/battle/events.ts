@@ -69,15 +69,16 @@ export function* damagePackets(fact: DamageReceipt): Generator<Omit<ConfirmedDam
   const op = fact.operation;
   if (!op?.target || !op.id || (op.kind !== "attack" && op.kind !== "finalDamage" && op.kind !== "workflow") ||
       !Array.isArray(fact.result?.parts)) return;
-  for (const part of fact.result.parts) {
+  for (const [index,part] of fact.result.parts.entries()) {
     if (!part?.packetId || !Number.isSafeInteger(part.afterMods) || part.afterMods <= 0 ||
         !Number.isSafeInteger(part.absorbed) || part.absorbed < 0 ||
         !Number.isSafeInteger(part.hpLoss) || part.hpLoss < 0 ||
         part.absorbed + part.hpLoss > part.afterMods) continue;
+    const rider=op.kind==="workflow" ? op.packets?.[index]?.damageType : undefined;
     yield {
       type: "takeDamage", cid: op.target, amount: part.afterMods,
-      source: fact.source ?? undefined, damageType: fact.type ?? undefined,
-      damageTypes: fact.damageTypes ?? (fact.type ? [fact.type] : undefined),
+      source: fact.source ?? undefined, damageType: rider ?? fact.type ?? undefined,
+      damageTypes: rider ? [rider] : fact.damageTypes ?? (fact.type ? [fact.type] : undefined),
       operationId: op.id, packetId: part.packetId,
       actionId: fact.actionId ?? op.id, parentPacketId: fact.parentPacketId,
       origin: fact.origin ?? (op.kind==="finalDamage" ? "finalDamage" : "raw"),

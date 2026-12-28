@@ -33,6 +33,24 @@ export function bindMovingAttacks(powers:AttackOption[],name:string,raw:string,c
       p.unparsed=entry.move.review?[entry.move.review]:undefined;
       continue;
     }
+    const after=/^该([^，。]+)快步([1-9]\d*)格并进行一次([^，。或]+)攻击或([^，。或]+)攻击。?$/.exec(text);
+    if (after && compact(name).includes(after[1]) && after[3]!==after[4]) {
+      const choices=after.slice(3).map(label=>powers.filter(a=>
+        compact(a.name).replace(/^(?:基本)?(?:近战|远程)[：:]/,"").split(/[（(]/)[0]===label));
+      if (choices.every(([a,...rest])=>a && !rest.length && a.kind==="standard" && a.attack!==null &&
+          !a.trigger && !a.triggerAction && !a.usageReview && /^(近战|远程)/.test(a.range))) {
+        const refs=choices.map(([a])=>a);
+        p.movingAttack={mode:"shift",distance:Number(after[2]),timing:"after",
+          attacks:refs.map(a=>({op:"attack",key:a.key,target:"enemy"}))};
+        delete p.multiRefs;
+        p.effectSpecs=[];
+        if (refs.some(a=>a.coverage!=="fully")) {
+          p.coverage="partial";
+          p.unparsed=[p.effectText];
+        }
+      }
+      continue;
+    }
     if (!text.startsWith(subject)) continue;
     const body=text.split(subject).join("");
     const parts=/^(移动|快步|飞行|瞬移|传送)([1-9]\d*格|其速度的格数)(且可以在该移动中移动穿过敌人的空间)?[。，,]?(?:并|然后)?(在该移动中(?:的)?任一时点|在该移动结束后)[，,]?(?:可以)?进行一次([^。]+)攻击(?:。|$)(.*)$/.exec(body);

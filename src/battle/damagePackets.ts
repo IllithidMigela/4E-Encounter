@@ -6,6 +6,11 @@ export function damagePackets(t:TargetResolution, target: Pick<Combatant, "tier"
   // MON-09：杂兵免除失手段的伤害，保留同次攻击的命中段及非伤害效果。
   const minion = target.tier === "杂兵";
   if (minion && !t.hit) return [];
+  if(t.hit && t.additionalDamage && !t.segments) {
+    const {additionalDamage:extra,...base}=t;
+    return [{...base,damageTotal:t.damageTotal-extra.value},
+      {...base,damageType:extra.type,damageTotal:extra.value}].filter(p=>p.damageTotal>0);
+  }
   if(!t.segments?.length || !t.segments.every(s=>s.fullDamage!==undefined))return [t];
   return t.segments.flatMap(s=>{
     const value=s.fullDamage!;

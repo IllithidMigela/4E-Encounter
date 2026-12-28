@@ -103,7 +103,7 @@ export function applyEffectToCombatant(c: Combatant, t: EffectApplyTarget, damag
       const incoming = t.condUntil[k];
       if (!incoming) continue;
       const old = c.conditions.includes(k) ? c.condUntil?.[k] ?? {at:"end",manualRemoval:true} : undefined;
-      next.condUntil[k] = mergeDeadline(old, incoming);
+      next.condUntil[k] = k==="marked" && incoming.markerId ? incoming : mergeDeadline(old, incoming);
     }
   }
   if (t.ongoingDamage) addOngoingDamage(next, t.ongoingDamage);
@@ -251,7 +251,7 @@ export interface HitDamageOutcome {
   /** 本次伤害的完整修正明细（B4：日志与界面共用同一结果） */
   result: DamageResult;
   /** 工作流只计算一次。保留真正扣除的生命（怪物归零截断），不能由 dealt 推断。 */
-  packets?: {traceId:string; raw:number; damage:DamageResult; hpLoss:number}[];
+  packets?: {traceId:string; raw:number; damage:DamageResult; hpLoss:number; damageType?:string}[];
   /** 是否「失手：一半伤害」而非命中 */
   half: boolean;
 }
@@ -386,6 +386,7 @@ export function resolveCombatantHitDamagesWithFlow(
       trace.push(node);
       const hp=node.changes.find(change=>change.kind==="hp" && change.cid===c.cid)!;
       return {traceId:node.id,raw:packets[i].damageTotal,damage:node.damage as DamageResult,
+        ...(t.additionalDamage && packets[i].damageType ? {damageType:packets[i].damageType} : {}),
         hpLoss:Number(hp.before)-Number(hp.after)};
     });
     outcomes.push({ t, c: next, dealt, absorbed: t.damageTotal - dealt, died: isDead(next), result: damage, packets:details, half: t.half === true && !t.hit });

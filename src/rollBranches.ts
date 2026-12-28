@@ -64,7 +64,7 @@ export function recoverAttack(events:RollEvent[]){
     const key=JSON.parse(e.key);
     if(e.actor!==events[0].actor || e.power!==events[0].power || e.reactionKey ||
       !Array.isArray(key) || !(key.length===1 && ["共享伤害","共享重击伤害"].includes(key[0]) ||
-      key.length===3 && ["攻击","伤害","重击伤害"].includes(key[0]) && typeof key[1]==="string" &&
+      key.length===3 && ["攻击","伤害","重击伤害","附加伤害"].includes(key[0]) && typeof key[1]==="string" &&
       key[1].length>0 && Number.isSafeInteger(key[2]) && key[2]>0))
       throw Error("攻击骰标识无效");
   }
