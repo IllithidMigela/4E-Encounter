@@ -88,6 +88,9 @@ try {
       throw e
     } finally {await page.close()}
   }
+  const large=(_,t)=>{t.hp=t.maxHp=200}
+  await run('MM','巴洛炎魔','闪电剑（闪电，武器）',20,(_,t)=>assert(t.hp>=99 && t.hp<=126),large)
+  await run('MM','霜巨人','冰巨斧（寒冷，武器）',20,(_,t)=>assert(t.hp>=121 && t.hp<=161),large)
   await run('MM','蛛化精灵织影者','暗炎',18,(_,t)=>{
     assert(t.effects.some(e=>e.prohibit==='concealment'))
     assert(t.effects.some(e=>e.grantCA))

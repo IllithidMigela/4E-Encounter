@@ -1,7 +1,7 @@
 import ManualAttack,{ResponseList,tokenName} from "./battle/ManualAttack";
 import {loadPowers,responseOptions,responseUnavailable,type PowerBook,type ResponsePick} from "./battle/manualResponses";
 import {damagePackets,sumDamage} from "./battle/damagePackets";
-import { referencedPlan, withSegmentDamage, submittedParts } from "./attackDamagePreview";
+import { damageRoll, type DamagePreview, referencedPlan, withSegmentDamage, submittedParts } from "./attackDamagePreview";
 import {assignedSlots, segmentDice, splitSlots, planAttack, type PlannedAttack, type SegStats} from "./attackPlan";
 import { recoverAttack } from "./rollBranches";
 // 攻击结算条（底部固定、非模态，替代弹窗）——批1 核心 UI：
@@ -15,7 +15,7 @@ import type { AttackOption, AttackSegment, Combatant, TargetResolution } from ".
 import { DEFENSE_LABEL, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "./types";
 import type { DamageType } from "./types";
 import type { AutoSettings } from "./uiPrefs";
-import { formatDiceParts, maxDamage, parseDiceExpr } from "./dice";
+import { formatDiceParts, parseDiceExpr } from "./dice";
 import { RollHistory, describeRoll, type RollEvent, type Take } from "./rollHistory";
 import { fmtMod, parseRange, computeDamage } from "./engine";
 import type { CoverLevel } from "./engine";
@@ -302,7 +302,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
   // 目标行编辑展开的 cid（null = 收起）
   const [rowEdit, setRowEdit] = useState<string | null>(null);
   // 伤害骰预览：独立伤害逐命中目标掷一次；共享伤害全体掷一次（重击取最大）
-  type DmgRoll = { total: number; parts: number[] };
+  type DmgRoll = DamagePreview;
   const [dmgRolls, setDmgRolls] = useState<{ byTarget: Record<string, DmgRoll>; shared: DmgRoll | null } | null>(null);
   // 重掷伤害骰的版本号：递增即重新掷骰
   const [dmgVer, setDmgVer] = useState(0);
@@ -341,7 +341,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
       attackBonus: workingAttack.attack ?? 0,
       defense: workingAttack.defense,
       damageExpr: dmgText,
-      critExpr: workingAttack.critExpr,
+      critExpr: workingAttack.critExpr, rollCritical:workingAttack.rollCritical, criticalFrom:workingAttack.criticalFrom,
     }));
   }, [effHits, workingAttack, dmgText]);
 
@@ -427,7 +427,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
                 modTotal: totalMod,
                 total: segTotal,
                 hit,
-                crit: hit && isCrit,
+                crit: hit && A.critFail && rollVal >= (sp.criticalFrom??20),
                 fumble: !hit && isFumble,
                 damage: 0, // 在 dmgResults 中填充
                 damageParts: [],
@@ -467,7 +467,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
           cid: c.cid,
           name: c.name,
           hit,
-          crit: hit && isCrit,
+          crit: hit && A.critFail && rollVal >= (attack.criticalFrom??20),
           fumble: !hit && isFumble,
           roll: rollVal,
           attackBonus: bonus,
@@ -488,8 +488,9 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
     .join("|");
   const text = dmgText.trim();
 
-  /** 重击伤害（批 6）：威能带显式重击表达式（critExpr）时取该表达式最大；否则取普通伤害表达式最大 */
-  const critDamageOf = (base: string, ce?: string) => maxDamage((ce ?? "").trim() ? ce! : base);
+  const rollKey=(cid:string,crit:boolean,n?:number)=>crit
+    ? JSON.stringify(independentDmg || n ? ["重击伤害",cid,n??1] : ["共享重击伤害"])
+    : independentDmg || n ? damageKey(cid,n) : sharedKey;
 
   /** 需要掷伤害的目标：命中者 + （失手半伤时）未命中者 */
   const damageTargets = useMemo(
@@ -514,28 +515,23 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
           if (!sg.hit && !halfOnMiss) continue;
           const expr = segPlan[sg.n - 1]?.damageExpr ?? text;
           if (!expr) continue;
-          byT[t.cid][sg.n-1] = sg.crit ? { total: critDamageOf(expr, segPlan[sg.n - 1]?.critExpr), parts: [] } :
-            book.read(damageKey(t.cid,sg.n),expr) ?? {total:0,parts:[]};
+          byT[t.cid][sg.n-1] = damageRoll(segPlan[sg.n-1],sg.crit,
+            value=>book.read(rollKey(t.cid,sg.crit,sg.n),value));
         }
       }
       setDmgRolls(null);
       setSegDmg(byT);
       return;
     }
-    if (independentDmg) {
-      const byTarget: Record<string, DmgRoll> = {};
-      for (const t of damageTargets) {
-        byTarget[t.cid] = t.crit ? { total: critDamageOf(text, workingAttack.critExpr), parts: [] } : book.read(damageKey(t.cid),text) ?? { total: 0, parts: [] };
-      }
-      setDmgRolls({ byTarget, shared: null });
-    } else {
-      const allCrit = damageTargets.every((t) => t.crit);
-      if (allCrit) setDmgRolls({ byTarget: {}, shared: { total: critDamageOf(text, workingAttack.critExpr), parts: [] } });
-      else {
-        const r = book.read(sharedKey,text);
-        setDmgRolls({ byTarget: {}, shared: r ? { total: r.total, parts: r.parts } : null });
-      }
+    const byTarget:Record<string,DmgRoll>={};
+    let shared:DmgRoll|null=null;
+    for (const t of damageTargets) {
+      const roll=damageRoll({...workingAttack,damageExpr:text},t.crit,
+        value=>book.read(rollKey(t.cid,t.crit),value));
+      if (independentDmg || t.crit) byTarget[t.cid]=roll;
+      else shared=roll;
     }
+    setDmgRolls({byTarget,shared});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [segHitKey, text, independentDmg, isEffect, dmgVer, A.damage, effHits, segPlan, halfOnMiss, damageTargets]);
 
@@ -562,11 +558,8 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
       const v = Number(raw);
       return text && Number.isSafeInteger(v) && v>=0 ? v : 0;
     };
-    const sharedBase = (): number => {
-      if (independentDmg) return 0;
-      const allCrit = damageTargets.every((x) => x.crit);
-      return allCrit ? critDamageOf(text, workingAttack.critExpr) : (dmgRolls?.shared?.total ?? 0);
-    };
+    const baseOf=(t:TargetResolution)=>
+      (independentDmg || t.crit ? dmgRolls?.byTarget[t.cid] : dmgRolls?.shared)?.total??0;
     for (const t of previewTargets) {
       if(t.segments) {
         out[t.cid] = t.segments.reduce((sum,s)=>sum+(s.fullDamage??s.damage),0);
@@ -578,17 +571,14 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
         const extra=row.damage;
         if (!autoDamage) {
           out[t.cid] = manualOf(t.cid);
-        } else if (independentDmg) {
-          out[t.cid] = (t.crit ? critDamageOf(text, workingAttack.critExpr) : (dmgRolls?.byTarget[t.cid]?.total ?? 0)) + effectDmgMod + extra;
         } else {
-          const base = t.crit ? critDamageOf(text, workingAttack.critExpr) : sharedBase();
-          out[t.cid] = base + effectDmgMod + extra;
+          out[t.cid]=baseOf(t)+effectDmgMod+extra;
         }
         continue;
       }
       if (halfOnMiss) {
         const base = autoDamage
-          ? (independentDmg ? (dmgRolls?.byTarget[t.cid]?.total ?? 0) : sharedBase()) + effectDmgMod
+          ? baseOf(t) + effectDmgMod
           : manualOf(t.cid);
         out[t.cid] = base; // 失手半伤在抗力、易伤之后计算
         continue;
@@ -683,8 +673,8 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
     for(const t of damageTargets){
       if(cid && t.cid!==cid)continue;
       if(t.segments){
-        for(const sg of t.segments) if(!sg.crit && (sg.hit || halfOnMiss))keys.add(damageKey(t.cid,sg.n));
-      } else if(!t.crit)keys.add(independentDmg?damageKey(t.cid):sharedKey);
+        for(const sg of t.segments) if(sg.hit || halfOnMiss)keys.add(rollKey(t.cid,sg.crit,sg.n));
+      } else keys.add(rollKey(t.cid,t.crit));
     }
     return [...keys].filter(key=>book.current(key)?.parts.length);
   }
@@ -1099,17 +1089,12 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
                           <div className="es-settle-edit-blk es-settle-edit-dmg">
                             {!attacker.rosterHidden && autoDamage && (t.hit || halfOnMiss) && (
                               <span className="es-settle-edit-roll">
-                                {shared
-                                  ? t.crit
-                                    ? `${text} → 最大 ${critDamageOf(text, workingAttack.critExpr)}`
-                                    : dmgRolls?.shared
-                                      ? formatDiceParts(dmgRolls.shared.parts, parseDiceExpr(text)?.bonus ?? 0)
-                                      : "…"
-                                  : t.crit
-                                    ? `${text} → 最大 ${critDamageOf(text, workingAttack.critExpr)}`
-                                    : dmgRolls?.byTarget[t.cid]
-                                      ? formatDiceParts(dmgRolls.byTarget[t.cid].parts, parseDiceExpr(text)?.bonus ?? 0)
-                                      : "…"}
+                                {(() => {
+                                  const value=shared && !t.crit ? dmgRolls?.shared : dmgRolls?.byTarget[t.cid];
+                                  if (!value) return "…";
+                                  if (t.crit && !value.expr) return (workingAttack.critExpr||text)+" → 最大 "+value.total;
+                                  return (value.expr??text)+" → "+formatDiceParts(value.parts,parseDiceExpr(value.expr??text)?.bonus??0);
+                                })()}
                               </span>
                             )}
                             <button className="es-settle-reroll" disabled={!autoDamage || !activeDamageKeys(t.cid).length} onClick={() => rerollDamage(t.cid)}>{shared?"重掷共享伤害":"重掷伤害"}</button>
@@ -1216,7 +1201,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
                   <input readOnly={!!attack.segmentOptions} type={attacker.rosterHidden?"password":"text"} autoComplete="off" value={dmgText} onChange={(e) => setDmgText(e.target.value)} placeholder="如 2d6+4，留空则仅命中" />
                   {!attacker.rosterHidden && text && !!effectDmgMod && <StatValue stat={stats.damage} signed/>}
                   {dmgInvalid && <span className="es-crit-hint">无法自动解析该表达式，请直接在下方为每个命中目标填写伤害</span>}
-                  {anyCrit && dmgText.trim() && <span className="es-crit-hint">重击目标默认最大伤害</span>}
+                  {anyCrit && dmgText.trim() && <span className="es-crit-hint">{workingAttack.rollCritical ? "重击改掷 "+workingAttack.critExpr : "重击目标默认最大伤害"}</span>}
                   {autoDamage && activeDamageKeys().length > 0 && (
                     <button className="es-settle-reroll" onClick={() => rerollDamage()}>重掷全部伤害</button>
                   )}

@@ -425,9 +425,10 @@ export interface AttackOption {
   defense: DefenseKey;
   /** 伤害表达式 NdM+偏；"" 表示手填 */
   damageExpr: string;
-  /** 显式重击表达式（如「重击为9d12 + 46」「若重击则6d10 + 67」）：重击时伤害取该表达式最大；
-   * 缺省时按普通规则对 damageExpr 取最大（批 6：显式重击不再被丢弃）。 */
+  /** 怪物显式重击骰式替换普通伤害。旧存档未指定掷骰时沿用最大值。 */
   critExpr?: string;
+  rollCritical?: boolean;
+  criticalFrom?: number;
   /** 命中效果/特性说明（整段原文，用于展示与效果型威能） */
   effectText: string;
   /** 频率（随意/每回合一次/遭遇/灵气；来自威能名后的 ✦ 标注） */

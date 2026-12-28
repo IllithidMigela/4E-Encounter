@@ -235,7 +235,7 @@ export function settleOABatch(
     const enemy = ctx.combatants.find((c) => c.cid === p.enemyCid);
     if (!enemy) continue;
     const d20 = roll.d20();
-    const crit = d20 === 20;
+    const natural = d20 === 20;
     const fumble = d20 === 1;
     // P0-9：被标记 → 攻击非标记来源 -2（旧实现方向相反，已移除目标侧 +2）
     const markerId = enemy.condUntil?.marked?.markerId;
@@ -247,11 +247,14 @@ export function settleOABatch(
     const attackBonus = stats.attack.effective - markedPenalty;
     const total = d20 + attackBonus;
     const defense = effectiveStatsOf(target,0,{...p.power,opponent:enemy})[p.power.defense].effective;
-    const hit = crit || (!fumble && total >= defense);
+    const hit = natural || (!fumble && total >= defense);
+    const crit = hit && d20 >= (p.power.criticalFrom??20);
     // 伤害：重击取最大；无伤害表达式 → 仍按注入点数（DM 手填）
     const expr = p.power.damageExpr.trim();
     const exprValid = !!expr && !!parseDiceExpr(expr);
-    const rolled = hit ? (crit && exprValid ? maxDamage(p.power.critExpr || expr) : roll.damage(expr)) : 0;
+    const rolled = !hit ? 0 : crit && exprValid
+      ? p.power.rollCritical && p.power.critExpr ? roll.damage(p.power.critExpr) : maxDamage(p.power.critExpr || expr)
+      : roll.damage(expr);
     const raw = hit && exprValid ? Math.max(0,rolled+stats.damage.delta) : rolled;
     const dmgResult =
       raw > 0

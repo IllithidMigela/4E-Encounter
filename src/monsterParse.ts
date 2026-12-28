@@ -10,6 +10,7 @@ import { bindSegmentOptions } from "./monsterSegments.ts";
 import { plainReference, repeatedHit } from "./monsterReference.ts";
 import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
 import { bindAttackResponses } from "./battle/readAttackResponse.ts";
+import { readCritical } from "./monsterDamage.ts";
 import { readDirections } from "./monsterDirection.ts";
 import { reviewMonsterCoverage } from "./monsterCoverage.ts";
 
@@ -1647,17 +1648,6 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         }
       }
 
-      // 显式重击表达式（批 6）：「（重击为9d12 + 46）」「（若重击则6d10 + 67）」→ critExpr，重击时伤害取该表达式最大。
-      // 与「重击，则目标昏迷」等附加效果从句区分：只收括号内紧接「重击为/重击则」且内容为骰式/纯数值的从句。
-      let critExpr = "";
-      {
-        const cm = desc.match(/（(?:若\s*)?重击\s*(?:时则为|为|则)\s*([^）)]*?)\s*(?:伤害)?）/);
-        if (cm) {
-          const cand = cm[1].replace(/点\s*$/, "").replace(/[，。]/g, "").replace(/\s+/g, "").replace(/＋/g, "+").replace(/−|－/g, "-");
-          if (DAMAGE_EXPR_RE.test(cand) || /^[+-]?\d+$/.test(cand)) critExpr = cand;
-        }
-      }
-
       // 效果型威能（无攻击骰）射程回退：效果段含「区域N墙M」/「区域N爆发N」/「区域N」/「近程爆发N」/「远程N」→ 提取为射程（供区域/墙放置入口）
       // 批 5：补「近程爆发N」「远程N」（此前只认区域型，致盲烟尘等效果型威能范围漏空）
       if (!rangeStr && attack === null) {
@@ -1878,8 +1868,8 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         multiRefs,
         multiSplit: multiSplit || undefined,
         halfDamageOnMiss: halfDamageOnMiss || undefined,
-        critExpr: critExpr || undefined,
       };
+      readCritical(opt);
       readDirections(opt,entry.name);
       readFixedTrait(opt, stripTags(headerHtml).replace(/^(?:\{\{[^}]*\}\}\s*)+/, ""), entry.name);
       // 无攻值空规格不等于纯伤害。灵气在下方整句核对，引用另核对被引用的攻击。
