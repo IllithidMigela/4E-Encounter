@@ -197,6 +197,13 @@ export function parseMissClause(text = "") {
 export function timedEffects(text: string, when?: "hit" | "miss", sourceName?: string): EffectSpec[] {
   return parsePowerEffects(text).specs.map(spec => {
     if (when) spec.when ??= when;
+    // 怪物另起一句指定的出手者、受伤者。定语里的状态不能施加到原目标上。
+    if (sourceName && spec.kind==="condition") {
+      const raw=spec.raw.replace(/\s/g,"");
+      const actor=/^[^，。；]*?被[^，。；]{1,6}的生物对[^，。；]+进行一次(?:近战|远程)基本攻击$/.test(raw);
+      const victim=/^(?:那|这|一)个被[^，。；]{1,6}的生物受到(?:该|此次|本次)攻击[^，。；]*伤害$/.test(raw);
+      if (actor || victim) return {kind:"manual",when,raw:spec.raw};
+    }
     // DUR-01：只认紧随本状态、明确指向来源的期限。怪物名称取自原卡而非棋子显示名。
     if (spec.when === "hit" && (spec.kind === "condition" || spec.kind === "prone") && !spec.saveOn && !/如果|若|除非|否则/.test(spec.raw)) {
       const clause = spec.raw.replace(/\s/g, "").match(/目标(?:获得|被)?([^，,。；]+?)直到(.+?)的?下一?回合结束$/);
@@ -208,6 +215,24 @@ export function timedEffects(text: string, when?: "hit" | "miss", sourceName?: s
     }
     return spec;
   });
+}
+
+/** 无检定的单目标效果。持续伤害是既有资格，谓语才是本次施加的状态。 */
+function readOngoingTarget(p:AttackOption, owner:string) {
+  if (!p.effect || p.attack!==null || p.attackVar || p.hit || p.trigger || p.triggerAction ||
+      p.usageReview || p.aura || p.multiRefs || p.sustain || p.miss) return;
+  const m=/^效果：该([^，。]+?)([1-9]\d*)格内的(一个(?:承受|遭受|受到)着?持续([^，。]+?)伤害的(敌人|盟友|生物))被?([^，。]+?)(直到(?:其|它|该目标)的?下(?:一|一个)?回合结束)。?$/.exec(p.effectText.replace(/\s/g,""));
+  if (!m || !owner.replace(/\s/g,"").includes(m[1])) return;
+  const [,,distance,target,word,relation,status,duration]=m;
+  const ongoingType=DAMAGE_TYPE_ZH[word],condition=CONDITION_ZH[status];
+  if (!ongoingType || !condition) return;
+  p.recipients={distance:Number(distance),max:1,alliesOnly:relation==="盟友",enemiesOnly:relation==="敌人",ongoingType};
+  p.range=distance+"格内";
+  p.target=target;
+  p.damageType=undefined;
+  p.effectSpecs=[{kind:"condition",condition,raw:p.effect,untilTargetEnd:true,duration,onResolve:true}];
+  p.unparsed=undefined;
+  p.coverage="fully";
 }
 
 /** 只补怪物已识别效果缺失的期限。沿用旧解析的分句、伤害类型和命中/失手分支。 */
@@ -1238,6 +1263,7 @@ type MonsterAbility = {
   roundLimit?: number;
   trigger?: string;
   usageReview?: string;
+  requiresGrab?: boolean;
 };
 type MonsterBlock = { cls: string; inner: string; ability?: MonsterAbility; bodyOf?: MonsterAbility };
 
@@ -1288,6 +1314,8 @@ function abilityHeader(headerHtml: string, section: string, ordinal: number, sta
     name = name.slice(0, suffix.index).trim();
   }
   // 分类式“随意（一轮一次）”与紧凑式“次要动作，一轮一次；随意”使用同一上限。
+  const requiresGrab=/^随意[（(]要求有一个被擒抱的生物[）)]$/.test(freq.replace(/\s/g,""));
+  if (requiresGrab) freq="随意";
   freq = freq.replace(/[（(]([^（）()]+)[）)]$/u, (raw, text) => limit(text) ? "" : raw).trim();
   freq = freq.replace(/^每遭遇([一二两三四五六七八九十]+)次$/, (_, n) => "每遭遇" + zhNum(n) + "次");
   if (/^灵气/.test(freq)) kind = "aura";
@@ -1297,6 +1325,7 @@ function abilityHeader(headerHtml: string, section: string, ordinal: number, sta
   }
   if (kind === "trait" && !KIND_BY_CATEGORY[section] && (freq || roundLimit)) review();
   return { headerHtml, name, freq, kind, trigger, roundLimit, usageReview, desc: "",
+    ...(requiresGrab ? {requiresGrab} : {}),
     source: { ordinal, start, end, section } };
 }
 
@@ -1890,7 +1919,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         const allSpecs = [
           ...timedEffects(hitParts.join("；"), "hit", entry.name),
           ...timedEffects(missRest, "miss"),
-          ...timedEffects(seg.effect ?? ""),
+          ...timedEffects(seg.effect ?? "",undefined,entry.name),
         ];
         if (allSpecs.length > 0) {
           effectSpecs = allSpecs;
@@ -1972,12 +2001,16 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         usageReview ??= "特性中有检定，发动条件和动作请 DM 裁决";
       if (!freq && !triggerAction && attackKind !== "trait" && attackKind !== "aura")
         usageReview ??= "未标明独立使用频率，请 DM 核对";
+      // 标题中的擒抱前提可按来源实例复核，触发时点仍走 DM 确认。
+      if (ability.requiresGrab && !(trigger && triggerAction && attackKind==="immediate" && attack!==null))
+        usageReview??="请 DM 核对动作时点和擒抱前提";
       const opt: AttackOption = {
         key,
         name,
         monsterSource: source,
         roundLimit,
         usageReview,
+        ...(ability.requiresGrab ? {requirements:[{kind:"hasGrab",name:"有擒抱生物"}]} : {}),
         kind: attackKind,
         triggerAction,
         range: rangeStr || (attack !== null ? "近战1" : ""),
@@ -2009,7 +2042,8 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       const basic=/^\s*\{\{\$:\/dnd\/images\/(melee|ranged)basic\}\}/.exec(headerHtml);
       if (basic) opt.basicMode=basic[1]==="melee"?"melee":"ranged";
       readCritical(opt,DEFENSE_MAP,entry.name,CONDITION_ZH);
-      readGrant(opt,entry.name);
+      readGrant(opt,entry.name,CONDITION_ZH);
+      readOngoingTarget(opt,entry.name);
       readDirections(opt,entry.name);
       readFixedTrait(opt, stripTags(headerHtml).replace(/^(?:\{\{[^}]*\}\}\s*)+/, ""), entry.name);
       // 无攻值空规格不等于纯伤害。灵气在下方整句核对，引用另核对被引用的攻击。

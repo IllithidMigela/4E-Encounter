@@ -27,10 +27,10 @@ export function checkRequirements(actor:Pick<Combatant,"equippedItems"|"currentF
   const unknown:string[]=[],unmet:string[]=[];
   const form=currentForm(actor);
   for (const req of power.requirements??[]) {
-    if (req.kind==="noGrab") {
+    if (req.kind==="noGrab" || req.kind==="hasGrab") {
       const state=grabAvailability(actor.cid,units);
-      if (state==="occupied") unmet.push(req.name);
-      else if (state==="unknown") unknown.push(req.name);
+      if (state==="unknown") unknown.push(req.name);
+      else if ((state==="occupied") !== (req.kind==="hasGrab")) unmet.push(req.name);
       continue;
     }
     const gear=req.kind==="equipment";

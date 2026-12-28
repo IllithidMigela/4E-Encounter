@@ -81,6 +81,7 @@ export function readDirectDamage(p:AttackOption,owner:string) {
 export function reviewDamageText(p:AttackOption) {
   for (const [raw,when] of [[p.hit,"hit"],[p.effect,undefined]] as const) {
     if (!raw?.includes("伤害")) continue;
+    if (!when && p.recipients?.ongoingType) continue;
     const direct=when ? p.damageExpr && !p.effectDamage : p.effectDamage && p.damageExpr;
     const structured=p.effectSpecs?.some(s=>s.when===when &&
       (s.kind==="ongoing" || s.kind==="auraDamage" || s.kind==="auraOngoing" || s.kind==="removeFromPlay" && s.removal?.damage));

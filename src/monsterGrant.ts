@@ -1,13 +1,30 @@
-import type {AttackOption,GrantedAction} from "./types.ts";
+import type {AttackOption,ConditionKey,GrantedAction} from "./types.ts";
 
 const both:GrantedAction["basic"]=["melee","ranged"];
 
 /** 整段核对，避免把施令者名称中的状态词套到受令者上。 */
-export function readGrant(p:AttackOption,owner:string) {
-  if (p.usageReview || p.trigger || p.triggerAction || p.multiHits || p.miss || p.second ||
-      p.sustain || p.coverage!=="fully") return;
+export function readGrant(p:AttackOption,owner:string,conditions:Record<string,ConditionKey>) {
   const source=owner.replace(/\s/g,"");
   const body=p.effectText.replace(/\s/g,"");
+  // “被…的生物”限定出手者。后句的目标属于受令攻击，不能挂在施令威能上。
+  const delegated=/^效果：该([^，。]+?)([1-9]\d*)格内的一个盟友或一个被([^，。]+?)的生物对一个由该\1选择的生物进行一次(近战|远程)基本攻击。(.*)$/.exec(body);
+  if (delegated && p.effect && p.attack===null && !p.attackVar && !p.trigger && !p.triggerAction && !p.usageReview) {
+    const [,issuer,range,status,mode,tail]=delegated;
+    const follow=/^(?:若|如果)该攻击命中[，,]则该攻击的目标被?([^，。（）]+)（豁免终止）。?$/.exec(tail);
+    p.effectSpecs=[];
+    delete p.multiRefs;
+    p.coverage="partial";
+    p.unparsed=["【由 DM 选择受令者和攻击目标】"+p.effect];
+    if (!source.includes(issuer) || !conditions[status] || !follow || !conditions[follow[1]]) return;
+    p.recipients={distance:Number(range),alliesOnly:true,orCondition:conditions[status],max:1};
+    p.grant={basic:[mode==="近战"?"melee":"ranged"],cost:"none",target:"chosen",eligibility:p.recipients,
+      onHitCondition:{condition:conditions[follow[1]],saveOn:"end",raw:tail}};
+    p.target="一个盟友或一个被"+status+"的生物";
+    p.range=range+"格内";
+    return;
+  }
+  if (p.usageReview || p.trigger || p.triggerAction || p.multiHits || p.miss || p.second ||
+      p.sustain || p.coverage!=="fully") return;
   if (p.attack!==null && p.hit && !p.effect) {
     const hit=p.hit.replace(/\s/g,"");
     const saves=/^\d+d\d+(?:[+-]\d+)?心灵伤害，以及(\d+)点持续心灵伤害（豁免终止）。首次豁免失败时：目标以自由动作对其最近的一个盟友进行一次近战基本攻击或远程基本攻击。第二次豁免失败时：目标受到\1点持续心灵伤害且被支配（豁免终止两者）。?$/.exec(hit);

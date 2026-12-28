@@ -160,6 +160,16 @@ export const DAMAGE_TYPE_ZH: Record<string, DamageType> = {
   挥砍: "physical",
 };
 
+/** 以威能使用者为中心，先选效果承受者或受令者。 */
+export interface RecipientRule {
+  distance:number;
+  max:number;
+  alliesOnly:boolean;
+  orCondition?:ConditionKey;
+  enemiesOnly?:boolean;
+  ongoingType?:DamageType;
+}
+
 /** 由受令者自己的基本攻击和速度实例化，目标关系也以受令者为准。 */
 export interface GrantedAction {
   basic: ("melee"|"ranged")[];
@@ -167,6 +177,8 @@ export interface GrantedAction {
   target: "chosen"|"nearestAlly"|"normal";
   shift?: "speed" | number;
   onHitSlide?: number;
+  eligibility?: RecipientRule;
+  onHitCondition?: {condition:ConditionKey; saveOn:"end"; raw:string};
 }
 export type SaveFailure = {grant:GrantedAction} | {linkedCondition:ConditionKey};
 
@@ -484,7 +496,7 @@ export interface TurnResponse {
 export interface AttackOption {
   basicMode?: "melee"|"ranged";
   grant?: GrantedAction;
-  recipients?: {distance:number;alliesOnly:boolean;max:number};
+  recipients?: RecipientRule;
   /** 仅在受令者的本次检定上携带。 */
   grantedBy?: {source:string;rule:GrantedAction};
   statRule?: import("./battle/statRules").StatRule;
@@ -518,7 +530,7 @@ export interface AttackOption {
   chargeRush?: boolean;
   /** 原威能支付费用，移动结束后用本段替代基本攻击。 */
   charge?: {powerKey:string; defMods:Partial<Record<DefenseKey,number>>};
-  requirements?: {kind:"equipment"|"form"|"noGrab"; name:string; alternatives?:string[]}[];
+  requirements?: {kind:"equipment"|"form"|"noGrab"|"hasGrab"; name:string; alternatives?:string[]}[];
   /** 攻击前后各自选格。盟友快步在命中推移完成后选人，失手仍可执行。 */
   shiftBefore?: number;
   prepaidShift?: boolean;

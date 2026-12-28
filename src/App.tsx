@@ -13,7 +13,7 @@ import { isBloodied } from "./core/rules/hp";
 import { applySegmentEffects } from "./battle/segmentEffects";
 import { anchorId, endRemoval, returnSquares, returnToPlay, type RemovalEnd } from "./battle/removal";
 import {chargeDefense,checkRequirements,legalPush,monsterHitPush,otherDamageTargets,replacementCharge,validDamageTarget} from "./battle/monsterAttack";
-import { grantedOptions, grantedSlide, recipients, shiftOrder, type PendingGrant } from "./battle/grantedAction";
+import { canPerformAttack, grantedOptions, grantedSlide, recipients, shiftOrder, type PendingGrant } from "./battle/grantedAction";
 import { removeOngoing } from "./battle/ongoingSave";
 import { releaseGrab, syncGrabDamage } from "./engine";
 import { finishConditionSave, packetDetailText } from "./battle/resolve";
@@ -4631,6 +4631,16 @@ export default function App() {
         commitActionAura(attacker,actionSlot,after=>{
           if (after.hp<=0) {commitUndo();setPendingAttack(null);return;}
           if (r.attack.teleports) {completeAttack(after,r);return;}
+          if (r.attack.recipients && !r.attack.grant) {
+            const changed=new Map<string,Combatant>();
+            for (const {cid,parts} of applySegmentEffects(r.targets,changed,combatants,after,turnOrder[turnIndex],r.attack)) {
+              pushTurnLog(responseName(changed.get(cid)!)+" 受【"+atkName+"】影响："+parts.join("；")+"。","normal","action",after.cid);
+            }
+            writeResponses(changed);
+            commitUndo();
+            setPendingAttack(null);
+            return;
+          }
           commitUndo();
           setPendingAttack(null);
           const rule=r.attack.grant;
@@ -4925,10 +4935,11 @@ export default function App() {
       }
       return !reason;
     });
-    if(actor && (actor.hp<=0 || !canAct(actor).ok))reasons.push(actor.name+"无法行动");
+    const able=actor && actor.hp>0 && canPerformAttack(actor,job.attack.attack.grantedBy?.rule);
+    if(actor && !able)reasons.push(actor.name+"无法行动");
     if(actor)pushTurnLog("借机后复核 · "+(reasons.join("；")||"目标仍有效，继续原动作"),
       reasons.length?"warn":"normal","interrupt",actor.cid);
-    if (!actor || actor.hp <= 0 || !canAct(actor).ok || (job.attack.targets.length && !targets.length)) {
+    if (!able || (job.attack.targets.length && !targets.length)) {
       if (actor) resolveAttackBody(job.attack,true);
       else {
         record.outcome="interrupted";
@@ -5267,7 +5278,7 @@ export default function App() {
         record.reviewed=true;
         const valid=paymentIntact(record,attacker,r.attack.key);
         if(!valid)pushLog("复核时原威能的扣次记录已变化，停止结算，请 DM 核对。","warn");
-        resolveAttackBody(valid?r:pendingAttack.review,!valid||attacker.hp<=0||!canAct(attacker).ok);
+        resolveAttackBody(valid?r:pendingAttack.review,!valid||attacker.hp<=0||!canPerformAttack(attacker,r.attack.grantedBy?.rule));
         return;
       }
       const at=liveMoment.current;
@@ -5291,7 +5302,7 @@ export default function App() {
         const rule=r.attack.recipients;
         const choices=recipients(attacker,rule,combatants,obstacles);
         if (!r.targets.length || r.targets.length>rule.max || r.targets.some(t=>!choices.some(c=>c.cid===t.cid))) {
-          window.alert("请在范围内选择 1 至 "+rule.max+" 名有效受令者。");
+          window.alert("请在范围内选择 1 至 "+rule.max+" 名有效"+(r.attack.grant?"受令者":"目标")+"。");
           return;
         }
       }
@@ -5328,7 +5339,7 @@ export default function App() {
         patchCombatant(attacker.cid, c=>({...c,powerUses:paidUses(c.powerUses,payment)}));
         pushTurnLog(attacker.name+" 宣告【"+r.attack.name+"】，已用 "+count+"/"+payment.limit+" 次，中断不返还。","normal","action",attacker.cid);
       }
-      if(pendingAttack.responses?.length && (attacker.hp<=0 || !canAct(attacker).ok)){
+      if(pendingAttack.responses?.length && (attacker.hp<=0 || !canPerformAttack(attacker,r.attack.grantedBy?.rule))){
         resolveAttackBody(r,true);return;
       }
       if (settings.auto.trigger.oppDetect) {
@@ -5955,9 +5966,9 @@ export default function App() {
           setFormRequest({actor:attacker,power:attack,rule:entry.form});
           return;
         }
-        if (attack.recipients && attack.grant && !manual) {
-          const choices=recipients(attacker,attack.recipients,combatants,obstacles);
-          if (!choices.length) {pushLog("范围内没有可选的受令者。","warn");return;}
+        if (entry.kind==="recipients" && !manual) {
+          const choices=recipients(attacker,entry.rule,combatants,obstacles);
+          if (!choices.length) {pushLog(attack.grant?"范围内没有可选的受令者。":"范围内没有符合条件的目标。","warn");return;}
           settleAttack(attacker,attack,choices.map(c=>c.cid),attack.range+" · 选择"+attack.target);
           return;
         }

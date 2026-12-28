@@ -1,5 +1,5 @@
-import type {AttackOption,Combatant,GrantedAction} from "../types";
-import {effectiveMoveLimit,isDead,parseRange,rangeStatus,sameTeam,tokenDistance} from "../engine";
+import {isObjectCid,type AttackOption,type Combatant,type GrantedAction,type RecipientRule} from "../types";
+import {damageTypesOf,effectiveMoveLimit,isDead,parseRange,rangeStatus,sameTeam,tokenDistance} from "../engine";
 import {canAct,canMove,prohibited} from "./conditionRules";
 
 export interface PendingGrant {actor:string;source:string;rule:GrantedAction;allyWithin?:number}
@@ -12,13 +12,24 @@ export function shiftOrder(power:AttackOption,source:string,hit=false):PendingGr
     rule:{basic:[],cost:move.allyWithin?"free":"none",target:"normal",shift:move.distance}};
 }
 
-export function recipients(source:Combatant,rule:NonNullable<AttackOption["recipients"]>,units:Combatant[],walls:Set<string>) {
+export function recipients(source:Combatant,rule:RecipientRule,units:Combatant[],walls:Set<string>) {
   const field=new Map(units.map(c=>[c.cid,c]));
   return units.filter(c=>{
-    if (isDead(c) || c.cid===source.cid || (rule.alliesOnly && !sameTeam(source,c,field))) return false;
+    if (isDead(c) || isObjectCid(c.cid) || c.cid===source.cid) return false;
+    const ally=sameTeam(source,c,field);
+    if (rule.alliesOnly && !ally && !(rule.orCondition && c.conditions.includes(rule.orCondition))) return false;
+    if (rule.enemiesOnly && ally) return false;
+    const type=rule.ongoingType;
+    if (type && !c.ongoingDamage?.some(d=>d.value>0 && damageTypesOf(d.type).includes(type))) return false;
     const reach=rangeStatus("近战"+rule.distance,source.pos,c.pos,walls,source.size,c.size);
     return reach?.ok && !reach.losBlocked;
   });
+}
+
+/** 只有明确允许被支配者代攻的命令能绕过支配本身，仍检查震慑等其他限制。 */
+export function canPerformAttack(unit:Combatant,order?:GrantedAction) {
+  return canAct(order?.eligibility?.orCondition==="dominated" && order.target==="chosen"
+    ? {conditions:unit.conditions.filter(k=>k!=="dominated")} : unit).ok;
 }
 
 /** 只列可回查的基本攻击。先确定最近盟友，再判射程和效果线，不能跳到更远的盟友。 */
@@ -26,11 +37,15 @@ export function grantedOptions(order:PendingGrant,units:Combatant[],walls:Set<st
   const {actor,rule,source}=order;
   if (order.allyWithin!==undefined) return;
   const unit=units.find(c=>c.cid===actor);
-  if (!unit?.pos || unit.hp<=0 || !canAct(unit).ok) return;
+  if (!unit?.pos || unit.hp<=0 || !canPerformAttack(unit,rule)) return;
+  if (rule.eligibility) {
+    const issuer=units.find(c=>c.cid===source);
+    if (!issuer || !recipients(issuer,rule.eligibility,units,walls).includes(unit)) return;
+  }
   const shift=rule.shift && canMove(unit).ok && !unit.conditions.includes("prone") && !prohibited(unit,"shift")
     ? Math.min(effectiveMoveLimit(unit),typeof rule.shift==="number"?rule.shift:Infinity) : 0;
   const field=new Map(units.map(c=>[c.cid,c]));
-  const candidates=units.filter(c=>c.cid!==actor && c.pos && !isDead(c) &&
+  const candidates=units.filter(c=>c.cid!==actor && c.pos && !isDead(c) && !isObjectCid(c.cid) &&
     (rule.target!=="nearestAlly" || sameTeam(unit,c,field)));
   const distance=(c:Combatant)=>tokenDistance(unit.pos!,unit.size,c.pos!,c.size);
   const nearest=rule.target==="nearestAlly"?Math.min(...candidates.map(distance)):undefined;
@@ -45,6 +60,8 @@ export function grantedOptions(order:PendingGrant,units:Combatant[],walls:Set<st
         /所有|每个|两个|多个/.test(ref.target)) return [];
     const attack:AttackOption={...ref,kind:rule.cost,triggerAction:rule.cost==="free"?"自由动作":undefined,
       grantedBy:{source,rule}};
+    if (rule.onHitCondition) attack.effectSpecs=[...ref.effectSpecs??[],
+      {kind:"condition",when:"hit",onResolve:true,...rule.onHitCondition}];
     return candidates.flatMap(target=>{
       if (nearest!==undefined && distance(target)!==nearest) return [];
       const ally=sameTeam(unit,target,field);
