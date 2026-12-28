@@ -426,6 +426,8 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
         }
         break;
       case "transform":
+        // 自身形态需先核对选项和费用，不向命中目标挂载。
+        if (s.form) break;
         out.effects = out.effects ?? [];
         out.effects.push({
           kind: "other",

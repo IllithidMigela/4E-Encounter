@@ -30,6 +30,7 @@ import {featResponses} from "./compile/damageResponse";
 import {reviewAttackDamage} from "./battle/attackDamage";
 import {type DamageReceipt} from "./battle/quickDamage";
 import {previewPower} from "./battle/manualPower";
+import {appearanceFor,canAdjudicateDuration,checkDisguise,describeForm,endFormOnAttack,previewForm,type FormChoice} from "./battle/form";
 import {closeStance, currentStance, endEncounterEffects, previewEffects, withoutEffectAt} from "./battle/powerEffects";
 import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
@@ -578,6 +579,8 @@ export default function App() {
   // 待裁决弹窗队列（D-053）：区域/灵气等含 DM 裁决项的提示，逐条弹出
   const [notices, setNotices] = useState<(PendingNotice & { id: number })[]>([]);
   const noticeSeqRef = useRef(0);
+  const [formRequest,setFormRequest]=useState<{actor:Combatant;power:AttackOption;rule:import("./types").FormRule}|null>(null);
+  const [disguise,setDisguise]=useState<{actor:Combatant;index:number}|null>(null);
   // 遭遇流节点：随结构化战斗日志写入并随遭遇保存；同一撤回单元（同一次操作）合并成一个节点的多个步骤。
   const [branches,setBranches]=useState<RollBranch[]>([]);
   const [flowNodes, setFlowNodes] = useState<FlowNode[]>([]);
@@ -1597,6 +1600,12 @@ export default function App() {
   const patchCombatant = useCallback((cid: string, fn: (c: Combatant) => Combatant) => {
     setCombatants((prev) => prev.map((c) => (c.cid === cid ? fn(c) : c)));
   }, []);
+
+  const expireAttackForm=useCallback((actor:Combatant)=>{
+    if (!actor.effects?.some(e=>e.form?.ends.includes("attack"))) return;
+    snapBefore(actor.cid);
+    patchCombatant(actor.cid,endFormOnAttack);
+  },[snapBefore,patchCombatant]);
 
   // ---------- 批 4-4a-2：召唤兽生命周期 ----------
   /** 从遭遇移除指定棋子（召唤兽死亡/解除/召出者死亡联动）：清理 combatants / turnOrder / 选择 / 放置 */
@@ -3054,16 +3063,19 @@ export default function App() {
 
   const declarations = useRef(new PowerDeclarations());
   // 预览时不扣费。需要选格时，位置、附效、动作和次数在合法落点一次提交。
-  const applyPowerEffects=useCallback((intent:object,attack:AttackOption,actor:Combatant,target:Combatant,dest?:Point)=>{
+  const applyPowerEffects=useCallback((intent:object,attack:AttackOption,actor:Combatant,target:Combatant,dest?:Point,choice?:FormChoice)=>{
     const slot=actionSlotOf(attack.kind);
-    const plan=previewEffects(attack,actor,target,combatants,obstacles);
-    if(manual || !slot || !plan || !actor.pos || !canAct(actor).ok || actor.cid!==turnOrder[turnIndex] ||
+    const form=choice && previewForm(actor,attack,choice);
+    if (form?.coverage==="partial") {window.alert(form.reason);return false}
+    const plan=form??previewEffects(attack,actor,target,combatants,obstacles);
+    if((manual && !form) || !slot || !plan || !actor.pos || !canAct(actor).ok || actor.cid!==turnOrder[turnIndex] ||
         !!dest!==!!plan.distance || phase!=="action"){
       pushLog("当前不能自动结算，请重新选择或由 DM 裁决。","warn");
       return false;
     }
-    const spent=spendAction(actor.actionBudget??freshActionBudget(),slot);
-    if(!spent && settings.auto.turn.actionBudget){
+    const freeForm=form && slot==="free";
+    const spent=freeForm?null:spendAction(actor.actionBudget??freshActionBudget(),slot);
+    if(!freeForm && !spent && settings.auto.turn.actionBudget){
       pushLog("当前动作额度不足，请重新选择。","warn");return false;
     }
     const payment=declarations.current.declare(intent,attack,actor.powerUses,round);
@@ -4943,10 +4955,11 @@ export default function App() {
     const crossed=new Set<string>();
     if (manual && !response && !picks.length && !extra) {
       const projected=new Map(combatants.map(c=>[c.cid,c]));
+      if (attack.attack!==null || attack.attackVar || attack.multiRefs) projected.set(actor.cid,endFormOnAttack(actor));
       const events:ResponseEvent[]=[];
       const payment=powerPayment(attack,actor.powerUses,round);
       if (payment.status==="accepted" && payment.charges.length)
-        projected.set(actor.cid,{...actor,powerUses:paidUses(actor.powerUses,payment)});
+        projected.set(actor.cid,{...projected.get(actor.cid)!,powerUses:paidUses(actor.powerUses,payment)});
       for (const row of rows) {
         const before=projected.get(row.cid);
         if (!before) continue;
@@ -4984,6 +4997,7 @@ export default function App() {
       return;
     }
     beginUndo(round,response?turnOrder[turnIndex]:attackerId,title);
+    if (attack.attack!==null || attack.attackVar || attack.multiRefs) expireAttackForm(actor);
     if(plan && undoRef.current)undoRef.current.damage=plan.receipt;
     const immediate=response?.slot==="immediate" || attack.kind==="immediate" || rows.some(r=>r.followup==="即时动作");
     const opportunity=response?.slot==="opportunity" || attack.kind==="opportunity" || rows.some(r=>r.followup==="借机动作");
@@ -5110,6 +5124,7 @@ export default function App() {
         setPendingAttack(null);
         return;
       }
+      if (!r.isEffect) expireAttackForm(attacker);
       const count = payment.count;
       const id=crypto.randomUUID();
       if(undoRef.current)undoRef.current.powerRecord={
@@ -5130,7 +5145,7 @@ export default function App() {
         const oaPlan = filterTriggersByEconomy(detectPowerOA(attacker, r.attack, { combatants, cols: mapCols, rows: mapRows, obstacles }), "opportunity").filter(p=>!pendingAttack.responses?.some(x=>x.cid===p.enemyCid && x.slot==="opportunity"));
         if (oaPlan.length > 0) {
           const involved=new Set([attacker.cid,...r.targets.map(t=>t.cid)]);
-          const basis=new Map(combatants.filter(c=>involved.has(c.cid)).map(c=>[c.cid,attackBasis(c)]));
+          const basis=new Map(combatants.filter(c=>involved.has(c.cid)).map(c=>[c.cid,attackBasis(!r.isEffect && c.cid===attacker.cid?endFormOnAttack(c):c)]));
           const job={id,attack:r,actor:attacker.cid,basis};
           armPower(job);
           setPendingOA({ kind: "power", mover: attacker, provokers: oaPlan,job });
@@ -5139,7 +5154,7 @@ export default function App() {
       }
       resolveAttackBody(r);
     },
-    [armPower,checkSegments,pendingAttack,combatants,checkCombatants,settings,mapCols,mapRows,obstacles,applyOaTo,resolveAttackBody,filterTriggersByEconomy,pushLog,beginUndo,snapBefore,patchCombatant,round,pushTurnLog],
+    [expireAttackForm,armPower,checkSegments,pendingAttack,combatants,checkCombatants,settings,mapCols,mapRows,obstacles,applyOaTo,resolveAttackBody,filterTriggersByEconomy,pushLog,beginUndo,snapBefore,patchCombatant,round,pushTurnLog],
   );
 
   /** 批 2-3：借机结算条回调——应用（结算伤害 + 继续原动作）/ 跳过（DM 裁决，继续原动作）/ 取消（放弃原动作） */
@@ -5241,6 +5256,10 @@ export default function App() {
     const payment=planTriggeredUses(results,combatants.filter(c=>!isDead(c)),settings.auto.turn.actionBudget,
       pendingOA.kind==="reaction" ? "immediate" : "opportunity",round);
     results=payment.accepted;
+    for (const {provoker} of results) {
+      const actor=combatants.find(c=>c.cid===provoker.enemyCid);
+      if (actor && provoker.power.attack!==null) expireAttackForm(actor);
+    }
     for(const {result,reason} of payment.rejected)
       pushTurnLog(result.enemyName+"【"+result.provoker.power.name+"】未发动："+reason,"warn","interrupt",pendingOA.mover.cid);
     for(const {cid,key,count,limit} of payment.charges){
@@ -5266,7 +5285,7 @@ export default function App() {
       else pushLog("中断目标已失效，跳过伤害。","warn");
     }
     d(results);
-  }, [takeOA, pendingOA, combatants, pushTurnLog, applyOaTo, pushLog, settings.auto.turn.actionBudget, snapBefore, patchCombatant]);
+  }, [expireAttackForm,takeOA, pendingOA, combatants, pushTurnLog, applyOaTo, pushLog, settings.auto.turn.actionBudget, snapBefore, patchCombatant]);
   const onOaSkip = useCallback(() => {
     if(!pendingOA)return;
     const d=takeOA(pendingOA);
@@ -5670,6 +5689,7 @@ export default function App() {
       // 批 3-3a：动作预算预检——动作型威能（标准/移动/次要）在当前行动者且开关开启时校验；灵气高亮是查看不消耗
       if (
         slot &&
+        !(entry.kind==="form" && slot==="free") &&
         !(isEffectLike && auraRadius(attack.range) !== null) &&
         attacker.cid === turnOrder[turnIndex] &&
         settings.auto.turn.actionBudget &&
@@ -5733,6 +5753,17 @@ export default function App() {
         setPendingPlace(null);
         setSceneToolState(null);
         setSelectedId(attackerId);
+        if (entry.kind==="form") {
+          if (entry.form.review && !canAdjudicateDuration(entry.form)) {
+            review(entry.form.review.join("\n"));return;
+          }
+          if (attacker.rosterHidden || phase!=="action" || attackerId!==turnOrder[turnIndex] ||
+              pendingOA || moveSessionRef.current || undoRef.current || !canAct(attacker).ok) {
+            review("请在自身回合的行动阶段核对发动资格。");return;
+          }
+          setFormRequest({actor:attacker,power:attack,rule:entry.form});
+          return;
+        }
         if (attack.recipients && attack.grant && !manual) {
           const choices=recipients(attacker,attack.recipients,combatants,obstacles);
           if (!choices.length) {pushLog("范围内没有可选的受令者。","warn");return;}
@@ -6115,6 +6146,9 @@ export default function App() {
     (cid: string, index: number) => {
       const c = combatants.find((x) => x.cid === cid);
       if (!c || !c.effects?.[index]) return;
+      if (c.effects[index].form?.insightDC && !c.rosterHidden) {
+        setDisguise({actor:c,index});return;
+      }
       beginUndo(round, turnOrder[turnIndex], `${c.name} 移除效果`);
       snapBefore(cid);
       const eff = c.effects[index];
@@ -7928,6 +7962,89 @@ export default function App() {
         />
       )}
 
+      {formRequest && <dialog ref={el=>{if(el && !el.open)el.showModal()}} onCancel={()=>setFormRequest(null)}
+        aria-label="选择形态" style={{maxWidth:"34rem",borderRadius:10,padding:24}}>
+        <form onSubmit={e=>{
+          e.preventDefault();
+          const actor=combatants.find(c=>c.cid===formRequest.actor.cid);
+          const power=actor?.attacks.find(p=>p.key===formRequest.power.key);
+          if (!actor || !power || JSON.stringify(power)!==JSON.stringify(formRequest.power) ||
+              actor.rosterHidden || undoRef.current || pendingOA || pendingAttack || moveSessionRef.current) {
+            setFormRequest(null);return window.alert("发动条件已变化，请重新选择。");
+          }
+          const data=new FormData(e.currentTarget);
+          if (applyPowerEffects(formRequest,power,actor,actor,undefined,{
+            index:Number(data.get("option")),individual:String(data.get("individual")??"").trim()||undefined,
+            eligible:data.has("eligible"),seen:data.has("seen") || undefined,manualDuration:data.has("duration")
+          })) setFormRequest(null);
+        }}>
+          <h3>{formRequest.actor.name} · {formRequest.power.name}</h3>
+          <p>{formRequest.power.effect}</p>
+          <label>形态 <select name="option" required>
+            {formRequest.rule.options.length>1 && <option value="">请选择</option>}
+            {formRequest.rule.options.map((o,i)=><option key={i} value={i}>{describeForm(o)}</option>)}
+          </select></label>
+          {formRequest.rule.requiresSeen && <>
+            <p><label>复制个体 <input name="individual" placeholder="普通外观留空"/></label></p>
+            <p><label><input type="checkbox" name="eligible"/>复制时已核实该个体符合形态限制</label></p>
+            <p><label><input type="checkbox" name="seen"/>已确认使用者见过该个体</label></p>
+          </>}
+          {canAdjudicateDuration(formRequest.rule) && <p><label><input type="checkbox" name="duration" required/>
+            卡面未写期限，DM 已裁定并将在到期时手动移除</label></p>}
+          {formRequest.rule.insightDC && <p>可从棋子的效果移除入口进行洞察检定。</p>}
+          <button type="submit">确认使用</button>{" "}
+          <button type="button" onClick={()=>setFormRequest(null)}>取消</button>
+        </form>
+      </dialog>}
+      {disguise && <dialog ref={el=>{if(el && !el.open)el.showModal()}} onCancel={()=>setDisguise(null)}
+        aria-label="识破外观" style={{maxWidth:"34rem",borderRadius:10,padding:24}}>
+        <form onSubmit={e=>{
+          e.preventDefault();
+          const {actor,index}=disguise;
+          const data=new FormData(e.currentTarget);
+          const live=combatants.find(c=>c.cid===actor.cid);
+          if (!live || live.rosterHidden || undoRef.current || !live.effects?.[index]?.form ||
+              JSON.stringify(live.effects[index])!==JSON.stringify(actor.effects?.[index])) {
+            setDisguise(null);return window.alert("效果已变化或有待结算操作，请重新选择。");
+          }
+          const observer=combatants.find(c=>c.cid===data.get("observer"));
+          const remove=(e.nativeEvent as SubmitEvent).submitter?.getAttribute("name")==="remove";
+          let next:Combatant,text:string;
+          if (remove) {
+            next=withAuraEffects(live,withoutEffectAt(live,index));
+            text=live.name+" 移除 "+live.effects[index].label;
+          } else {
+            if (!observer || !data.get("total")) return;
+            const result=checkDisguise(live,observer,Number(data.get("total")));
+            if (result.coverage==="partial") return window.alert(result.reason);
+            next=result.next;
+            text=tokenName(observer,combatants)+" 洞察 "+data.get("total")+" 对 DC"+result.dc+
+              (result.success?"，已识破":"，未识破")+tokenName(live,combatants)+" 的外观";
+          }
+          beginUndo(round,turnOrder[turnIndex],text);
+          snapBefore(live.cid);
+          patchCombatant(live.cid,()=>next);
+          pushTurnLog(text,"normal","action",live.cid);
+          commitUndo();
+          setDisguise(null);
+        }}>
+          <h3>{disguise.actor.effects?.[disguise.index]?.label}</h3>
+          {disguise.actor.effects?.[disguise.index]?.form?.revealedTo.map(id=>{
+            const observer=combatants.find(c=>c.cid===id && !c.rosterHidden);
+            return observer && <p key={id}>{tokenName(observer,combatants)} 已识破外观</p>;
+          })}
+          <label>观察者 <select name="observer" required>
+            <option value="">请选择</option>
+            {combatants.filter(c=>c.cid!==disguise.actor.cid && c.pos && !c.rosterHidden && !isDead(c) &&
+              appearanceFor(disguise.actor,c.cid))
+              .map(c=><option key={c.cid} value={c.cid}>{tokenName(c,combatants)}</option>)}
+          </select></label>
+          <p><label>洞察检定总值 <input name="total" type="number" step="1" required/></label></p>
+          <button type="submit">判定识破</button>{" "}
+          <button type="submit" name="remove" formNoValidate>移除整个效果</button>{" "}
+          <button type="button" onClick={()=>setDisguise(null)}>取消</button>
+        </form>
+      </dialog>}
       {/* 手动录入先攻：填总值后自动排序 */}
       {libraryError && <aside role="alert" style={{position:"fixed",bottom:12,left:12,zIndex:9999,padding:12,background:"#392d22",color:"white"}}>存档库读取失败，已暂停保存和删除。请检查浏览器存储权限和剩余空间。{" "}
         <button onClick={()=>{setLibraryError(false);retryLibrary(n=>n+1)}}>重新读取</button>

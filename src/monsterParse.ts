@@ -3,6 +3,7 @@
 // 保证「构建时预解析」与「运行时解析」逻辑完全一致。
 // 注意：本文件相对导入必须带 .ts 扩展名（Node 原生 TS 执行要求）。
 import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey, EffectSpec, TurnEffect, TurnResponse } from "./types.ts";
+import { readMonsterForm } from "./monsterForm.ts";
 import { DAMAGE_TYPE_ZH } from "./types.ts";
 import { readAura } from "./battle/auraSpec.ts";
 import { completeAuraRange, readStatRule, type AuraReference } from "./battle/statRules.ts";
@@ -1932,6 +1933,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       }
     }
     readCombinedDamage(power);
+    readMonsterForm(power,entry.name);
     const choice=readDamageChoice(power,entry.name);
     reviewMonsterCoverage(power,power.attackRoll,choice);
   }

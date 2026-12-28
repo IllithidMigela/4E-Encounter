@@ -340,10 +340,10 @@ function AttackPanel({ battlefield,prior,replay,switchReplay,responses,review, s
   const segPlan = useMemo<SegStats[] | null>(() => {
     if (effHits <= 1) return null;
     if (workingAttack.segRefs) return referencedPlan(workingAttack.segRefs.slice(0, effHits),workingAttack.damageExpr,dmgText)
-      .map(s=>s.bloodiedAttack===undefined ? s : {...s,attackBonus:initialAttackBonus(
-        {...workingAttack,attack:s.attackBonus,bloodiedAttack:s.bloodiedAttack},attacker)});
+      .map(s=>({...s,attackBonus:initialAttackBonus(
+        {...workingAttack,attack:s.attackBonus,bloodiedAttack:s.bloodiedAttack},attacker)}));
     return Array.from({ length: effHits }, () => ({
-      attackBonus: workingAttack.bloodiedAttack===undefined ? workingAttack.attack??0 : bonus,
+      attackBonus: workingAttack.bloodiedAttack===undefined ? initialAttackBonus(workingAttack,attacker) : bonus,
       defense: workingAttack.defense,
       damageExpr: dmgText,
       additionalDamage:workingAttack.additionalDamage,damageReplacement:workingAttack.damageReplacement,

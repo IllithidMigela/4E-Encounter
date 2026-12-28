@@ -913,6 +913,8 @@ export function rushShift(actor:Combatant,victim:Combatant,to:Point,all:Combatan
 
 /** 根据当前 HP 与重伤线同步「重伤」状态 */
 export function syncBloodied(c: Combatant): void {
+  if (c.hp<=0 && c.effects?.some(e=>e.form?.ends.includes("zeroHp")))
+    c.effects=c.effects.filter(e=>!e.form?.ends.includes("zeroHp"));
   if (c.hp > 0 && isBloodied(c)) {
     if (!c.conditions.includes("bloodied")) c.conditions = [...c.conditions,"bloodied"];
   } else {

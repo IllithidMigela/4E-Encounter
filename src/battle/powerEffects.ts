@@ -174,7 +174,7 @@ export function closeStance(c:Combatant):Combatant {
 export function endEncounterEffects(c:Combatant):Combatant {
   const next=closeStance(c)
   if (!next.effects) return next
-  const effects=next.effects.filter(e=>!e.response?.encounter &&
+  const effects=next.effects.filter(e=>!e.response?.encounter && !e.form?.ends.includes('encounter') &&
     !(e.kind==='buff' && e.speedMod!=null && e.duration===encounterDuration))
   return effects.length===next.effects.length ? next : withAuraEffects(next,effects)
 }

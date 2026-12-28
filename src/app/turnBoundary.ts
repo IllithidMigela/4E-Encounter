@@ -143,6 +143,20 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
     },{scope:target.cid});
   }
   const saves = () => {
+    // 手动模式已有 ManualTurn.effectSave，不能在这里再掷一次。
+    if (!start && !settings.manualMode) for (const effect of actor.effects??[]) {
+      if (!effect.form?.ends.includes("save")) continue;
+      const key=effect.form.powerKey;
+      addSave("豁免 · "+effect.label,JSON.stringify([cur,"form",key]),auto.turn.saveEnd,({get,change,log,saveResult},rollCheck)=>{
+        const x=get();
+        if (!x.effects?.some(e=>e.form?.powerKey===key)) return;
+        if (!auto.turn.saveEnd) return log("请手动豁免 "+effect.label,"warn");
+        const check=rollCheck(saveModOf(x));
+        const ok=check.total>=10;
+        if (ok) change(cur,c=>({...c,effects:c.effects?.filter(e=>e.form?.powerKey!==key)}));
+        saveResult(check,ok,effect.label);
+      });
+    }
     for (const k of Object.keys(actor.condUntil ?? {}) as ConditionKey[]) {
       if (actor.condUntil?.[k]?.saveOn !== at) continue;
       if(settings.manualMode && done(actor,round,"save:"+k))continue;

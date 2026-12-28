@@ -1,10 +1,12 @@
 import {isDead,losBlocked,sameTeam,tokenDistance} from "../engine";
 import {planAttack,validCount} from "../attackPlan";
+import {currentForm} from "./form";
 import {isObjectCid,type AttackOption,type Combatant,type TargetResolution} from "../types";
 
 /** 未记录的事实由 DM 核实。不能从同名攻击推断持有装备或当前形态。 */
-export function checkRequirements(actor:Pick<Combatant,"equippedItems"|"currentForm"> & {cid?:string},power:AttackOption,units?:Combatant[]) {
+export function checkRequirements(actor:Pick<Combatant,"equippedItems"|"currentForm"|"effects"> & {cid?:string},power:AttackOption,units?:Combatant[]) {
   const unknown:string[]=[],unmet:string[]=[];
+  const form=currentForm(actor);
   for (const req of power.requirements??[]) {
     if (req.kind==="noGrab") {
       const holders=units?.filter(c=>c.conditions.includes("grabbed")).flatMap(c=>{
@@ -17,7 +19,7 @@ export function checkRequirements(actor:Pick<Combatant,"equippedItems"|"currentF
     }
     const gear=req.kind==="equipment";
     const ok=gear ? actor.equippedItems?.includes(req.name) :
-      !actor.currentForm ? undefined : (req.alternatives??[req.name]).includes(actor.currentForm.replace(/形态$/,""));
+      !form ? undefined : (req.alternatives??[req.name]).includes(form.replace(/形态$/,""));
     const label=gear?"装备"+req.name:"处于"+req.name+"形态";
     if (ok===undefined) unknown.push(label);
     else if (!ok) unmet.push(label);

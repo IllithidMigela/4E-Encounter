@@ -1,3 +1,4 @@
+import {endFormOnAttack} from "./form";
 import {parseDiceExpr} from "../dice";
 import {fmtMod,freqKindOf,isDead,parseRange,tokenDistance} from "../engine";
 import {checkRequirements} from "./monsterAttack";
@@ -170,6 +171,9 @@ export function strike(scene:ExtraScene,field:Field,parent:PowerRecord,match:Str
   const changes=specsToApplyTarget(after,specs,holder.rosterHidden?"隐藏单位":holder.name,
     {sourceId:holder.cid,activeId:parent.moment.active});
   if (changes) field.set(target,applyEffectToCombatant(after,changes));
+  const source=field.get(holder.cid)!;
+  const expired=endFormOnAttack(source);
+  if (expired!==source) field.set(holder.cid,expired);
   const amount=outcome?.result.actual??0;
   const result=r.crit?"重击":r.hit?"命中":"未命中";
   const text=(far?"远射程 -2 · ":"")+"d20 "+r.d20+fmtMod(r.attackBonus)+"="+r.total+" 对 "+DEFENSE_LABEL[ref.defense]+" "+r.defense+

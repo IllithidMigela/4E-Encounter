@@ -201,7 +201,29 @@ export type BattlefieldCondition =
   | { kind:"endedForm"; form:string };
 export type Prohibition = "concealment" | "shift" | "stand" | "teleport";
 
+export type FormEnd = "reuse" | "zeroHp" | "attack" | "start" | "end" | "encounter" | "save";
+export interface FormOption {
+  name:string;
+  size?:string;
+  /** 卡面限定的外观，不据此改写原种族、装备或占格。 */
+  restriction?:string;
+  stats?:Partial<Record<DefenseKey | "attack",number>>;
+  modifiers?:Partial<Record<DefenseKey | "attack",number>>;
+}
+export interface FormRule {
+  physical:boolean;
+  options:FormOption[];
+  ends:FormEnd[];
+  duration?:string;
+  equipment?:"appearance"|"unchanged";
+  keepStats?:true;
+  requiresSeen?:true;
+  insightDC?:number;
+  review?:string[];
+}
+
 export interface EffectSpec {
+  form?:FormRule;
   /** 未写时限的擒抱保留至解除。共同豁免由 linkedCondition 所在的持续伤害负责。 */
   grab?: {escapeDC?:number; expires?:{subject:"source"|"target";at:"start"|"end"}};
   /** 与本条持续伤害共掷一次豁免。 */
@@ -234,7 +256,7 @@ export interface EffectSpec {
     | "resist" // 临时抗力（对某伤害类型，含时长）
     | "prohibit"
     | "hidden" // 隐形/隐蔽/相位移动（批 4c-1：目标隐形=全隐蔽、获得隐蔽=部分隐蔽、相位移动=可穿越障碍；挂载为效果条目供 DM 沿用）
-    | "transform" // 变形（改变形态，批 5：纯效果条目，挂载供 DM 记录）
+    | "transform" // 自身形态与外观，旧版无 form 的条目只能供 DM 记录
     | "removeCondition" // 行动恢复类：回合结束时移除自身指定状态（如「每当该龙回合结束时，其身上任何晕眩、震慑或受控效果终止」）
     | "auraDamage" // 灵气回合触发伤害（「任何在该灵气内开始/结束回合的敌人受到N点伤害」；由回合开始/结束结算自动扣血）
     | "auraHeal" // 灵气回合触发治疗（「任何在该灵气内开始/结束回合的…盟友恢复 N点生命值」；由回合开始/结束结算自动回血）
@@ -342,6 +364,10 @@ export interface PhaseTriggerHit {
 
 /** 已挂载到棋子上的效果（当前效果列表：数据栏/右栏/hover 卡集中显示） */
 export interface ActiveEffect {
+  form?:{
+    powerKey:string; physical:boolean; option:FormOption; ends:FormEnd[];
+    individual?:string; equipment?:FormRule["equipment"]; insightDC?:number; revealedTo:string[];
+  };
   prohibit?: Prohibition;
   advantageFor?: string;
   /** 只存在于战场投影，须到检定时才知道的目标、来源或缺失事实。 */

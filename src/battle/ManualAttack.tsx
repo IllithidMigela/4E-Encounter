@@ -1,3 +1,4 @@
+import {formAttackBase} from "./form";
 import { ResponsePreview } from "./ResponsePreview";
 import { useEffect,useState } from "react";
 import type {DamageReceipt} from "./quickDamage";
@@ -148,7 +149,7 @@ export default function ManualAttack({preview,attack,actor,targets,onClose,onApp
     return t?judged(r,t,attack.defense,attack,source):r;
   });
   const active=rows.filter(row=>row.result!=="跳过");
-  const stats = effectiveStatsOf(source,attack.attack ?? 0,{...attack,
+  const stats = effectiveStatsOf(source,formAttackBase(source,attack)??attack.attack??0,{...attack,
     opponent:active.length===1 ? all.find(t=>t.cid===active[0].cid) : undefined});
   const names=[...new Set([...source.attacks.map(a=>a.name),...all.flatMap(c=>c.effects?.map(e=>e.label)??[]),...(source.char?.powerNames??[]).map(n=>n.split(" ")[0])])];
   const addSegment=(cid:string)=>{

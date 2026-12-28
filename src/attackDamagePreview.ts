@@ -1,3 +1,4 @@
+import {formAttackBase} from "./battle/form";
 import type { AttackOption, AttackSegment, Combatant } from "./types";
 import { isBloodied } from "./core/rules/hp";
 import type { SegStats } from "./attackPlan";
@@ -6,7 +7,8 @@ import { maxDamage, parseDiceExpr } from "./dice";
 export interface DamagePreview {total:number;parts:number[];expr?:string;additionalDamage?:AttackSegment["additionalDamage"]}
 
 export function initialAttackBonus(power:AttackOption,actor:Combatant) {
-  return power.bloodiedAttack!==undefined && isBloodied(actor) ? power.bloodiedAttack : power.attack??0;
+  return formAttackBase(actor,power) ??
+    (power.bloodiedAttack!==undefined && isBloodied(actor) ? power.bloodiedAttack : power.attack??0);
 }
 
 /** 起始格只改变加数，整个爆发共用原式的一组骰面。 */
