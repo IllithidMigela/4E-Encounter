@@ -23,7 +23,8 @@ import {
   type DamageOpts,
   type Point,
 } from "../engine";
-import { applyEffectToCombatant } from "./resolve";
+import { applyEffectToCombatant,packetDetailText } from "./resolve";
+import {riderRoll} from "../attackDamagePreview";
 import { effectiveStatsOf } from "./effectiveStats";
 import { maxDamage, parseDiceExpr } from "../dice";
 export { turnResponses } from "./turnResponse";
@@ -75,6 +76,7 @@ export interface OAResult {
   damage: number;
   /** 未修正的伤害骰结果（供 applyOaDamage 只走一次目标侧管线） */
   rawDamage?: number;
+  damagePackets?: {raw:number;damageType?:string}[];
   weakened?:boolean;
   noDamageMods?:boolean;
   /** 伤害类型（与 rawDamage 配套） */
@@ -259,10 +261,11 @@ export function settleOABatch(
       ? p.power.rollCritical && p.power.critExpr ? roll.damage(p.power.critExpr) : maxDamage(p.power.critExpr || expr)
       : roll.damage(expr);
     const raw = hit && exprValid ? Math.max(0,rolled+stats.damage.delta) : rolled;
-    const dmgResult =
-      raw > 0
-        ? computeDamage(target, raw, { noMod:ctx.noDamageMods,type: p.power.damageType, weakened: enemy.conditions.includes("weakened") })
-        : null;
+    const extra=hit && riderRoll(p.power,crit,false,expr=>roll.damage(expr));
+    const packets=[{raw,damageType:p.power.damageType}];
+    if (extra) packets.push({raw:extra.value,damageType:extra.type});
+    const damage=packets.reduce((sum,part)=>part.raw<=0 ? sum : sum+computeDamage(target,part.raw,
+      {noMod:ctx.noDamageMods,type:part.damageType,weakened:enemy.conditions.includes("weakened")}).actual,0);
     results.push({
       provoker: p,
       enemyName: enemy.name,
@@ -276,8 +279,8 @@ export function settleOABatch(
       fumble,
       defense,
       defenseLabel: p.power.defense.toUpperCase(),
-      damage: dmgResult ? dmgResult.actual : 0,
-      rawDamage: raw,
+      damage,rawDamage:raw+(extra ? extra.value : 0),
+      ...(extra ? {damagePackets:packets} : {}),
       weakened:enemy.conditions.includes("weakened"),noDamageMods:ctx.noDamageMods,
       ...(p.power.damageType ? { damageType: p.power.damageType } : {}),
       applied: false,
@@ -303,13 +306,24 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
     out.condUntil = { ...(out.condUntil ?? {}), [k]: entry };
   };
   for (const s of specs) {
+    const timer=s.grab?.expires;
+    const owner=timer?.subject==="source"?turn?.sourceId:undefined;
+    const grabDeadline=s.grab ? {
+      at:timer?.at??s.saveOn??"end" as const,appliedBy:turn?.sourceId,source:owner,
+      escapeDC:s.grab.escapeDC,manualRemoval:!timer && !s.saveOn,
+      phase:timer?.at==="end" && (owner??out.cid)===turn?.activeId ? 2 as const : 1 as const,
+      dur:[s.duration??(s.saveOn?"与持续伤害共同豁免终止":"直到擒抱结束"),
+        s.grab.escapeDC?"挣脱 DC"+s.grab.escapeDC:""].filter(Boolean).join("，"),
+    } : undefined;
     switch (s.kind) {
       case "condition":
       case "prone":
         if (s.condition && !out.conditions.includes(s.condition)) {
           out.conditions.push(s.condition);
           // P0-5：「豁免终止」写入 condUntil.saveOn，由回合边界掷豁免移除
-          if (s.untilSourceEnd && !s.saveOn && turn?.sourceId && turn.activeId) {
+          if (grabDeadline && s.condition==="grabbed") {
+            (out.condUntil??={}).grabbed={...grabDeadline,saveOn:s.saveOn};
+          } else if (s.untilSourceEnd && !s.saveOn && turn?.sourceId && turn.activeId) {
             (out.condUntil ??= {})[s.condition] = {
               at:"end", source:turn.sourceId, phase:turn.activeId === turn.sourceId ? 2 : 1,
               dur:s.duration, untilSourceEnd:true,
@@ -333,7 +347,8 @@ export function specsToApplyTarget(c: Combatant, specs: EffectSpec[], source?: s
         break;
       case "ongoing":
         if ((s.value ?? 0) > 0) {
-          out.ongoingDamage = { value: s.value!, saveOn: s.saveOn ?? "end", ...(s.type ? { type: s.type } : {}),
+          out.ongoingDamage = { value: s.value!, saveOn: s.saveOn ?? (grabDeadline?"grabEnd":"end"), ...(s.type ? { type: s.type } : {}),
+            ...(grabDeadline?{grabDeadline:{...grabDeadline,manualRemoval:!timer}}:{}),
             ...(s.linkedCondition ? {linkedCondition:s.linkedCondition,sourceId:turn?.sourceId} : {}),
             ...(s.failures ? {failures:s.failures,sourceId:turn?.sourceId} : {}) };
           has = true;
@@ -581,15 +596,18 @@ export function applyOaDamage(victim: Combatant, results: OAResult[], kind: "oa"
   for (const r of results) {
     if (!r.applied || (r.rawDamage??r.damage) <= 0) continue;
     // 只走一次目标侧管线：rawDamage 未修正 + 类型；无 rawDamage（旧数据）回退到已修正的 damage
-    const {result}=dealDamageDetailed(next,r.rawDamage??r.damage,r.rawDamage!==undefined?
-      {...damageOpts,type:r.damageType,weakened:r.weakened??damageOpts?.weakened,noMod:damageOpts?.noMod??r.noDamageMods}
-      :{noMod:true});
-    if(result.actual<=0)continue;
+    const packets=r.damagePackets??[{raw:r.rawDamage??r.damage,damageType:r.damageType}];
+    const details=packets.filter(p=>p.raw>0).map(p=>({...p,damage:dealDamageDetailed(next,p.raw,r.rawDamage!==undefined?
+      {...damageOpts,type:p.damageType,weakened:r.weakened??damageOpts?.weakened,noMod:damageOpts?.noMod??r.noDamageMods}
+      :{noMod:true}).result}));
+    const amount=details.reduce((sum,p)=>sum+p.damage.actual,0);
+    if(amount<=0)continue;
     // 与 App 原文案逐字一致：reaction 含【威能名】，oa 不含
     const actionPre = kind === "reaction" ? `被命中反应【${r.provoker.power.name}】` : opportunityLabel(r.provoker)+"借机攻击";
+    const detail=r.damagePackets || r.damageType?.includes("+") ? "〔"+packetDetailText(details)+"〕" : "";
     const rollText =
-      `${r.enemyName} 对 ${victim.name} ${actionPre}：d20 ${r.d20} ${fmtMod(r.attackBonus)} = ${r.total} vs ${r.defenseLabel} ${r.defense}，命中 ${result.actual} 点伤害（HP ${next.hp}/${next.maxHp}）。`;
-    hits.push({ amount: result.actual, enemyName: r.enemyName, provoker: r.provoker, rollText });
+      `${r.enemyName} 对 ${victim.name} ${actionPre}：d20 ${r.d20} ${fmtMod(r.attackBonus)} = ${r.total} vs ${r.defenseLabel} ${r.defense}，命中 ${amount} 点伤害${detail}（HP ${next.hp}/${next.maxHp}）。`;
+    hits.push({ amount, enemyName: r.enemyName, provoker: r.provoker, rollText });
   }
   return { next, hits, died: isDead(next) };
 }

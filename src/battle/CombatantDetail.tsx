@@ -10,14 +10,14 @@ import { StatValue } from "./StatValue";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL } from "../types";
 import { EFFECT_PRESETS, hasPreset, presetBuff, StatusSource, timedBuff } from "./StatusSource";
 import { condUntilOf as condUntilOfShared, fmtMod } from "../engine";
+import {removeOngoing} from "./ongoingSave";
 
 /** 可手动添加的状态：排除由生命值推导的重伤/濒死 */
 const APPLICABLE = ALL_CONDITIONS.filter((k) => k !== "bloodied" && k !== "dying");
 
-/** 持续伤害完整展示（与数据栏一致，避免与 RosterPanel 循环依赖） */
-function ongoingText(d: { type?: string; value: number; saveOn?: "end" | "start" }): string {
+function ongoingText(d: { type?: string; value: number; saveOn?: "end" | "start" | "grabEnd" }): string {
   const t = d.type ? DAMAGE_TYPE_LABEL[d.type as DamageType] ?? d.type : "";
-  return `持续${t}伤害 ${d.value}（${d.saveOn === "start" ? "回合开始豁免" : "豁免终止"}）`;
+  return `持续${t}伤害 ${d.value}（${d.saveOn==="grabEnd"?"随擒抱结束":d.saveOn === "start" ? "回合开始豁免" : "豁免终止"}）`;
 }
 
 /** 状态到期边界 → 中文（状态列的简易补充；condUntil 存在时提示边界与来源） */
@@ -168,7 +168,8 @@ export default function CombatantDetail({ c, all=[c],current="", onClose, onAppl
   };
 
   const removeOg = (i: number) => {
-    onPatchCid(c.cid, { ongoingDamage: ongoing.filter((_, idx) => idx !== i) });
+    const next=removeOngoing(c,i);
+    onPatchCid(c.cid,{ongoingDamage:next.ongoingDamage,conditions:next.conditions,condUntil:next.condUntil});
   };
 
   /** 切换预设效果选中（多选） */

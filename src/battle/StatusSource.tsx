@@ -1,5 +1,6 @@
 import type { Combatant, ActiveEffect, DefenseKey } from "../types";
 import { tokenName } from "./ManualAttack";
+import {escapeGrab} from "../engine";
 
 export function StatusSource({target,all,patch}:{
   target:Combatant; all:Combatant[]; patch:(cid:string,p:Partial<Combatant>)=>void;
@@ -10,7 +11,7 @@ export function StatusSource({target,all,patch}:{
     const value=meta?.markerId??meta?.appliedBy??"";
     return <label key={k} style={{display:"flex",alignItems:"center",gap:8,margin:"6px 0"}}>
       {k==="marked"?"标记者":"擒抱者"}
-      <select value={value} style={{maxWidth:180}} onChange={e=>{
+      <select value={value} disabled={!!meta?.saveGroup} style={{maxWidth:180}} onChange={e=>{
         const id=e.target.value||undefined;
         const anchor=meta?.source===value && value ? id : meta?.source;
         patch(target.cid,{condUntil:{...target.condUntil,[k]:{
@@ -22,6 +23,13 @@ export function StatusSource({target,all,patch}:{
         {value && !all.some(c=>c.cid===value) && <option value={value}>已离场</option>}
         {all.filter(c=>c.cid!==target.cid).map(c=><option key={c.cid} value={c.cid}>{tokenName(c,all)}</option>)}
       </select>
+      {k==="grabbed" && meta?.escapeDC && <button type="button" onClick={()=>{
+        const input=window.prompt("输入挣脱检定总值（含修正），动作由 DM 记录");
+        if (!input?.trim()) return;
+        const next=escapeGrab(target,Number(input));
+        if (next===target) return window.alert("未达到挣脱 DC 或输入无效，擒抱保留。");
+        patch(target.cid,{conditions:next.conditions,condUntil:next.condUntil,ongoingDamage:next.ongoingDamage});
+      }}>挣脱 DC{meta.escapeDC}</button>}
     </label>;
   })}</>;
 }

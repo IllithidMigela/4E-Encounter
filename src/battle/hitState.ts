@@ -1,9 +1,12 @@
 import {isBloodied} from "../core/rules/hp";
 import type {Combatant,HitState,AttackOption} from "../types";
 
-export function matchesState(test:HitState,source:Combatant,target:Combatant) {
+export function matchesState(test:HitState,source:Combatant,target:Combatant):boolean {
   const c=test.subject==="target"?target:source;
-  const present=test.condition==="bloodied"?isBloodied(c):c.conditions.includes(test.condition);
+  const meta=c.condUntil?.[test.condition];
+  const fromOther=!test.otherSource || (meta && [meta,...meta.parallel??[]].some(d=>d.appliedBy && d.appliedBy!==source.cid));
+  const present=(test.condition==="bloodied"?isBloodied(c):c.conditions.includes(test.condition) && !!fromOther)
+    || !!test.or?.some(t=>matchesState(t,source,target));
   return test.negate ? !present : present;
 }
 

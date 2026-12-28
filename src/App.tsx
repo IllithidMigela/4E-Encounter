@@ -13,7 +13,9 @@ import { isBloodied } from "./core/rules/hp";
 import { applySegmentEffects } from "./battle/segmentEffects";
 import {chargeDefense,checkRequirements,otherDamageTargets,replacementCharge} from "./battle/monsterAttack";
 import { grantedOptions, grantedSlide, recipients, type PendingGrant } from "./battle/grantedAction";
-import { ongoingSave } from "./battle/ongoingSave";
+import { removeOngoing } from "./battle/ongoingSave";
+import { releaseGrab } from "./engine";
+import { packetDetailText } from "./battle/resolve";
 import { aimTargetSpec, segmentRule, segmentViolation } from "./battle/segmentTargets";
 import MoveStopDialog,{type Waypoint} from "./battle/MoveStopDialog";
 import {countAttempts,leavingOA,left,modeName,moveLimit,nextEntry,onEntry,skipReason,type Journey,type MoveStop} from "./battle/movingAttack";
@@ -1596,6 +1598,14 @@ export default function App() {
 
   // ---------- 批 4-4a-2：召唤兽生命周期 ----------
   /** 从遭遇移除指定棋子（召唤兽死亡/解除/召出者死亡联动）：清理 combatants / turnOrder / 选择 / 放置 */
+  const releaseHeldTargets=useCallback((sourceId:string)=>{
+    for (const target of combatants) {
+      if (releaseGrab(target,sourceId)===target) continue;
+      if (undoRef.current) snapBefore(target.cid);
+      patchCombatant(target.cid,current=>releaseGrab(current,sourceId));
+    }
+  },[combatants,patchCombatant,snapBefore]);
+
   const removeCombatantNow = useCallback((cid: string) => {
     // 批 4-4a-2/6f：移除棋子（召唤兽/召出者级联、手动按钮移除）时，turnOrder 收缩但回合指针
     // 不会自动回退——若被移除者位次在指针之前/等于指针，回合指针会越界或错位，
@@ -1616,6 +1626,7 @@ export default function App() {
       removedAuraOwners.current.set(unit,slots);
       pushTurnLog(owner.name+" 离场，移除其灵气修正。","normal","action");
     }
+    releaseHeldTargets(cid);
     setCombatants((prev) => prev.filter((x) => x.cid !== cid));
     removeCombatantPos(cid);
     updateWorld((w) => setEconomy(w, cid, null));
@@ -1629,11 +1640,12 @@ export default function App() {
       });
     }
     if (ownUndo) commitUndo();
-  }, [turnIndex, turnOrder, removeCombatantPos, updateWorld,combatants,round,beginUndo,snapBefore,pushTurnLog,commitUndo]);
+  }, [turnIndex, turnOrder, removeCombatantPos, updateWorld,combatants,round,beginUndo,snapBefore,pushTurnLog,commitUndo,releaseHeldTargets]);
 
   /** 棋子死亡联动（批 4-4a-2）：死者是召出者 → 级联移除其召唤兽；死者自身是召唤兽 → 保留死亡棋子（仅解除召唤才离场）。由各伤害路径在 isDead 后调用。 */
   const onCombatantDied = useCallback(
     (c: Combatant, phase: "action" | "interrupt" | "start" | "end" = "action") => {
+      releaseHeldTargets(c.cid);
       // 死者自身是召唤兽（无论是否绑定）→ 与普通棋子一致，保留死亡棋子（仅「解除召唤」才离场）
       if (isSummoned(c)) {
         pushTurnLog(`☠ ${c.name}（召唤兽）死亡。`, "crit", phase);
@@ -1646,7 +1658,7 @@ export default function App() {
         removeCombatantNow(s.cid);
       }
     },
-    [combatants, pushTurnLog, removeCombatantNow],
+    [combatants, pushTurnLog, removeCombatantNow,releaseHeldTargets],
   );
 
   // ---------- 加入参战者 ----------
@@ -2024,11 +2036,11 @@ export default function App() {
       return obj ? {pos:{x:obj.x,y:obj.y},size:1} : combatants.find(c=>c.cid===id);
     }),[combatants,objects]);
   const confirmRequirements=useCallback((actor:Combatant,power:AttackOption)=>{
-    const {unknown,unmet}=checkRequirements(actor,power);
+    const {unknown,unmet}=checkRequirements(actor,power,combatants);
     if (unmet.length) return false;
     return !unknown.length || window.confirm(actor.rosterHidden?"请 DM 核对隐藏卡片，确认当前满足发动前提。":
       "请 DM 确认使用者当前满足以下前提\n"+unknown.join("\n"));
-  },[]);
+  },[combatants]);
   const settleAttack = useCallback(
     (attacker: Combatant, attack: AttackOption, targetIds: string[], rangeText: string, anchorOverride?: Point, footprint?:Set<string>) => {
       if (attack.key!=="es-act-charge" && !confirmRequirements(attacker,attack)) {
@@ -4642,7 +4654,9 @@ export default function App() {
         pushTurnLog(
           hitDamageLogText(h.c.rosterHidden ? "隐藏单位" : h.t.name, h.result.actual, h.result.absorbed, h.c, extra.includes(h.t)?[]:h.t.segments?.flatMap(s=>s.damageParts) ?? r.damageParts, {
             half: h.half,
-            detail: damageDetailText(h.t.damageTotal, h.result, dmgTypeLabel),
+            detail: h.packets?.some(p=>p.damageType) ? packetDetailText(h.packets)
+              : type?.includes("+") ? packetDetailText([{raw:h.t.damageTotal,damage:h.result,damageType:type}])
+              : damageDetailText(h.t.damageTotal, h.result, dmgTypeLabel),
           }),
           "warn",
           "action",
@@ -4695,7 +4709,7 @@ export default function App() {
       return;
     }
     const actor = combatants.find(c => c.cid === job.actor);
-    if (actor && checkRequirements(actor,job.attack.attack).unmet.length) {
+    if (actor && checkRequirements(actor,job.attack.attack,combatants).unmet.length) {
       pushLog("借机后发动前提已不满足，原威能中止。","warn");
       resolveAttackBody(job.attack,true);
       return;
@@ -4884,7 +4898,7 @@ export default function App() {
       if(!response)setPendingAttack(null);
       return;
     }
-    if (checkRequirements(actor,attack).unmet.length || (response && !confirmRequirements(actor,attack))) {
+    if (checkRequirements(actor,attack,combatants).unmet.length || (response && !confirmRequirements(actor,attack))) {
       pushLog("发动前提未满足或未经确认，未扣费。","warn");
       return;
     }
@@ -5004,7 +5018,7 @@ export default function App() {
         setPendingAttack(null);
         return;
       }
-      if (checkRequirements(attacker,r.attack).unmet.length) {
+      if (checkRequirements(attacker,r.attack,combatants).unmet.length) {
         pushLog("发动前提未满足或未经确认，取消攻击。","warn");
         if (pendingAttack.review) resolveAttackBody(pendingAttack.review,true);
         else setPendingAttack(null);
@@ -5325,8 +5339,9 @@ export default function App() {
       const auraChange = actor && patch.hp !== undefined && actor.attacks?.some(p=>p.kind==="aura") &&
         (actor.hp > 0) !== (patch.hp > 0);
       const closing = actor && patch.effects && !patch.effects.some(e=>e.kind==="stance") && currentStance(actor);
-      const effectChange = closing ? "关闭架势「"+closing.source+"」" : "调整当前效果";
-      const tracksEffects = !!patch.effects || auraChange;
+      const escaped=actor?.conditions.includes("grabbed") && patch.conditions && !patch.conditions.includes("grabbed");
+      const effectChange = escaped ? "解除擒抱" : closing ? "关闭架势「"+closing.source+"」" : "调整当前效果";
+      const tracksEffects = escaped || !!patch.effects || auraChange;
       const ownUndo = tracksEffects && !undoRef.current;
       if (ownUndo) beginUndo(round,turnOrder[turnIndex],effectChange);
       if (tracksEffects) snapBefore(cid);
@@ -5582,7 +5597,7 @@ export default function App() {
         review(entry.reason);
         return;
       }
-      const {unmet}=checkRequirements(attacker,attack);
+      const {unmet}=checkRequirements(attacker,attack,combatants);
       if (unmet.length) {
         review("发动前提未满足，使用者必须"+unmet.join("、")+"。");
         return;
@@ -6026,7 +6041,7 @@ export default function App() {
       beginUndo(round, turnOrder[turnIndex], `${c.name} 移除持续伤害`);
       snapBefore(cid);
       const od = c.ongoingDamage[index];
-      patchCombatant(cid, x=>ongoingSave(x,index,true).next);
+      patchCombatant(cid, x=>removeOngoing(x,index));
       pushTurnLog(`${c.name} 移除了持续伤害：${od.type ?? "无类型"} ${od.value}。`, "normal", "action", cid);
       commitUndo();
     },

@@ -3,13 +3,13 @@ import { isBloodied } from "./core/rules/hp";
 import type { SegStats } from "./attackPlan";
 import { maxDamage } from "./dice";
 
-export interface DamagePreview {total:number;parts:number[];expr?:string}
+export interface DamagePreview {total:number;parts:number[];expr?:string;additionalDamage?:AttackSegment["additionalDamage"]}
 
 export function initialAttackBonus(power:AttackOption,actor:Combatant) {
   return power.bloodiedAttack!==undefined && isBloodied(actor) ? power.bloodiedAttack : power.attack??0;
 }
 
-export function riderRoll(power:AttackOption,crit:boolean,flanking:boolean,read:(expr:string)=>number|undefined) {
+export function riderRoll(power:Pick<AttackOption,"additionalDamage"|"flankingDamage">,crit:boolean,flanking:boolean,read:(expr:string)=>number|undefined) {
   const extra=power.additionalDamage;
   const expr=extra?.expr ?? (flanking ? power.flankingDamage : undefined);
   if (!expr) return;
@@ -39,9 +39,10 @@ export function withSegmentDamage(
   if(!plan.damageExpr.trim() || (!s.hit && !halfOnMiss))return {...s,fullDamage:0,damage:0,damageParts:[]};
   const critical=s.hit && s.crit;
   const value=critical && !plan.rollCritical ? maxDamage(plan.critExpr?.trim() || plan.damageExpr) : roll?.total ?? 0;
-  const base=auto ? value+modifier : manual;
+  const extra=auto && s.hit ? roll?.additionalDamage : undefined;
+  const base=auto ? Math.max(0,value+modifier)+(extra?.value??0) : manual;
   return {
-    ...s, fullDamage:Math.max(0,base),damage:s.hit ? base : Math.floor(base/2),
+    ...s, additionalDamage:extra, fullDamage:Math.max(0,base),damage:s.hit ? base : Math.floor(base/2),
     damageParts:auto && (!critical || !!plan.rollCritical) ? roll?.parts.slice() ?? [] : []
   };
 }

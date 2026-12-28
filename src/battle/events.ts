@@ -78,7 +78,7 @@ export function* damagePackets(fact: DamageReceipt): Generator<Omit<ConfirmedDam
     yield {
       type: "takeDamage", cid: op.target, amount: part.afterMods,
       source: fact.source ?? undefined, damageType: rider ?? fact.type ?? undefined,
-      damageTypes: rider ? [rider] : fact.damageTypes ?? (fact.type ? [fact.type] : undefined),
+      damageTypes: rider ? rider.split("+") : fact.damageTypes ?? (fact.type ? [fact.type] : undefined),
       operationId: op.id, packetId: part.packetId,
       actionId: fact.actionId ?? op.id, parentPacketId: fact.parentPacketId,
       origin: fact.origin ?? (op.kind==="finalDamage" ? "finalDamage" : "raw"),

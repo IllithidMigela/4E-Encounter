@@ -1,4 +1,4 @@
-import { affectedIn, fmtMod, isDead, removeSavedCondition, zoneCellsOf } from "../engine";
+import { affectedIn, fmtMod, isDead, removeSavedCondition, syncGrabDamage, zoneCellsOf } from "../engine";
 import { CONDITION_LABEL, DAMAGE_TYPE_LABEL, type Combatant, type ConditionKey, type DamageType,
   type EffectApplyTarget, type LogEntry, type Zone } from "../types";
 import type { Settings } from "../uiPrefs";
@@ -125,7 +125,7 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
               delete until[k];
               if (!x.effects?.some(e=>effectStatus(e)===k)) x.conditions = x.conditions.filter(v=>v!==k);
             }
-            return {...x,condUntil:until};
+            return syncGrabDamage({...x,condUntil:until});
           });
           log(responseName(original)+" · "+node.label,"normal",target.cid);
         },{scope:target.cid});

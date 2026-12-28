@@ -17,7 +17,7 @@ export function tasks(c:Combatant,round:number){
   for(const od of c.ongoingDamage??[]){
     const label="持续"+(DAMAGE_TYPE_LABEL[od.type as DamageType]??od.type??"")+"伤害 "+od.value;
     rows.push({id:"hit"+saveId(od),kind:"damage",amount:od.value,label,at:"start"});
-    rows.push({id:saveId(od),kind:"save",od,label:label+" · 豁免",at:od.saveOn??"end"});
+    if (od.saveOn!=="grabEnd") rows.push({id:saveId(od),kind:"save",od,label:label+" · 豁免",at:od.saveOn??"end"});
   }
   for(const a of c.attacks??[]){
     if(freqKindOf(a.freq)!=="recharge" || !c.powerUses?.[a.key])continue;

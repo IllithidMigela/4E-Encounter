@@ -58,8 +58,8 @@ export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,act
       ref===power || ref.attack==null || !Number.isSafeInteger(ref.attack) || ref.attackVar)
     return {reason:"同卡攻击缺失、重名或攻值不确定"};
   const {unmet,unknown}=checkRequirements(holder,ref);
-  if (unmet.length || unknown.length || ref.charge || ref.otherDamage || ref.criticalReview)
-    return {reason:"引用攻击的前提、移动、另选目标或重击需人工核对"};
+  if (unmet.length || unknown.length || ref.charge || ref.otherDamage || ref.additionalDamage || ref.criticalReview)
+    return {reason:"引用攻击的前提、移动、另选目标、附伤或重击需人工核对"};
   if (("rule" in match && match.rule.limit==="recharge") || ("stop" in match?[ref]:[ref,power]).some(p=>freqKindOf(p.freq)==="recharge"))
     return {reason:"缺少可靠的充能骰值"};
   const type=parseRange(ref.range).type;

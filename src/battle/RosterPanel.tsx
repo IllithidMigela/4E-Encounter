@@ -43,9 +43,9 @@ interface Props {
 }
 
 /** 持续伤害的完整展示：持续[类型]伤害 N（豁免终止；saveOn=start 为回合开始豁免） */
-export function ongoingText(d: { type?: string; value: number; saveOn?: "end" | "start" }): string {
+export function ongoingText(d: { type?: string; value: number; saveOn?: "end" | "start" | "grabEnd" }): string {
   const t = d.type ? DAMAGE_TYPE_LABEL[d.type as DamageType] ?? d.type : "";
-  return `持续${t}伤害 ${d.value}（${d.saveOn === "start" ? "回合开始豁免" : "豁免终止"}）`;
+  return `持续${t}伤害 ${d.value}（${d.saveOn==="grabEnd"?"随擒抱结束":d.saveOn === "start" ? "回合开始豁免" : "豁免终止"}）`;
 }
 
 /** 状态到期方式 → 缩写（「当前异常状态」窄列用，替代来源名）。
@@ -65,9 +65,9 @@ export function expiryAbbr(u?: NonNullable<Combatant["condUntil"]>[ConditionKey]
 }
 
 /** 数据栏窄列的持续伤害：只写缩写，不写完整豁免说明 */
-function ongoingBrief(d: { type?: string; value: number; saveOn?: "end" | "start" }): string {
+function ongoingBrief(d: { type?: string; value: number; saveOn?: "end" | "start" | "grabEnd" }): string {
   const t = d.type ? DAMAGE_TYPE_LABEL[d.type as DamageType] ?? d.type : "";
-  return `持续${t}伤害 ${d.value}·SV`;
+  return `持续${t}伤害 ${d.value}·${d.saveOn==="grabEnd"?"擒抱":"SV"}`;
 }
 
 /** 当前异常状态：条件状态 + 持续伤害（重伤由生命值自动体现，不列出）。

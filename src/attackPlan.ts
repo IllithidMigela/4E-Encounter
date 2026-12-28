@@ -10,6 +10,7 @@ export interface SegStats {
   rollCritical?: boolean;
   criticalFrom?: number;
   damageReplacement?: AttackOption["damageReplacement"];
+  additionalDamage?: AttackOption["additionalDamage"];
   damageType?: string;
   effectSpecs?: AttackOption["effectSpecs"];
 }
@@ -90,7 +91,7 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
     for(let i=0; i<ref.count; i++) segRefs.push({
       label:found.name, attackBonus:found.attack!, defense:found.defense,
       damageExpr:found.damageExpr, critExpr:found.critExpr, rollCritical:found.rollCritical, criticalFrom:found.criticalFrom, damageReplacement:found.damageReplacement,
-      damageType:found.damageType, effectSpecs:found.effectSpecs
+      damageType:found.damageType, additionalDamage:found.additionalDamage, effectSpecs:found.effectSpecs
     });
   }
   if (!first) return "引用攻击为空。";

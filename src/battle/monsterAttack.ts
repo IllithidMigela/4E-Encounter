@@ -3,9 +3,18 @@ import {planAttack} from "../attackPlan";
 import {isObjectCid,type AttackOption,type Combatant,type TargetResolution} from "../types";
 
 /** 未记录的事实由 DM 核实。不能从同名攻击推断持有装备或当前形态。 */
-export function checkRequirements(actor:Pick<Combatant,"equippedItems"|"currentForm">,power:AttackOption) {
+export function checkRequirements(actor:Pick<Combatant,"equippedItems"|"currentForm"> & {cid?:string},power:AttackOption,units?:Combatant[]) {
   const unknown:string[]=[],unmet:string[]=[];
   for (const req of power.requirements??[]) {
+    if (req.kind==="noGrab") {
+      const holders=units?.filter(c=>c.conditions.includes("grabbed")).flatMap(c=>{
+        const meta=c.condUntil?.grabbed;
+        return [meta?.appliedBy,...(meta?.parallel??[]).map(d=>d.appliedBy)];
+      });
+      if (actor.cid && holders?.includes(actor.cid)) unmet.push(req.name);
+      else if (!actor.cid || !holders || holders.some(id=>!id)) unknown.push(req.name);
+      continue;
+    }
     const gear=req.kind==="equipment";
     const ok=gear ? actor.equippedItems?.includes(req.name) :
       actor.currentForm===undefined ? undefined : actor.currentForm.replace(/形态$/,"")===req.name;

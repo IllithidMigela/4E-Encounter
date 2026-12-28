@@ -7,6 +7,7 @@ import {damagePackets,sumDamage} from "./damagePackets";
 import type { AttackKind, Combatant, ConditionKey, DamageType, EffectApplyTarget, EffectSpec, OngoingDamage, TargetResolution } from "../types";
 import { DAMAGE_TYPE_LABEL, CONDITION_LABEL } from "../types";
 import type { DamageOpts, DamageResult } from "../engine";
+import {damageTypesOf} from "../engine";
 import { addOngoingDamage, clearLinkedCondition, dealDamage, dealDamageDetailed, fmtMod, heal, isDead, mergeDeadline, removeSavedCondition, setTempHp, syncBloodied, syncDying } from "../engine";
 import { saveModOf } from "./conditionRules";
 import { effectStatus, sameAuraEffect, withAuraEffects } from "./auraStatus";
@@ -148,6 +149,7 @@ export function effectApplyParts(t: EffectApplyTarget): string[] {
       t.conditions
         .map((k) => {
           const label = CONDITION_LABEL[k] ?? k;
+          if (k==="grabbed" && t.condUntil?.grabbed?.dur) return label+"（"+t.condUntil.grabbed.dur+"）";
           const src = t.condUntil?.[k]?.source;
           // 被谁标记/被谁施加状态：来源随 condUntil 记录
           return src ? `${label}（${src}）` : label;
@@ -155,9 +157,11 @@ export function effectApplyParts(t: EffectApplyTarget): string[] {
         .join("、"),
     );
   if (t.ongoingDamage) {
-    if (t.ongoingDamage.linkedCondition) parts.push(CONDITION_LABEL[t.ongoingDamage.linkedCondition]+"（与持续伤害共同豁免）");
+    if (t.ongoingDamage.linkedCondition) parts.push(CONDITION_LABEL[t.ongoingDamage.linkedCondition]+
+      "（"+(t.ongoingDamage.grabDeadline?.dur??"与持续伤害共同豁免")+"）");
     const t0 = t.ongoingDamage.type ? DAMAGE_TYPE_LABEL[t.ongoingDamage.type as DamageType] ?? t.ongoingDamage.type : "";
-    parts.push(`持续${t0}伤害 ${t.ongoingDamage.value}（${t.ongoingDamage.saveOn === "start" ? "回合开始豁免" : "豁免终止"}）`);
+    const end=t.ongoingDamage.saveOn==="grabEnd"?"随擒抱结束":t.ongoingDamage.saveOn==="start"?"回合开始豁免":"豁免终止";
+    parts.push(`持续${t0}伤害 ${t.ongoingDamage.value}（${end}）`);
   }
   if (t.regeneration !== undefined && t.regeneration !== 0)
     parts.push(t.regeneration > 0 ? `再生 ${t.regeneration}` : `强制扣血 ${-t.regeneration}`);
@@ -387,7 +391,8 @@ export function resolveCombatantHitDamagesWithFlow(
       trace.push(node);
       const hp=node.changes.find(change=>change.kind==="hp" && change.cid===c.cid)!;
       return {traceId:node.id,raw:packets[i].damageTotal,damage:node.damage as DamageResult,
-        ...(t.additionalDamage && packets[i].damageType ? {damageType:packets[i].damageType} : {}),
+        ...((t.additionalDamage || t.segments?.some(s=>s.additionalDamage)) ?
+          {damageType:packets[i].damageType ?? damageOpts?.type ?? "untyped"} : {}),
         hpLoss:Number(hp.before)-Number(hp.after)};
     });
     outcomes.push({ t, c: next, dealt, absorbed: t.damageTotal - dealt, died: isDead(next), result: damage, packets:details, half: t.half === true && !t.hit });
@@ -463,6 +468,13 @@ export function damageDetailText(raw: number, result: DamageResult, typeLabel?: 
   if (result.insubHalf) bits.push("虚体减半");
   bits.push(`实扣 ${result.actual}`);
   return bits.join(" → ");
+}
+
+export function packetDetailText(parts:{raw:number;damage:DamageResult;damageType?:string}[]) {
+  return parts.map(p=>{
+    const label=damageTypesOf(p.damageType).map(t=>DAMAGE_TYPE_LABEL[t as DamageType] ?? (t==="untyped"?"无类型":t)).join("＋");
+    return damageDetailText(p.raw,p.damage,label || "无类型");
+  }).join("；");
 }
 
 // ---------- 回合开始结算 ----------

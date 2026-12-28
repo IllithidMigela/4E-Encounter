@@ -343,6 +343,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
       attackBonus: workingAttack.attack ?? 0,
       defense: workingAttack.defense,
       damageExpr: dmgText,
+      additionalDamage:workingAttack.additionalDamage,damageReplacement:workingAttack.damageReplacement,
       critExpr: workingAttack.critExpr, rollCritical:workingAttack.rollCritical, criticalFrom:workingAttack.criticalFrom,
     }));
   }, [effHits, workingAttack, dmgText]);
@@ -524,6 +525,9 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
           const damageExpr=sg.hit && text===workingAttack.damageExpr ? hitExpression(plan,attacker,target) : expr;
           byT[t.cid][sg.n-1] = damageRoll({...plan,damageExpr},sg.crit,
             value=>book.read(rollKey(t.cid,sg.crit,sg.n),value));
+          const extra=sg.hit && riderRoll(plan,sg.crit,false,
+            value=>book.read(JSON.stringify(["附加伤害",t.cid,sg.n]),value)?.total);
+          if (extra && extra.type) byT[t.cid][sg.n-1].additionalDamage={type:extra.type,value:extra.value};
         }
       }
       setDmgRolls(null);
@@ -688,7 +692,10 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
     for(const t of damageTargets){
       if(cid && t.cid!==cid)continue;
       if(t.segments){
-        for(const sg of t.segments) if(sg.hit || halfOnMiss)keys.add(rollKey(t.cid,sg.crit,sg.n));
+        for(const sg of t.segments) if(sg.hit || halfOnMiss) {
+          keys.add(rollKey(t.cid,sg.crit,sg.n));
+          if (sg.hit && !sg.crit && segPlan?.[sg.n-1]?.additionalDamage) keys.add(JSON.stringify(["附加伤害",t.cid,sg.n]));
+        }
       } else {
         keys.add(rollKey(t.cid,t.crit));
         if(t.hit && !t.crit && dmgRolls?.riders[t.cid])keys.add(JSON.stringify(["附加伤害",t.cid,1]));

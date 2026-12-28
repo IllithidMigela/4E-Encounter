@@ -1,11 +1,24 @@
 import {parseDiceExpr} from "./dice.ts";
 import {DAMAGE_TYPE_ZH,type AttackOption,type EffectSpec,type HitState} from "./types.ts";
 
-const baseHit=/^(\d+d\d+(?:[+-]\d+)?|\d+)(?:点|的)?(火焰|雷鸣|心灵|寒冷)?伤害/;
+const damageType=(word:string)=>word==="寒冷"?"cold":DAMAGE_TYPE_ZH[word];
+const baseHit=/^(\d+d\d+(?:[+-]\d+)?|\d+)(?:点|的)?([\u4e00-\u9fa5]{1,3})?伤害/;
 const swap=/^(.+?)(?:则为|则改为|则它改为受到|期间为)(\d+d\d+(?:[+-]\d+)?|\d+)(?:点?(火焰|雷鸣|心灵|寒冷)?伤害)?$/;
 const after=/^或(\d+d\d+(?:[+-]\d+)?|\d+)(?:点?(火焰|雷鸣|心灵|寒冷)?伤害)?，?(.+)$/;
 
 function stateOf(condition:string,owner:string):HitState|undefined {
+  const alternatives=/^(?:对|若目标)(.+?)(?:的?目标)?$/.exec(condition);
+  if (alternatives && /或|、/.test(alternatives[1])) {
+    const keys={倒地:"prone",定身:"immobilized",受缚:"restrained",震慑:"stunned",昏迷:"unconscious",
+      被擒抱:"grabbed",被另一个生物擒抱:"grabbed"} as const;
+    const tests:HitState[]=[];
+    for (const word of alternatives[1].split(/[、或]/)) {
+      const key=word.replace(/的?目标$/,"") as keyof typeof keys;
+      if (!keys[key]) return;
+      tests.push({subject:"target",condition:keys[key],otherSource:key.includes("另一个")});
+    }
+    return {...tests[0],or:tests.slice(1)};
+  }
   const states={倒地:"prone",重伤:"bloodied",被定身:"immobilized",被擒抱:"grabbed"} as const;
   const target=/^(?:(?:对抗?|若该.+?命中一个)(倒地|重伤|被擒抱)的?目标，?|如果目标(?:陷入)?(重伤|被定身))$/.exec(condition);
   if (target) return {subject:"target",condition:states[(target[1]??target[2]) as keyof typeof states]};
@@ -13,26 +26,79 @@ function stateOf(condition:string,owner:string):HitState|undefined {
   if (source && (!source[1] || owner.includes(source[1]))) return {subject:"source",condition:"bloodied"};
 }
 
+/** 只读同一骰式紧跟的两个伤害类型，不从标题或后续持续伤害借用关键词。 */
+export function readCombinedDamage(p:AttackOption) {
+  if (!p.hit || p.attack===null) return;
+  const m=/^(\d+d\d+(?:[+-]\d+)?|\d+)(?:点|的)?(.{1,3}?)(?:和|及|与|、|以及|[+＋])(.{1,3}?)伤害/.exec(p.hit.replace(/\s/g,""));
+  if (!m || !parseDiceExpr(m[1])) return;
+  const types=[damageType(m[2]),damageType(m[3])];
+  if (types.every(Boolean)) {
+    p.damageExpr=m[1];
+    p.damageType=[...new Set(types)].join("+");
+  }
+}
+
+function readGrab(text:string,owner:string,raw:string):EffectSpec[]|undefined {
+  const m=/^[。，](?:且)?目标被擒抱(.*?)(?:（挣脱DC(\d+)）)?$/.exec(text);
+  if (!m) return;
+  const grab:NonNullable<EffectSpec["grab"]>=m[2]?{escapeDC:Number(m[2])}:{};
+  const common={raw,when:"hit",onResolve:true,grab} as const;
+  const deadline=/^，?直到(.+?)的?下(?:一个)?回合(开始|结束)$/.exec(m[1]);
+  if (deadline) {
+    const target=deadline[1]==="目标";
+    if (!target && (deadline[1]==="该" || !owner.includes(deadline[1].replace(/^该/,"")))) return;
+    grab.expires={subject:target?"target":"source",at:deadline[2]==="开始"?"start":"end"};
+  }
+  if (!m[1] || deadline || m[1]==="（豁免终止）")
+    return [{...common,kind:"condition",condition:"grabbed",duration:m[1]||undefined,
+      saveOn:m[1]==="（豁免终止）"?"end":undefined}];
+  const pair=/^，?(?:且|以及|并)(?:受到)?(\d+)点持续(.{1,3})伤害(?:（(.+?)则为(\d+)点持续\2伤害）)?(直到该擒抱(?:结束|终止)|（豁免终止两者）)$/.exec(m[1]);
+  if (!pair || !damageType(pair[2])) return;
+  const test=pair[3] && stateOf(pair[3],owner);
+  if (pair[3] && !test) return;
+  const ongoing=(n:string,ifState?:HitState):EffectSpec=>({...common,kind:"ongoing",type:damageType(pair[2]),
+    value:Number(n),linkedCondition:"grabbed",ifState,saveOn:pair[5].includes("豁免")?"end":undefined});
+  return test ? [ongoing(pair[1],{...test,negate:true}),ongoing(pair[4],test)] : [ongoing(pair[1])];
+}
+
 /** 整段匹配，先读攻击前的状态。作为前提的倒地、定身不写到目标。 */
 export function readDamageChoice(p:AttackOption,owner:string) {
   if (!p.hit || p.attack===null || p.effect || p.multiHits || p.second || p.trigger || p.conditionalBasic ||
-      p.critExpr || p.coverage!=="fully" || p.miss || /前提|冲锋|需求|触发|重伤/.test(p.effectText.split("命中")[0])) return;
+      p.critExpr || p.coverage!=="fully" || p.miss) return;
+  const prefix=p.effectText.split("命中")[0].replace(/\s/g,"");
+  const free=/^前提：该(.+?)没有擒抱生物。攻击：/.exec(prefix);
+  if ((prefix.includes("前提") && (!free || !owner.includes(free[1]))) || /冲锋|需求|触发|重伤/.test(prefix)) return;
   const raw=p.hit;
   const hit=raw.replace(/\s/g,"").replace(/。$/,"");
   const base=baseHit.exec(hit);
-  if (!base || !parseDiceExpr(base[1]) || !p.damageExpr.startsWith(base[1])) return;
-  const rest=hit.slice(base[0].length);
-  const effects:EffectSpec[]=[];
-  function ongoing(value:string,type:string,ifState?:HitState) {
+  if (!base || (base[2] && !damageType(base[2])) || !parseDiceExpr(base[1]) ||
+      (p.damageExpr && !p.damageExpr.startsWith(base[1]))) return;
+  let rest=hit.slice(base[0].length);
+  const grabStart=rest.search(/[。，](?:且)?目标被擒抱/);
+  const effects=grabStart<0 ? [] : readGrab(rest.slice(grabStart),owner,raw);
+  if (!effects || (free && !effects.length)) return;
+  if (grabStart>=0) rest=rest.slice(0,grabStart);
+  // 条件替换前后附伤相同才可共用一次独立掷骰。
+  const rider=/^，?(?:以及|加上|并加上|和|加)(\d+d\d+(?:[+-]\d+)?|\d+)点?([\u4e00-\u9fa5]{1,3})伤害/.exec(rest);
+  if (rider) {
+    if (!damageType(rider[2]) || !parseDiceExpr(rider[1])) return;
+    rest=rest.slice(rider[0].length);
+    if (rest) {
+      if (!rest.endsWith(rider[0])) return;
+      rest=rest.slice(0,-rider[0].length);
+      if (!swap.test(rest.replace(/^，/,""))) return;
+    }
+  } else if (!rest && !effects.length) return;
+  const ongoing=(value:string,type:string,ifState?:HitState)=>{
     effects.push({kind:"ongoing",value:Number(value),type:DAMAGE_TYPE_ZH[type],saveOn:"end",raw,when:"hit",onResolve:true,ifState});
-  }
+  };
   const persistent=/^[。，](?:目标还会受到|且目标受到|以及)(\d+)点持续(强酸|毒素)?伤害(?:（豁免终止）)?，(.+?)则为(\d+)点持续(强酸|毒素)?伤害（豁免终止）$/.exec(rest);
   if (persistent && persistent[2]===persistent[5]) {
     const test=stateOf(persistent[3],owner);
     if (!test) return;
     ongoing(persistent[1],persistent[2],{...test,negate:true});
     ongoing(persistent[4],persistent[5],test);
-  } else {
+  } else if (rest) {
     const initial=/^，且目标倒地。/.test(rest);
     const clause=rest.replace(/^，且目标倒地。|^[，（]/,"");
     const tail=clause.match(/(?:[。，](?:以及|目标受到)(\d+)点持续伤害（豁免终止）|，且目标被标记直到该(.+?)下回合结束)$/);
@@ -54,7 +120,9 @@ export function readDamageChoice(p:AttackOption,owner:string) {
     p.damageReplacement={ifState:test,expr};
   }
   p.damageExpr=base[1];
-  p.damageType=base[2]==="寒冷"?"cold":DAMAGE_TYPE_ZH[base[2]];
+  if (free) p.requirements=[{kind:"noGrab",name:"没有擒抱生物"}];
+  p.damageType=damageType(base[2]);
+  if (rider) p.additionalDamage={expr:rider[1],type:damageType(rider[2])};
   p.effectSpecs=effects.length ? effects : undefined;
   return hit;
 }

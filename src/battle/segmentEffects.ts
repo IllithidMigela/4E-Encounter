@@ -25,6 +25,15 @@ export function applySegmentEffects(targets:TargetResolution[],changed:Map<strin
       if (!effect) continue;
       // 同类型只存一条。不同来源的共同豁免无法合并，不让较大数值覆盖另一来源的状态。
       const od=effect.ongoingDamage;
+      const grab=effect.condUntil?.grabbed??od?.grabDeadline;
+      const held=before.condUntil?.grabbed;
+      if (grab && before.conditions.includes("grabbed") && (held?.appliedBy!==actor.cid ||
+          !!held.saveGroup!==!!od || (od && !before.ongoingDamage?.some(d=>d.linkedCondition==="grabbed" &&
+            d.sourceId===actor.cid && d.type===od.type && d.saveOn===od.saveOn)))) {
+        changed.set(t.cid,before);
+        notes.push({cid:t.cid,label:s.label,parts:["擒抱来源或解除条件冲突，保留原效果，请 DM 核对"]});
+        continue;
+      }
       const old=od && before.ongoingDamage?.find(d=>normalizeDamageType(d.type)===normalizeDamageType(od.type));
       if (old && od && (old.linkedCondition || od.linkedCondition) &&
           (old.sourceId!==od.sourceId || old.linkedCondition!==od.linkedCondition)) {

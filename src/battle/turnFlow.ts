@@ -7,6 +7,7 @@ import { drawFace } from "../dice";
 import { advanceTo, CORE_CONDITIONS } from "../flow/runtime";
 import type { FlowToken, FlowWorld, StateInstance, OngoingInstance, TimeAnchor, TraceNode } from "../flow/types";
 import { saveModOf } from "./conditionRules";
+import {clearLinkedCondition} from "../engine";
 import type { TurnStartOrder } from "./turn";
 
 // ---------- Combatant → FlowToken 完整转换 ----------
@@ -15,6 +16,7 @@ import type { TurnStartOrder } from "./turn";
 function condMetaToExpires(meta: NonNullable<Combatant["condUntil"]>[ConditionKey] | undefined): { expires: TimeAnchor; savePhase?: "start" | "end" } {
   if (!meta) return { expires: { kind: "permanent" } };
   if (meta.saveOn) return { expires: { kind: "save" }, savePhase: meta.saveOn };
+  if (meta.manualRemoval) return { expires:{kind:"permanent"} };
   if (meta.at) return { expires: { kind: "turn", owner: "active", phase: meta.at, offset: 1 } };
   return { expires: { kind: "permanent" } };
 }
@@ -47,8 +49,8 @@ export function combatantToFlowToken(c: Combatant, now = "battle"): FlowToken {
       amount: od.value,
       type: od.type ? [od.type] : [],
       target: c.cid,
-      expires: { kind: "save" },
-      savePhase: od.saveOn,
+      expires: { kind: od.saveOn==="grabEnd"?"permanent":"save" },
+      savePhase: od.saveOn==="grabEnd"?undefined:od.saveOn,
     });
   }
   return {
@@ -122,7 +124,8 @@ function syncFlowTokenToCombatant(c: Combatant, token: FlowToken): Combatant {
     seen.add(s.condition);
     conditions.push(s.condition as ConditionKey);
     const prev = (c.condUntil ?? {})[s.condition as ConditionKey];
-    if (s.expires.kind === "save" || s.savePhase) {
+    if (prev?.manualRemoval || prev?.escapeDC) condUntil[s.condition]=prev;
+    else if (s.expires.kind === "save" || s.savePhase) {
       condUntil[s.condition] = { at: prev?.at, source: prev?.source, saveOn: s.savePhase ?? "end" };
     } else if (s.expires.kind === "turn" && s.expires.phase) {
       condUntil[s.condition] = { at: s.expires.phase, source: prev?.source };
@@ -132,10 +135,14 @@ function syncFlowTokenToCombatant(c: Combatant, token: FlowToken): Combatant {
   const keys = Object.keys(condUntil) as ConditionKey[];
   next.condUntil = keys.length > 0 ? (condUntil as unknown as Combatant["condUntil"]) : undefined;
   if (token.ongoing.length > 0) {
-    next.ongoingDamage = token.ongoing.map((og) => ({ value: og.amount, type: og.type[0], saveOn: og.savePhase ?? "end" }));
+    next.ongoingDamage = token.ongoing.map((og) => c.ongoingDamage?.find((_,i)=>og.id===c.cid+":og:"+i) ??
+      ({ value: og.amount, type: og.type[0], saveOn: og.savePhase ?? "end" }));
   } else {
     delete next.ongoingDamage;
   }
+  c.ongoingDamage?.forEach((od,i)=>{
+    if (od.linkedCondition && !token.ongoing.some(og=>og.id===c.cid+":og:"+i)) clearLinkedCondition(next,od);
+  });
   next.deathSaveFails = token.deathSaveFails;
   return next;
 }
@@ -308,7 +315,7 @@ export function settleTurnEndWithFlow(
   const savedCondKeys: string[] = [];
   let savedOngoingAmount = 0;
 
-  const endSaveOngoing = token.ongoing.filter((og) => !og.savePhase || og.savePhase === "end");
+  const endSaveOngoing = token.ongoing.filter((og) => og.expires.kind==="save" && (!og.savePhase || og.savePhase === "end"));
   const endSaveStates = token.states.filter((s) => (!s.savePhase || s.savePhase === "end") && s.expires.kind === "save");
 
   if (endSaveOngoing.length === 0 && endSaveStates.length === 0) {

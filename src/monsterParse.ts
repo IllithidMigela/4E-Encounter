@@ -10,7 +10,7 @@ import { bindSegmentOptions } from "./monsterSegments.ts";
 import { plainReference, repeatedHit } from "./monsterReference.ts";
 import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
 import { bindAttackResponses } from "./battle/readAttackResponse.ts";
-import { readDamageChoice } from "./monsterChoice.ts";
+import { readCombinedDamage, readDamageChoice } from "./monsterChoice.ts";
 import { readCritical } from "./monsterDamage.ts";
 import { readGrant } from "./monsterGrant.ts";
 import { readDirections } from "./monsterDirection.ts";
@@ -1931,6 +1931,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
         }
       }
     }
+    readCombinedDamage(power);
     const choice=readDamageChoice(power,entry.name);
     reviewMonsterCoverage(power,power.attackRoll,choice);
   }

@@ -514,8 +514,8 @@ export function addOngoingDamage(c: Combatant, od: OngoingDamage): void {
   if (key) {
     const old=c.conditions.includes(key)?c.condUntil?.[key]??{at:"end",manualRemoval:true} as const:undefined;
     if (!old) c.conditions=[...c.conditions,key];
-    c.condUntil={...c.condUntil,[key]:mergeDeadline(old,{at:od.saveOn,manualRemoval:true,
-      appliedBy:od.sourceId,saveGroup:ongoingGroup(od),dur:"与持续伤害共同豁免终止"})};
+    c.condUntil={...c.condUntil,[key]:mergeDeadline(old,{at:od.saveOn==="grabEnd"?"end":od.saveOn,manualRemoval:true,
+      appliedBy:od.sourceId,dur:"与持续伤害共同豁免终止",...od.grabDeadline,saveGroup:ongoingGroup(od)})};
   }
 }
 
@@ -586,6 +586,34 @@ export function removeSavedCondition(until: NonNullable<Combatant["condUntil"]>,
   else delete until[k];
 }
 
+/** 只清除已解除擒抱对应的持续伤害，保留其它来源和其它豁免组。 */
+export function syncGrabDamage(c:Combatant):Combatant {
+  if (!c.ongoingDamage?.some(d=>d.linkedCondition==="grabbed")) return c;
+  const meta=c.conditions.includes("grabbed") && c.condUntil?.grabbed;
+  const groups=meta ? deadlineList(meta).map(d=>d.saveGroup) : [];
+  return {...c,ongoingDamage:c.ongoingDamage.filter(d=>d.linkedCondition!=="grabbed" || groups.includes(ongoingGroup(d)))};
+}
+
+/** 按擒抱者实例移除对应的期限。 */
+export function releaseGrab(c:Combatant,sourceId:string):Combatant {
+  const meta=c.condUntil?.grabbed;
+  if (!meta || !c.conditions.includes("grabbed")) return c;
+  const entries=deadlineList(meta);
+  const remaining=entries.filter(d=>d.appliedBy!==sourceId);
+  if (remaining.length===entries.length) return c;
+  const condUntil={...c.condUntil};
+  if (remaining.length) condUntil.grabbed=packDeadlines(remaining);
+  else delete condUntil.grabbed;
+  return syncGrabDamage({...c,condUntil,conditions:condUntil.grabbed?c.conditions:c.conditions.filter(k=>k!=="grabbed")});
+}
+
+/** 检定总值由 DM 提供。无明确 DC 不推算，沿用手动解除。 */
+export function escapeGrab(c:Combatant,total:number):Combatant {
+  const meta=c.condUntil?.grabbed;
+  if (!meta?.escapeDC || !meta.appliedBy || !Number.isSafeInteger(total) || total<meta.escapeDC) return c;
+  return releaseGrab(c,meta.appliedBy);
+}
+
 /** 回合边界清理 condUntil 状态：actor 为当前行动者（正在开始/结束回合的棋子），at=start 由 runTurnStart 调、at=end 由 runTurnEnd 调。
  * 锚定判定：持有者锚定（source）→ 当前行动者即持有者时到期；目标锚定 → 当前行动者即该棋子时到期。
  * phase=2 → 本次边界跳过（改为 1），下次边界再清；phase=1/缺省 → 移除状态与记录。返回新副本数组。 */
@@ -608,7 +636,7 @@ export function clearExpiredAuraConditions(combatants: Combatant[], actorCid: st
     }
     if (!changed) return c;
     const conditions = c.conditions.filter((k) => !until[k] || next[k] !== undefined);
-    return { ...c, conditions, condUntil: next };
+    return syncGrabDamage({ ...c, conditions, condUntil: next });
   });
 }
 
@@ -915,6 +943,11 @@ export function toggleCondition(c: Combatant, key: ConditionKey): void {
   c.conditions = c.conditions.includes(key)
     ? c.conditions.filter((x) => x !== key)
     : [...c.conditions, key];
+  if (key==="grabbed" && !c.conditions.includes(key)) {
+    c.condUntil={...c.condUntil};
+    delete c.condUntil.grabbed;
+    Object.assign(c,syncGrabDamage(c));
+  }
 }
 
 export function defenseOf(c: Combatant, key: DefenseKey): number {

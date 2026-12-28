@@ -2225,7 +2225,7 @@ function PortalMenu({
                     <div key={i} className="es-token-effrow" title={od.note ?? "点击 ✕ 移除"}>
                       <span className="es-token-efflabel">
                         {od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : "无类型"} {od.value}
-                        <em>{od.saveOn === "start" ? "回合开始豁免" : "回合结束豁免"}</em>
+                        <em>{od.saveOn==="grabEnd" ? "随擒抱结束" : od.saveOn === "start" ? "回合开始豁免" : "回合结束豁免"}</em>
                       </span>
                       <button className="es-token-eff-del" title="移除该持续伤害" onClick={() => onRemoveOngoing(menu.cid, i)}>✕</button>
                     </div>

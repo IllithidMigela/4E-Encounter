@@ -179,8 +179,9 @@ export interface OngoingDamage {
   /** 伤害类型（标准键或原始中文；缺省/空 = 无类型） */
   type?: string;
   value: number;
-  /** 豁免时机：end=回合结束豁免（「豁免终止」标准）、start=回合开始豁免 */
-  saveOn: "end" | "start";
+  /** grabEnd 仅随擒抱解除，不独立豁免。 */
+  saveOn: "end" | "start" | "grabEnd";
+  grabDeadline?: ConditionDeadline;
   /** 附加说明（如「且不能起身」），保留原文供展示 */
   note?: string;
 }
@@ -189,10 +190,13 @@ export interface OngoingDamage {
  * 威能效果语义化（第 2 层）：短语模式 → 可执行效果。
  * 每个词映射到模拟器的表现与结算；解析不出的标 kind="manual"（DM 裁决），绝不静默丢失。
  */
-export type HitState = { subject:"source"|"target"; condition:ConditionKey|"bloodied"; negate?:boolean };
+export type HitState = { subject:"source"|"target"; condition:ConditionKey|"bloodied"; negate?:boolean;
+  otherSource?:boolean; or?:HitState[] };
 export type Prohibition = "concealment" | "shift" | "stand" | "teleport";
 
 export interface EffectSpec {
+  /** 未写时限的擒抱保留至解除。共同豁免由 linkedCondition 所在的持续伤害负责。 */
+  grab?: {escapeDC?:number; expires?:{subject:"source"|"target";at:"start"|"end"}};
   /** 与本条持续伤害共掷一次豁免。 */
   linkedCondition?: ConditionKey;
   failures?: SaveFailure[];
@@ -438,7 +442,7 @@ export interface AttackOption {
   chargeRush?: boolean;
   /** 原威能支付费用，移动结束后用本段替代基本攻击。 */
   charge?: {powerKey:string; defMods:Partial<Record<DefenseKey,number>>};
-  requirements?: {kind:"equipment"|"form"; name:string}[];
+  requirements?: {kind:"equipment"|"form"|"noGrab"; name:string}[];
   criticalReview?: string;
   /** 命中后另选一个生物，只结算伤害。 */
   otherDamage?: {origin:"actor"|"target"; relation:"enemy"|"ally"; distance:number; value:number};
@@ -489,7 +493,7 @@ export interface AttackOption {
   trigger?: string;
   /** 攻击栏明示的动作。须由 DM 核对触发事件与时点后发起。 */
   triggerAction?: string;
-  /** 命中伤害类型（标准键；如 "fire"） */
+  /** 同一份伤害的标准键，以 + 连接共同类型。独立附伤另存 additionalDamage。 */
   damageType?: string;
   /** 强制移动（推/拉/滑）距离汇总：供结算条/强制移动模式预知 */
   forcedDist?: number;
@@ -539,6 +543,7 @@ export interface AttackSegment {
   crit: boolean;
   fumble: boolean;
   fullDamage?:number;
+  additionalDamage?: TargetResolution["additionalDamage"];
   /** 该段实际伤害（未命中=0；重击=伤害骰取最大） */
   damage: number;
   damageParts: number[];
@@ -801,6 +806,7 @@ export interface Combatant extends CombatantStats {
 /** 单份状态的到期依据。 */
 export interface ConditionDeadline {
   at: "start" | "end";
+  escapeDC?: number;
   source?: string;
   markerId?: string;
   appliedBy?: string;

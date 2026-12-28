@@ -58,11 +58,15 @@ function splitSecondary(p:AttackOption,defenses:Record<string,DefenseKey>) {
 function readLinkedSave(p:AttackOption,hit:string,conditions:Record<string,ConditionKey>) {
   const pair=/^(?:重击上的)?\d+d\d+(?:[+-]\d+)?伤害(?:或\d+d\d+(?:[+-]\d+)?伤害)?，以及目标受到(\d+)点持续(.{1,3})伤害和被(.{1,5})（豁免终止两者）。?$/.exec(hit);
   const s=p.effectSpecs?.find(e=>e.kind==="ongoing" && e.when==="hit" && e.saveOn==="end");
-  if (!pair || !s || s.value!==Number(pair[1]) || !s.type || s.type!==DAMAGE_TYPE_ZH[pair[2]] || !conditions[pair[3]]) return;
+  if (!pair || !s || s.value!==Number(pair[1]) || !s.type || s.type!==DAMAGE_TYPE_ZH[pair[2]]) return;
+  const condition=pair[3]==="擒抱"?"grabbed":conditions[pair[3]];
+  if (!condition) return;
   p.damageType=undefined;
-  s.linkedCondition=conditions[pair[3]];
+  s.linkedCondition=condition;
+  if (condition==="grabbed") s.grab={};
   s.onResolve=true;
-  p.effectSpecs=p.effectSpecs?.filter(e=>e.kind!=="condition" || e.condition!==s.linkedCondition || e.raw!==s.raw);
+  p.effectSpecs=p.effectSpecs?.filter(e=>e.kind!=="condition" || e.raw!==s.raw ||
+    (e.condition!==condition && !(condition==="grabbed" && e.condition==="restrained")));
 }
 
 /** 明示重击数值是替换骰式。先确认普通伤害在前，避免猜测两组数值的顺序。 */
