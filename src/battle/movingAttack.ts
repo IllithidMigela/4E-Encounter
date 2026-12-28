@@ -8,6 +8,7 @@ export const modeName={walk:"移动",shift:"快步",fly:"飞行",teleport:"瞬�
 export type Journey={
   limit:number; spent:number; attempts:string[]; target?:string; attacked:boolean;
   preferred?:string;
+  segments?:number;
   entries?:{step:number;cid:string}[];
 };
 /** 分段选路时已预付整段移动力。只有进入空间的裁决会留有待走路径。 */
@@ -36,11 +37,15 @@ export function nextEntry(move:Travel,j:Journey,mover:Combatant,from:Point,step:
 export function validMovingAttack(power:AttackOption,powers:AttackOption[]) {
   const move=power.movingAttack;
   if (!move || !Object.hasOwn(modeName,move.mode) || (!onEntry(move) && !["during","after"].includes(move.timing)) ||
-      (move.distance!=="speed" && (!Number.isSafeInteger(move.distance) || move.distance<1)) ||
+      (move.distance!=="speed" && move.distance!=="halfSpeed" && (!Number.isSafeInteger(move.distance) || move.distance<1)) ||
       (move.avoidOA!==undefined && !["all","target"].includes(move.avoidOA)) ||
       (move.damage!==undefined && (!Number.isSafeInteger(move.damage?.value) ||
         !["opportunity","flat","square"].includes(move.damage.per))) ||
       !Array.isArray(move.attacks) || !move.attacks.length || powers.filter(p=>p.key===power.key).length!==1) return false;
+  if (move.segmentCounts && (!Array.isArray(move.segmentCounts) || !move.segmentCounts.length ||
+      move.segmentCounts.some(n=>!Number.isSafeInteger(n) || n<1 || n>2) ||
+      move.timing!=="during" || !power.segmentRule?.distinct || move.attacks.length!==1 ||
+      !powers.some(p=>p.key===move.attacks[0]?.key && p.range.startsWith("近战")))) return false;
   if (move.review!==undefined && typeof move.review!=="string") return false;
   if (onEntry(move) && (move.mode==="teleport" || move.avoidOA==="target" || move.attacks.length!==1 ||
       !["enemy","ally"].includes(move.attacks[0]?.target) ||
@@ -53,6 +58,7 @@ export function validMovingAttack(power:AttackOption,powers:AttackOption[]) {
 }
 
 export function moveLimit(actor:Combatant,move:Travel) {
+  if (move.distance==="halfSpeed") return Math.floor(effectiveMoveLimit(actor)/2);
   return move.distance==="speed"?effectiveMoveLimit(actor):move.distance;
 }
 export function left(move:Travel,j:Journey) {
@@ -78,6 +84,8 @@ export function stopMatch(record:PowerRecord,actor:Combatant,stop:MoveStop) {
   const move=power?.movingAttack;
   const attack=move?.attacks.find(a=>a.key===stop.key);
   if (!power || !move || !attack || !validMovingAttack(power,actor.attacks) || stop.journey.attacked) throw Error("停点攻击无效");
+  const count=stop.journey.segments??1;
+  if (!(move.segmentCounts??[1]).includes(count)) throw Error("停点攻击段数无效");
   const entry=stop.journey.entries?.at(-1);
   if (onEntry(move) ? !entry || entry.step!==stop.path.length : !!entry) throw Error("进入空间事件无效");
   const n=stop.journey.attempts.length;

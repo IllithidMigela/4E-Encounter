@@ -17,7 +17,6 @@ function original(book: string, card: string, power: string) {
 
 it.each([
   ["MM", "木乃伊守墓者", "寇派斯弯刀（武器）", "【否定与反向语义】不能快步（豁免终止）"],
-  ["MM", "位移兽首领", "狡猾突袭", "【复合引用】使用一次触手，或使用两次， 分别对不同的生物使用"],
   ["MM3", "恐怖掠夺者", "近战/远程：游击", "【复合引用】进行一次短剑攻击或长弓攻击"],
 ])("%s %s 的 %s 保留缺失分支原文", (book, card, power, gap) => {
   expect(original(book, card, power)).toMatchObject({ coverage: "partial", unparsed: [gap] });

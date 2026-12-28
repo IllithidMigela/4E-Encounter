@@ -8,6 +8,7 @@ import type {PowerCharge,PowerRecord} from "./declaration";
 import {attackOptions,rollIdentity,strike,type DiceInput,type ExtraScene} from "./extraStrike";
 import type {DamageReceipt} from "./quickDamage";
 import {applyResponses,attackResponses,resolveTurnResponse,responseName,reviewResponse,type ResponseEvent} from "./turnResponse";
+import {segmentRule,segmentViolation} from "./segmentTargets";
 import {stopMatch,type MoveStop} from "./movingAttack";
 
 export type ExtraRoot={record:PowerRecord; stop?:MoveStop; events:ResponseEvent[]; parent?:AttackResolution};
@@ -69,6 +70,7 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
     return {known,decision,answer};
   }
   const moving=stop && stopMatch(record,field.get(record.actor)!,stop);
+  const chosen:string[]=[];
   function visit(batch:(ResponseEvent|{type:"moveStop";cid:string})[]):boolean {
     for (const [index,event] of batch.entries()) {
       const occurrence=JSON.stringify([record.id,currentStep(action).id,index]);
@@ -95,12 +97,17 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
         const repeated=action.steps.some(s=>s.pending?.holder===holderId && s.pending.key===power.key);
         const blocked=repeated?"同一攻击递归触发":action.steps.length>=MAX_STEP_DEPTH-1?"已达嵌套上限":
           "reason" in offer?offer.reason:undefined;
-        const targets=blocked?[]:offer.targets??[];
+        const distinct=atStop && power.movingAttack?.segmentCounts;
+        const targets=blocked?[]:(offer.targets??[]).filter(t=>!distinct ||
+          !segmentViolation(segmentRule(power),[...chosen,t.cid],id=>field.get(id)));
+        if (distinct && chosen.length && !targets.length) continue;
         const reason=blocked??(offer.prelude?"请先裁决原文的前置动作，本步只结算攻击":undefined);
         const mask=hidden || targets.some(t=>t.rosterHidden);
         const prompt:Decision=snapshotData({
           holder:holderId,key:power.key,
-          title:mask?"【隐藏特性】":holder.name+"【"+power.name+"】"+(offer.ref?" → "+offer.ref.name:""),
+          title:mask?"【隐藏特性】":holder.name+"【"+power.name+"】"+
+            (distinct?"第 "+(chosen.length+1)+" / "+(stop?.journey.segments??1)+" 段":"")+
+            (offer.ref?" → "+offer.ref.name:""),
           source:mask?"请 DM 核对隐藏条目":power.effectText+(offer.prelude?" "+offer.ref?.effectText:""),
           targets:targets.map(t=>({id:t.cid,name:responseName(t)})),
           reason,inputDice:!!scene.inputDice,...(atStop?{basis:hit.basis}:{}),
@@ -126,6 +133,7 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
         }
         const target=targets.find(c=>c.cid===decision.target);
         if (!target || blocked || !offer.ref || !offer.cost || "reason" in hit) throw Error("额外攻击目标无效");
+        if (atStop) chosen.push(target.cid);
         const {ref,cost}=offer;
         const dice=decision.input;
         if (dice && (!Number.isSafeInteger(dice.d20) || dice.d20<1 || dice.d20>20 ||
@@ -194,7 +202,9 @@ function run(root:ExtraRoot,scene:ExtraScene,answers:Answer[],resume?:{choice?:E
     }
     return true;
   }
-  const finished=visit(moving?[moving.event]:input.events);
+  let finished=visit(moving?[moving.event]:input.events);
+  if (moving && finished && chosen.length===1 && stop?.journey.segments===2)
+    finished=visit([moving.event]);
   if (choice || answers.length>action.input.answers.length) throw Error("额外攻击回答已过期");
   if (finished) action=completeStep(action,action.id,{status:"success",value:{finished:true}});
   return {action,changes:scene.units.flatMap(c=>field.get(c.cid)===c?[]:[field.get(c.cid)!]),logs,receipts,events:emitted};

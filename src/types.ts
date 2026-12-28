@@ -400,7 +400,9 @@ export interface AttackOption {
   selfMove?: { kind:"shift"|"teleport"; distance:number; throughEnemies?:boolean };
   /** 自愿移动中的引用检定。进入空间按生物而非棋子占用的格数计。 */
   movingAttack?: {
-    mode:"walk"|"shift"|"fly"|"teleport"; distance:number|"speed";
+    mode:"walk"|"shift"|"fly"|"teleport"; distance:number|"speed"|"halfSpeed";
+    segmentCounts?: number[];
+    otherCreatures?:boolean;
     timing:"during"|"after"|"firstEntry"|"eachEntry";
     attacks:(AttackEffect & {effectSpecs?:EffectSpec[]})[];
     review?:string;

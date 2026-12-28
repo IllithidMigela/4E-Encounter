@@ -3578,7 +3578,7 @@ export default function App() {
 
   const routeField={cols:mapCols,rows:mapRows,combatants,obstacles,chasm,traps,difficult,water,fog};
   const routeActor=waypoint && combatants.find(c=>c.cid===waypoint.cid);
-  function chooseWaypoint({dest,key,target}:Waypoint) {
+  function chooseWaypoint({dest,key,target,segments}:Waypoint) {
     if (!waypoint || !routeActor?.pos || pendingOA || pendingExtra || manual || phase!=="action" ||
         routeActor.cid!==turnOrder[turnIndex]) return;
     const {power,journey}=waypoint;
@@ -3617,7 +3617,7 @@ export default function App() {
     } else s={...s,mover:routeActor};
     setWaypoint(null);
     moveSessionRef.current={...s,remaining:plan?.path??[],stopKey:plan?undefined:key,oaChecked:false,
-      journey:{...journey,target,preferred:key,spent:journey.spent+(plan?.cost??0)}};
+      journey:{...journey,target,segments,preferred:key,spent:journey.spent+(plan?.cost??0)}};
     runMoveSessionRef.current();
   }
 
@@ -4727,8 +4727,10 @@ export default function App() {
       if (!s?.journey) return;
       const record=undoRef.current!.powerRecord!;
       record.charges=batch.action.paid.slice();
-      const choice=batch.action.input.answers[0].choice;
-      if (typeof choice==="object" && !record.targets.includes(choice.target)) record.targets.push(choice.target);
+      for (const {step,choice} of batch.action.input.answers) {
+        if (typeof choice==="object" && batch.action.results.some(s=>s.id===step && s.kind==="moveAttack") &&
+            !record.targets.includes(choice.target)) record.targets.push(choice.target);
+      }
       moveSessionRef.current={...s,journey:s.journey.entries?s.journey:{...s.journey,attacked:true},stopKey:undefined,
         rangedChoice:undefined,needsResync:true,oaChecked:false};
       return;

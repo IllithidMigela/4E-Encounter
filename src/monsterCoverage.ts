@@ -98,6 +98,9 @@ const patterns: Pattern[] = [
     match: /(?:使用|进行)([一二两三四\d]+次)?([^，,。；或]{1,16}?)[，,]?或(?:使用|进行)?([^，,。；]{1,24})(?:[，,]分别对不同的生物使用)?/g,
     missing: (p, m) => {
       if (!p.multiRefs?.length && !p.segmentOptions && !(m[1] && /^(?:[一二两三四\d]+次)|攻击$/.test(m[3]))) return false;
+      const move=p.movingAttack;
+      if (move?.segmentCounts?.join(",")==="1,2" && p.segmentRule?.distinct && move.attacks.length===1 &&
+          m[1]==="一次" && m[3]==="两次" && m[0].endsWith("分别对不同的生物使用")) return false;
       // 固定的引用列表不能表达任选。编号表也不能证明段数可变。
       if (/[一二两三四\d]+次/.test(m[3]) || p.multiRefs?.length) return true;
       const options = p.segmentOptions;

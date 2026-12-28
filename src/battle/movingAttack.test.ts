@@ -13,7 +13,7 @@ import {freshActionBudget} from "./resolve";
 import {planSegment} from "./selfMove";
 import {settleOABatch} from "./triggers";
 
-const books:Record<string,string>={"费尔伯格猎人":"MM2","老年赤铜龙":"MM2","半魔兽人掠夺者":"MM3",
+const books:Record<string,string>={"位移兽":"MM","位移兽首领":"MM","费尔伯格猎人":"MM2","老年赤铜龙":"MM2","半魔兽人掠夺者":"MM3",
   "人类守卫":"MM","牛头人战士":"MM","幼年白龙":"MM","树人森林守护者":"MM"};
 const entries:Entry[]=JSON.parse(readFileSync("public/data/creature.json","utf8")).filter((e:Entry)=>
   Object.hasOwn(books,e.name) && e.source===books[e.name] && (!e.ddiId || Array.isArray(e.books) && e.books.includes(e.source)));
@@ -179,6 +179,31 @@ function stopScene() {
   const {action}=startExtra({record,events:[],stop},scene);
   return {scene,action,stop,unit,move,victim,actor,mover};
 }
+it.each([["位移兽","2d6+7"],["位移兽首领","3d8+7"]])("%s 半速快步停点可选一段或两段，恢复时沿用第一段骰面",(name,expr)=>{
+  const {actor,power,move}=route(name);
+  expect(power.coverage).toBe("fully");
+  expect(move.segmentCounts).toEqual([1,2]);
+  expect(moveLimit({...actor,speed:7},move)).toBe(3);
+  const key=move.attacks[0].key;
+  expect(actor.attacks.find(p=>p.key===key)?.damageExpr).toBe(expr);
+  const units=[actor,card("人类守卫","b",3),card("人类守卫","c",3,4)];
+  const scene={units,cols:18,rows:10,walls:new Set<string>(),enforce:true,noMod:false,manual:false,inputDice:true};
+  const record:PowerRecord={id:"action",key:power.key,actor:"a",outcome:"declared",targets:[],charges:[],
+    moment:{encounter:"e",branch:"b",version:1,round:1,phase:"action",active:"a"}};
+  const run=(segments:number)=>startExtra({record,events:[],stop:{key,start:actor.pos!,path:[],zones:[],auras:[],
+    journey:{limit:moveLimit(actor,move),spent:0,attacked:false,attempts:[],segments}}},scene).action;
+  expect(()=>run(3)).toThrow();
+  const first={target:"b",input:{d20:18}};
+  expect(extraPrompt(answerExtra(run(1),scene,first).action)).toBeNull();
+  const pending=answerExtra(run(2),scene,first);
+  expect(extraPrompt(pending.action)?.targets.map(t=>t.id)).toEqual(["c"]);
+  expect(()=>answerExtra(pending.action,scene,first)).toThrow();
+  const done=answerExtra(structuredClone(pending.action),scene,{target:"c",input:{d20:18,damage:13}});
+  expect(done.logs[0].dice).toEqual(pending.logs[0].dice);
+  expect(done.changes.find(t=>t.cid==="c")?.hp).toBe(units[2].hp-13);
+  expect(extraPrompt(done.action)).toBeNull();
+});
+
 it("停点计入命中与未命中；余量续走，整笔撤回及同骰重放",()=>{
   const {scene,action,stop,unit,move,victim,actor,mover}=stopScene();
   expect(extraPrompt(action)?.basis).toContain("+5×2 = 10");

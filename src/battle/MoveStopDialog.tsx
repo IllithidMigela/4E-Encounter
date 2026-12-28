@@ -6,13 +6,14 @@ import {left,modeName,onEntry,skipReason,type Journey} from "./movingAttack";
 import {planSegment,type MoveField} from "./selfMove";
 import {relationOf,responseName} from "./turnResponse";
 
-export type Waypoint={dest?:Point; key?:string; target?:string};
+export type Waypoint={segments?:number;dest?:Point; key?:string; target?:string};
 export default function MoveStopDialog({actor,power,journey,field,started,submit,close}:{
   actor:Combatant;power:AttackOption;journey:Journey;field:MoveField;started:boolean;
   submit:(choice:Waypoint)=>void;close:()=>void;
 }) {
   const move=power.movingAttack!;
   const remaining=left(move,journey);
+  const [segments,setSegments]=useState(move.segmentCounts?.[0]);
   const [dest,setDest]=useState<Point>();
   const [key,setKey]=useState(journey.preferred??move.attacks[0].key);
   const units=new Map(field.combatants.map(c=>[c.cid,c]));
@@ -54,10 +55,14 @@ export default function MoveStopDialog({actor,power,journey,field,started,submit
       {canStop && <label>攻击方式 <select value={key} onChange={e=>setKey(e.target.value)}>
         {move.attacks.map(a=><option key={a.key} value={a.key}>{actor.rosterHidden?"隐藏攻击":actor.attacks.find(p=>p.key===a.key)?.name}</option>)}
       </select> {ref?.range}</label>}
+      {canStop && move.segmentCounts && <label> 攻击次数 <select aria-label="停点攻击次数" value={segments}
+        onChange={e=>setSegments(Number(e.target.value))}>
+        {move.segmentCounts.map(n=><option key={n} value={n}>{n} 次{n>1?"（分别选不同生物）":""}</option>)}
+      </select></label>}
       <div className="es-dialog-actions" style={{flexWrap:"wrap",marginTop:12}}>
         <button className="es-btn-cancel" onClick={close}>{started?(canStop?"结束并放弃攻击":"结束移动"):"取消"}</button>
         {canStop && <button className="es-btn-apply" disabled={scoped && !target}
-          onClick={()=>submit({key,target:scoped?target:undefined})}>
+          onClick={()=>submit({key,segments,target:scoped?target:undefined})}>
           {move.timing==="after"?"结束移动并攻击":"在此停下攻击"}</button>}
         {remaining>0 && <button className="es-btn-apply" disabled={!plan || typeof plan==="string" || (scoped && !target)}
           onClick={()=>submit({dest,key,target:scoped?target:undefined})}>{journey.attacked?"继续移动":"移动到此"}</button>}

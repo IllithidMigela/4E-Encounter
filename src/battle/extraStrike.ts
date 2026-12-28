@@ -81,6 +81,7 @@ export function attackOptions(match:StrikeMatch,field:Field,scene:ExtraScene,act
     if ("stop" in match && match.stop.journey.entries && t.cid!==event.cid) return false;
     const relation=relationOf(holder,t,field);
     if (/敌人/.test(ref.target) && relation!=="enemy" || /盟友/.test(ref.target) && relation!=="ally") return false;
+    if ("stop" in match && power.movingAttack?.otherCreatures) return t.cid!==holderId;
     if (attack.target==="source") return t.cid===source;
     if (attack.target==="event") return t.cid===event.cid;
     return relation===attack.target;

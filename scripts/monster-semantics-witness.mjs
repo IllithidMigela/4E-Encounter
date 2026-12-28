@@ -22,6 +22,7 @@ try {
     const errors=[]
     page.on('pageerror',e=>errors.push(e.message))
     page.on('dialog',d=>{errors.push(d.message());return d.accept()})
+    if(attack.movingAttack)await page.addInitScript(()=>localStorage.setItem("es.settings",JSON.stringify({auto:{trigger:{oppResolve:false}}})))
     await page.goto(server.resolvedUrls.local[0])
     const combatants=[name,'木靶','石靶','铜靶','铁靶'].map((label,i)=>({
       name:label,cid:'test'+i,kind:'monster',team:i?'B':'A',hp:100,maxHp:100,tempHp:0,
@@ -53,7 +54,26 @@ try {
         await token(0).click()
         await page.locator('.estk-phead').filter({has:page.getByText(power,{exact:true})}).locator('.estk-attack').click()
         let rolls=''
-        if(attack.selfMove){
+        if(attack.movingAttack){
+          const step=page.locator('.es-tn [style*="crosshair"]')
+          await step.click({position:{x:50,y:90}})
+          await click("移动到此")
+          await page.getByLabel("停点攻击次数").selectOption(String(face))
+          await click("在此停下攻击")
+          const panel=page.getByRole("dialog",{name:"移动裁决 · 停点攻击"})
+          for(let i=0;i<face;i++){
+            await panel.waitFor()
+            if(i)assert.equal(await panel.getByRole("radio",{name:"木靶"}).count(),0)
+            await panel.getByRole("radio",{name:i?"石靶":"木靶"}).check()
+            const inputs=panel.locator("input[inputmode=numeric]")
+            await inputs.first().fill("18")
+            await inputs.last().fill(String(12+i))
+            await click("结算停点攻击")
+          }
+          await step.click({position:{x:50,y:70}})
+          await click("继续移动")
+          await click("结束移动")
+        }else if(attack.selfMove){
           await page.locator('.es-cell').nth(3*12+5).click()
           await page.waitForFunction(()=>!document.querySelector('.es-settle-apply'))
         }else{
@@ -81,7 +101,7 @@ try {
             assert.deepEqual((await group.getByRole('button').allTextContents()).map(s=>Number(s.split('·')[1])),pair)
             assert.equal(Number((await group.locator('[aria-pressed=true]').innerText()).split('·')[1]),chosen)
             assert.equal(rolls.length,1)
-            console.log(power,pair,chosen)
+            console.log(power,pair,chosen,rolls)
           }
           await apply.click()
           if(power==='镰爪')await click('取消此条') // 不发动独立的弹跳步反应
@@ -95,7 +115,7 @@ try {
         }else verify(...after)
         if(replay)assert.deepEqual(after,first)
         else {
-          console.log(power,face,rolls,JSON.stringify(after.slice(0,2)))
+          console.log(name,power,face,rolls,JSON.stringify(after.slice(0,attack.movingAttack?3:2)))
           first=after
           await page.keyboard.press('Control+z')
           assert.deepEqual(await snapshot(),before)
@@ -108,7 +128,13 @@ try {
       throw e
     } finally {await page.close()}
   }
-  await run('MM','罗刹妖弓箭手','基本远程：长弓（武器）','low',null,(_,t)=>{t.pos.x=7})
+  for(const [card,n] of [['位移兽',1],['位移兽首领',2]]){
+    await run('MM',card,'狡猾突袭',n,(a,b,c)=>{
+      assert.equal(a.standard,false)
+      assert.deepEqual([b.hp,c.hp],[88,n===1?100:87])
+    })
+  }
+  await run('MM','罗刹妖弓箭手','基本远程：长弓（武器）','low',null,(_,t)=>{t.pos={x:2,y:8}})
   await run('MM','罗刹妖战士','长剑（武器）','high',null)
   const prone=(_,t)=>{t.conditions=['prone']}
   await run('MM2','镰爪龙兽','镰爪',16,(_,t)=>{

@@ -9,6 +9,21 @@ export function bindMovingAttacks(powers:AttackOption[],name:string,raw:string,c
   for (const p of powers) {
     if (!name || p.attack!=null || p.attackVar || p.trigger || p.triggerAction || p.usageReview) continue;
     const text=compact(p.effectText).replace(/^效果[:：]/,"");
+    const repeat=/^该([^，。]+)快步最多其速度一半。在该移动中的任意时点，它使用一次([^，。]+)，或使用两次，分别对不同的生物使用。?$/.exec(text);
+    if (repeat && compact(name).includes(repeat[1]) && p.kind==="standard" && p.freq==="随意") {
+      const refs=powers.filter(a=>compact(a.name).replace(/（[^）]*）$/,"")===repeat[2]);
+      const ref=refs[0];
+      if (refs.length===1 && ref.attack!==null && ref.kind==="standard" && ref.freq==="随意" &&
+          ref.coverage==="fully" && !ref.effectSpecs?.length && !ref.multiHits && !ref.trigger &&
+          /^攻击：近战\d+（一个生物）\+\d+vs\.?AC命中：?\d+d\d+(?:[+-]\d+)?伤害。?$/.test(compact(ref.effectText)) &&
+          ref.damageExpr) {
+        p.movingAttack={mode:"shift",distance:"halfSpeed",timing:"during",segmentCounts:[1,2],
+          otherCreatures:true,attacks:[{op:"attack",target:"enemy",key:ref.key}]};
+        p.segmentRule={distinct:true};
+        delete p.multiRefs;
+        continue;
+      }
+    }
     const entry=readEntry(text,compact(name),powers,conditions);
     if (entry) {
       if (entry.free) p.kind="free";

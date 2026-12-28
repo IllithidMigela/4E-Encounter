@@ -1669,6 +1669,12 @@ export function parseCreature(entry: Entry): CombatantStats | null {
 
       // 结构化分段：命中/次命中/未命中/效果/维持，供回合日志精确撰写「威能→命中→伤害→效果」
       const seg = parseSegments(desc);
+      // 无冒号的独立命中段必须是完整、唯一的纯伤害句。
+      const simple=desc.match(/vs\.?\s*(?:AC|强韧|反射|意志)\s+命中\s+((\d+d\d+(?:\s*[+-]\s*\d+)?)\s*伤害。?)$/);
+      if (simple && attack!==null && !seg.hit && !damageExpr) {
+        seg.hit=simple[1];
+        damageExpr=simple[2].replace(/\s/g,"");
+      }
 
       // 触发条件（「触发：」段，到「攻击：/效果：」前为止；借机/即时反应/中断威能）
       let trigger = ability.trigger;
