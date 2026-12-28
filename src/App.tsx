@@ -125,7 +125,7 @@ import { undoKey } from "./battle/undoKey";
 import { restoreCombatants, snapshotBefore } from "./battle/combatantUndo";
 import { diagnosticSnapshot, restoreDiagnostics, logEvt, resetDiagLog } from "./diagLog";
 import { specsToApplyTarget, detectPowerOA, zoneEnterDetect, hitReactionDetect, applyOaDamage, opportunityLabel } from "./battle/triggers";
-import { applyAuraHit, planAuraEntry, auraEnterDetect, auraCheckView, masterAuraDamage, withoutExpiredAuras, resolveAuraEvent, auraAttackReasons } from "./battle/auraRunner";
+import { applyAuraHit, planAuraEntry, auraEnterDetect, auraCheckView, masterAuraDamage, withoutExpiredAuras, resolveAuraEvent, resolveActionAuras, auraAttackReasons } from "./battle/auraRunner";
 import { applyBoundary, planBoundary, resolveDeathSave } from "./app/turnBoundary";
 import { effectText } from "./battle/effectiveStats";
 import SurpriseDialog from "./battle/SurpriseDialog";
@@ -470,6 +470,7 @@ interface PendingNotice {
 
 /** 逐格移动会话：移动被触发点（借机/区域/灵气裁决）暂停时保存剩余路径。 */
 interface MoveSession {
+  startAction?:ActionSlot;
   afterShift?:AttackOption;
   journey?:Journey;
   stopKey?:string;
@@ -2273,7 +2274,7 @@ export default function App() {
             patchCombatant(attacker.cid,c=>({...c,powerUses:paidUses(c.powerUses,payment)}));
           writeEconomy(attacker.cid,{actionBudget});
           setAim(null);
-          moveSessionRef.current={mover:{...attacker,actionBudget},remaining:cp.path,traveled:[],startPos:attacker.pos,
+          moveSessionRef.current={mover:{...attacker,actionBudget},remaining:cp.path,traveled:[],startPos:attacker.pos,startAction:"standard",
             opts:{dist:cp.path.length,limited:false,costText:String(cp.cost)},charge:{targetId:target.cid,attack:aim.attack}};
           runMoveSessionRef.current();
           return;
@@ -2869,6 +2870,27 @@ export default function App() {
     }));
   },[setCombatants,snapBefore,combatants]);
 
+  // 只在动作已确认后调用。攻击沿用原写集，其余动作在同一个撤回单元内处理受伤响应。
+  const actionAura=useCallback((actor:Combatant,slot:ActionSlot|undefined,current=actor)=>{
+    if (settings.manualMode || !settings.auto.trigger.aura) return current;
+    const {next,logs}=resolveActionAuras(slot,actor,{combatants,cols:mapCols,rows:mapRows,blocked:obstacles},
+      current,settings.auto.life.damageMods ? undefined : {noMod:true});
+    for (const text of logs) pushTurnLog(text,"warn","action",actor.cid);
+    return next;
+  },[settings.manualMode,settings.auto.trigger.aura,settings.auto.life.damageMods,combatants,mapCols,mapRows,obstacles,pushTurnLog]);
+  const commitActionAura=useCallback((actor:Combatant,slot:ActionSlot|undefined,finish:(next:Combatant)=>void)=>{
+    const next=actionAura(actor,slot);
+    if (next===actor) return finish(actor);
+    const changed=new Map([[actor.cid,next]]);
+    const notes=respond(changed,damageResponseEvents(actor,next,round,actor.hp-next.hp));
+    finishResponses(notes,()=>{
+      writeResponses(changed);
+      const after=changed.get(actor.cid)!;
+      if (isDead(after)) onCombatantDied(after);
+      finish(after);
+    });
+  },[actionAura,respond,round,finishResponses,writeResponses,onCombatantDied]);
+
   /** 批 2b-2/2b-5：落子后进入 zone / 灵气的副作用结算（同一 undo 单元内增量应用，不破坏前序修改）。
    * 由 finishMove / 强制移动落子点调用：zone 进入（trigger=enter）+ 进入触发型灵气（emit enterAura）。
    * fired 可选：传入本次移动会话已触发过的区域或灵气键，同一效果只触发一次（用户口径）。 */
@@ -3107,18 +3129,21 @@ export default function App() {
     if(count!==undefined)patchCombatant(actor.cid,c=>({...c,powerUses:paidUses(c.powerUses,payment)}));
     if(spent)writeEconomy(actor.cid,{actionBudget:maxActionsPerTurn(actor)<=1?
       {...spent,standard:false,move:false,minor:false}:spent});
-    if(dest){
-      setCombatantPos(actor.cid,dest,actor.size);
-      applyEnterSideEffects(actor,actor.pos,dest,{...plan.next,pos:dest});
-    }
-    battleBus.emit({type:"usePower",cid:actor.cid,power:attack,targetIds:[target.cid]});
-    const location=dest?" · 落点 ("+(dest.x+1)+","+(dest.y+1)+")":"";
-    pushTurnLog(title+" → "+tokenName(target,combatants)+" · "+plan.lines.join("，")+location,
-      "normal","action",actor.cid,{actorId:actor.cid,power:attack.name,act:attack.kind,targetIds:[target.cid]});
-    commitUndo();
+    const from=actor.pos;
+    commitActionAura(target.cid===actor.cid ? plan.next : actor,slot,after=>{
+      if(dest && after.hp>0){
+        setCombatantPos(actor.cid,dest,actor.size);
+        applyEnterSideEffects(actor,from,dest,{...after,pos:dest});
+      }
+      battleBus.emit({type:"usePower",cid:actor.cid,power:attack,targetIds:[target.cid]});
+      const location=dest && after.hp>0?" · 落点 ("+(dest.x+1)+","+(dest.y+1)+")":"";
+      pushTurnLog(title+" → "+tokenName(target,combatants)+" · "+plan.lines.join("，")+location,
+        "normal","action",actor.cid,{actorId:actor.cid,power:attack.name,act:attack.kind,targetIds:[target.cid]});
+      commitUndo();
+    });
     return true;
   },[manual,phase,combatants,obstacles,turnOrder,turnIndex,settings.auto.turn.actionBudget,round,
-    pushLog,beginUndo,snapBefore,patchCombatant,writeEconomy,setCombatantPos,applyEnterSideEffects,pushTurnLog,commitUndo]);
+    pushLog,beginUndo,snapBefore,patchCombatant,writeEconomy,setCombatantPos,applyEnterSideEffects,pushTurnLog,commitUndo,commitActionAura]);
 
   const moveSessionRef = useRef<MoveSession | null>(null);
   const [waypoint,setWaypoint]=useState<{cid:string;power:AttackOption;journey:Journey}|null>(null);
@@ -3171,20 +3196,24 @@ export default function App() {
     setSelectedId(actor.cid);
     battleBus.emit({type:"usePower",cid:actor.cid,power:attack,targetIds:[actor.cid]});
     if (plan.kind==="shift") {
-      moveSessionRef.current = {mover,remaining:plan.path,traveled:[],startPos:from,
+      moveSessionRef.current = {mover,remaining:plan.path,traveled:[],startPos:from,startAction:actionSlotOf(attack.kind)??undefined,
         afterShift:attack.shiftBefore?attack:undefined,opts:{dist:plan.dist,limited:false,shift:true,power:attack}};
       runMoveSessionRef.current();
     } else {
-      setCombatantPos(actor.cid,dest,actor.size);
-      const enter = applyEnterSideEffects(actor,from,dest,{...mover,pos:dest});
-      if (enter.notices.length) enqueueNotices(enter.notices);
-      pushTurnLog(title+" 瞬移 "+plan.distance+" 格至 ("+(dest.x+1)+","+(dest.y+1)+")。",
-        "normal","action",actor.cid,{act:attack.kind,power:attack.name,targetIds:[actor.cid]});
-      commitUndo();
+      commitActionAura(mover,actionSlotOf(attack.kind)??undefined,after=>{
+        if (after.hp>0) {
+          setCombatantPos(actor.cid,dest,actor.size);
+          const enter = applyEnterSideEffects(actor,from,dest,{...after,pos:dest});
+          if (enter.notices.length) enqueueNotices(enter.notices);
+          pushTurnLog(title+" 瞬移 "+plan.distance+" 格至 ("+(dest.x+1)+","+(dest.y+1)+")。",
+            "normal","action",actor.cid,{act:attack.kind,power:attack.name,targetIds:[actor.cid]});
+        }
+        commitUndo();
+      });
     }
   },[round,turnOrder,turnIndex,phase,manual,pendingAttack,pendingOA,pushLog,checkCombatants,mapCols,mapRows,
     combatants,obstacles,chasm,traps,difficult,water,fog,beginUndo,snapBefore,patchCombatant,writeEconomy,
-    setCombatantPos,applyEnterSideEffects,enqueueNotices,pushTurnLog,commitUndo]);
+    setCombatantPos,applyEnterSideEffects,enqueueNotices,pushTurnLog,commitUndo,commitActionAura]);
 
   const promptTeleport=useCallback((sequence:TeleportSequence,landed?:Combatant)=>{
     const {mover,destination}=sequence.steps[0];
@@ -3594,6 +3623,17 @@ export default function App() {
   const runMoveSession = useCallback(() => {
     const ctx = { combatants, cols: mapCols, rows: mapRows, obstacles };
     let s = moveSessionRef.current;
+    // 起步时取原位置。借机暂停、续走及分段移动都不能再触发一次。
+    if (s?.startAction) {
+      const {startAction,mover}=s;
+      const session=moveSessionRef.current={...s,startAction:undefined};
+      commitActionAura(mover,startAction,after=>{
+        if (moveSessionRef.current!==session) return;
+        if (after!==mover) moveSessionRef.current={...session,needsResync:true};
+        else runMoveSessionRef.current();
+      });
+      return;
+    }
     const checked = checkCombatants.find(c=>c.cid===s?.mover.cid);
     while (s && s.remaining.length > 0) {
       const mover = s.mover;
@@ -3654,7 +3694,7 @@ export default function App() {
         setWaypoint({cid:s.mover.cid,power,journey:s.journey});
       else finalizeMoveSession(false);
     } else if (s) finalizeMoveSession(false);
-  }, [combatants, checkCombatants, mapCols, mapRows, obstacles, settings.manualMode, settings.auto.trigger.oppDetect, filterTriggersByEconomy, resumeMoveAfterOA, setCombatantPos, applyEnterSideEffects, enqueueNotices, finalizeMoveSession,pushLog]);
+  }, [combatants, checkCombatants, mapCols, mapRows, obstacles, settings.manualMode, settings.auto.trigger.oppDetect, filterTriggersByEconomy, resumeMoveAfterOA, setCombatantPos, applyEnterSideEffects, enqueueNotices, finalizeMoveSession,pushLog,commitActionAura]);
 
   useEffect(() => {
     runMoveSessionRef.current = runMoveSession;
@@ -3713,7 +3753,8 @@ export default function App() {
       }
       beginUndo(round, mover.cid, `${mover.name} 移动`);
       snapBefore(mover.cid);
-      moveSessionRef.current = { mover, remaining: path, traveled: [], startPos: mover.pos, opts };
+      moveSessionRef.current = { mover, remaining: path, traveled: [], startPos: mover.pos, opts,
+        startAction:mover.cid===turnOrder[turnIndex] ? "move" : undefined };
       runMoveSessionRef.current();
     },
     [pendingOA, turnOrder, turnIndex, settings.manualMode, settings.auto.turn.actionBudget, writeEconomy, beginUndo, snapBefore, round, pushLog,mapCols,mapRows,obstacles,checkCombatants],
@@ -3751,7 +3792,7 @@ export default function App() {
       unit.powerRecord={id:crypto.randomUUID(),moment:liveMoment.current,actor:routeActor.cid,key:power.key,
         targets:target?[target]:[],outcome:"declared",charges:payment.charges.map(({key,count,limit})=>
           ({role:"original",actor:routeActor.cid,key,before:count-1,after:count,limit}))};
-      s={mover:{...routeActor,powerUses,actionBudget},startPos:routeActor.pos,traveled:[],remaining:[],
+      s={mover:{...routeActor,powerUses,actionBudget},startPos:routeActor.pos,traveled:[],remaining:[],startAction:cost?.slot,
         opts:{power,dist:journey.limit,shift:move.mode==="shift",limited:false}};
       pushTurnLog(title+" 宣告 · "+modeName[move.mode]+" "+journey.limit+" 格"+
         (skipReason(move)?" · "+skipReason(move):"")+(payment.count?" · 已用 "+payment.count+"/"+payment.limit:""),
@@ -4580,35 +4621,39 @@ export default function App() {
           pushTurnLog(attacker.name+" 对 "+c.name+" 使用【"+atkName+"】："+r.attack.effectText, "normal", "action", attacker.cid, { act: atkKind, power: atkName });
         }
       }
+      const actionSlot=r.attack.secondaryOf || r.attack.grantedBy ? undefined : action?.slot;
       if (r.isEffect && !r.attack.effectDamage) {
-        if (r.attack.teleports) {completeAttack(attacker,r);return;}
-        commitUndo();
-        setPendingAttack(null);
-        const rule=r.attack.grant;
-        if (rule && r.attack.recipients) {
-          setGrants(prev=>[...prev,...r.targets.map(t=>({actor:t.cid,source:attacker.cid,rule}))]);
-          return;
-        }
-        // 批 2b-4：区域效果 zone / 墙（效果型威能射程为 区域N… 或 区域N墙M → 进入放置模式）
-        const wallMatch = r.attack.range.match(/区域(\d+)墙(\d+)/);
-        const zonePr = parseRange(r.attack.range);
-        if (zonePr.type === "area" || wallMatch) {
-          setZoneBuild({ kind: wallMatch ? "wall" : "zone", attackerId: attacker.cid, attack: r.attack, seq: [], alreadyDeclared:true });
-          setInvalidZoneCell(null);
-          pushLog(
-            `【${atkName}】进入放置模式：${wallMatch ? "连续点击地图塑形墙体（≥2 格），点结算条「完成」落地，右键取消" : "点击地图选择区域中心，右键取消"}。`,
-            "normal",
-          );
-          return;
-        }
-        // 效果型：含推拉滑 → 进入强制移动方向模式（批 1-8）；完全解析 → 自动挂载；否则弹窗兜底
-        const affected = r.targets.map((t) => t.cid);
-        const fmSpecs = (r.attack.effectSpecs ?? []).filter((s) => s.kind === "push" || s.kind === "pull" || s.kind === "slide");
-        if (fmSpecs.length > 0 && affected.length > 0) {
-          setEffectMove({ attackerId: attacker.cid, attack: r.attack, moved: [], mover: null, hitOnly: affected, origPts: {} });
-        } else if (affected.length > 0) {
-          afterResolveApplyEffects(attacker, r.attack, affected);
-        }
+        commitActionAura(attacker,actionSlot,after=>{
+          if (after.hp<=0) {commitUndo();setPendingAttack(null);return;}
+          if (r.attack.teleports) {completeAttack(after,r);return;}
+          commitUndo();
+          setPendingAttack(null);
+          const rule=r.attack.grant;
+          if (rule && r.attack.recipients) {
+            setGrants(prev=>[...prev,...r.targets.map(t=>({actor:t.cid,source:attacker.cid,rule}))]);
+            return;
+          }
+          // 批 2b-4：区域效果 zone / 墙（效果型威能射程为 区域N… 或 区域N墙M → 进入放置模式）
+          const wallMatch = r.attack.range.match(/区域(\d+)墙(\d+)/);
+          const zonePr = parseRange(r.attack.range);
+          if (zonePr.type === "area" || wallMatch) {
+            setZoneBuild({ kind: wallMatch ? "wall" : "zone", attackerId: attacker.cid, attack: r.attack, seq: [], alreadyDeclared:true });
+            setInvalidZoneCell(null);
+            pushLog(
+              `【${atkName}】进入放置模式：${wallMatch ? "连续点击地图塑形墙体（≥2 格），点结算条「完成」落地，右键取消" : "点击地图选择区域中心，右键取消"}。`,
+              "normal",
+            );
+            return;
+          }
+          // 效果型：含推拉滑 → 进入强制移动方向模式（批 1-8）；完全解析 → 自动挂载；否则弹窗兜底
+          const affected = r.targets.map((t) => t.cid);
+          const fmSpecs = (r.attack.effectSpecs ?? []).filter((s) => s.kind === "push" || s.kind === "pull" || s.kind === "slide");
+          if (fmSpecs.length > 0 && affected.length > 0) {
+            setEffectMove({ attackerId: attacker.cid, attack: r.attack, moved: [], mover: null, hitOnly: affected, origPts: {} });
+          } else if (affected.length > 0) {
+            afterResolveApplyEffects(after, r.attack, affected);
+          }
+        });
         return;
       }
 
@@ -4753,6 +4798,11 @@ export default function App() {
       if (!r.isEffect) for (const t of r.targets) if (t.hit && !isObjectCid(t.cid))
         events.push(hitEvent(t.cid,attacker.cid,round,r.attack.range));
       const beforeAura=changed.get(attacker.cid)??attacker;
+      const afterAction=actionAura(attacker,actionSlot,beforeAura);
+      if (afterAction!==beforeAura) {
+        changed.set(attacker.cid,afterAction);
+        events.push(...damageResponseEvents(beforeAura,afterAction,round,beforeAura.hp-afterAction.hp));
+      }
       if (!r.isEffect && !settings.manualMode && settings.auto.trigger.aura && r.targets.length) {
         const view=checkCombatants.find(c=>c.cid===attacker.cid)??attacker;
         for (const t of r.targets) {
@@ -4762,12 +4812,12 @@ export default function App() {
         }
         const multi=r.targets.length!==1 || !!r.attack.multiHits || !!r.targets[0].segments?.length;
         const {next,logs}=resolveAuraEvent("attack",attacker,{combatants,cols:mapCols,rows:mapRows,blocked:obstacles},
-          beforeAura,settings.auto.life.damageMods ? undefined : {noMod:true},multi,
+          afterAction,settings.auto.life.damageMods ? undefined : {noMod:true},multi,
           {range:r.attack.range,targets:r.targets});
         for (const text of logs) pushTurnLog(text,"warn","action",attacker.cid);
-        if (next!==beforeAura) {
+        if (next!==afterAction) {
           changed.set(attacker.cid,next);
-          events.push(...damageResponseEvents(beforeAura,next,round,beforeAura.hp-next.hp));
+          events.push(...damageResponseEvents(afterAction,next,round,afterAction.hp-next.hp));
         }
       }
       finishResponses(respond(changed,events,true),()=>{
@@ -4833,7 +4883,7 @@ export default function App() {
       finishAttack(attacker,r);
       });
     },
-    [respond,finishResponses,writeResponses,finishAttack,completeAttack,combatants,checkCombatants,damageBindings, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
+    [actionAura,commitActionAura,respond,finishResponses,writeResponses,finishAttack,completeAttack,combatants,checkCombatants,damageBindings, objects, pendingAttack, pushTurnLog, pushLog, round, beginUndo, snapBefore, commitUndo, afterResolveApplyEffects, turnOrder, turnIndex, onCombatantDied, masterHalfDamage, settings, mapCols, mapRows, obstacles, applyOaTo, hitReactionDetect, writeEconomy, filterTriggersByEconomy],
   );
 
   useEffect(() => {
@@ -6038,13 +6088,14 @@ export default function App() {
     snapBefore(cur.cid);
     const pay = paySlot(cur, "move");
     if (pay) writeEconomy(cur.cid, { actionBudget: pay });
-    patchCombatant(cur.cid, (x) => ({
-      ...x,
-      conditions: x.conditions.filter((k) => k !== "prone"),
-    }));
-    pushTurnLog(`${cur.name} 起身站立。`, "normal", "action", cur.cid, { act: "move" });
-    commitUndo();
-  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo, writeEconomy]);
+    commitActionAura(cur,"move",after=>{
+      if (after.hp>0) {
+        patchCombatant(cur.cid,x=>({...x,conditions:x.conditions.filter(k=>k!=="prone")}));
+        pushTurnLog(`${cur.name} 起身站立。`, "normal", "action", cur.cid, { act: "move" });
+      }
+      commitUndo();
+    });
+  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo, writeEconomy,commitActionAura]);
 
   /** 卧倒（次要动作）：主动倒地 */
   const onActionProne = useCallback(() => {
@@ -6081,17 +6132,21 @@ export default function App() {
     snapBefore(cur.cid);
     const pay = paySlot(cur, "standard");
     if (pay) writeEconomy(cur.cid, { actionBudget: pay });
-    patchCombatant(cur.cid, (x) => addEffect(x, {
-      kind: "buff",
-      label: "全防御",
-      source: "全防御",
-      duration: "直到下回合开始",
-      untilNextTurn: true,
-      defMods: { ac: 2, fort: 2, ref: 2, will: 2 },
-    }));
-    pushTurnLog(`${cur.name} 全防御：AC/强韧/反射/意志 +2 直到下回合开始。`, "normal", "action", cur.cid, { act: "standard" });
-    commitUndo();
-  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo, writeEconomy]);
+    commitActionAura(cur,"standard",after=>{
+      if (after.hp>0) {
+        patchCombatant(cur.cid, (x) => addEffect(x, {
+          kind: "buff",
+          label: "全防御",
+          source: "全防御",
+          duration: "直到下回合开始",
+          untilNextTurn: true,
+          defMods: { ac: 2, fort: 2, ref: 2, will: 2 },
+        }));
+        pushTurnLog(`${cur.name} 全防御：AC/强韧/反射/意志 +2 直到下回合开始。`, "normal", "action", cur.cid, { act: "standard" });
+      }
+      commitUndo();
+    });
+  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo, writeEconomy,commitActionAura]);
 
   /** 回气（标准动作，每遭遇一次）：花费 1 回复力回血 + 所有防御 +2 直到下回合开始 */
   const onActionWind = useCallback(() => {
@@ -6108,21 +6163,25 @@ export default function App() {
     snapBefore(cur.cid);
     const pay = paySlot(cur, "standard");
     if (pay) writeEconomy(cur.cid, { actionBudget: pay });
-    patchCombatant(cur.cid, (x) => {
-      const base = { ...x, secondWindUsed: true };
-      useSurge(base);
-      return addEffect(base, {
-        kind: "buff",
-        label: "回气",
-        source: "回气",
-        duration: "直到下回合开始",
-        untilNextTurn: true,
-        defMods: { ac: 2, fort: 2, ref: 2, will: 2 },
-      });
+    commitActionAura(cur,"standard",after=>{
+      if (after.hp>0) {
+        patchCombatant(cur.cid, (x) => {
+          const base = { ...x, secondWindUsed: true };
+          useSurge(base);
+          return addEffect(base, {
+            kind: "buff",
+            label: "回气",
+            source: "回气",
+            duration: "直到下回合开始",
+            untilNextTurn: true,
+            defMods: { ac: 2, fort: 2, ref: 2, will: 2 },
+          });
+        });
+        pushTurnLog(`${cur.name} 回气：花费 1 次回复力，回复 ${cur.surgeValue} 点生命；AC/强韧/反射/意志 +2 直到下回合开始。`, "normal", "action", cur.cid, { act: "standard" });
+      }
+      commitUndo();
     });
-    pushTurnLog(`${cur.name} 回气：花费 1 次回复力，回复 ${cur.surgeValue} 点生命；AC/强韧/反射/意志 +2 直到下回合开始。`, "normal", "action", cur.cid, { act: "standard" });
-    commitUndo();
-  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo, writeEconomy]);
+  }, [combatants, turnOrder, turnIndex, settings.auto.turn.actionBudget, paySlot, pushLog, pushTurnLog, round, beginUndo, snapBefore, patchCombatant, commitUndo, writeEconomy,commitActionAura]);
 
   /** 奔跑（移动动作）：挂「奔跑」效果（速度 +2、攻击骰 -5、提供战斗优势，直到下回合开始），随后拖拽移动落子时扣移动动作 */
   const onActionRun = useCallback(() => {

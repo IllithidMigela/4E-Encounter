@@ -1,16 +1,19 @@
 import { DAMAGE_TYPE_ZH, type AttackOption, type Combatant, type ConditionKey, type DamageType, type DefenseKey, type EffectSpec } from "../types.ts";
 
-type AuraEvent = "ownerStart" | "enter" | "targetStart" | "targetEnd" | "bloodied" | "attack";
+type AuraEvent = "ownerStart" | "enter" | "targetStart" | "targetEnd" | "bloodied" | "attack"
+  | "ongoingDamage" | "standardAction" | "moveAction";
 export type AuraAmount = {
   kind:"damage" | "ongoing" | "heal";
   amount:number;
   type?:DamageType;
   ownerBloodiedValue?:number;
   targetBloodiedValue?:number;
+  stackCap?:number;
 };
 type AuraCondition = {
   inside:true; without?:ConditionKey; creature?:"活体"|"不死"|"构装"|"植物";
   hitOwner?:"melee";
+  ongoingType?:DamageType;
   minLevel?:number; maxLevel?:number;
   ownerBloodied?:boolean; targetBloodied?:boolean; families?:string[];
 };
@@ -112,12 +115,16 @@ function auraOwner(word:string, name:string) {
       (noun.length===1 ? base.endsWith(noun) : base.includes(noun))));
 }
 
+function damageType(word:string) {
+  return word==="寒冷" ? "cold" : word==="黯蚀" ? "necrotic" : DAMAGE_TYPE_ZH[word];
+}
+
 function readAmount(text:string):AuraAmount|undefined {
   const heal=/^恢复([1-9]\d*)点?生命值$/.exec(text);
   if (heal && Number.isSafeInteger(+heal[1])) return {kind:"heal",amount:+heal[1]};
   const m=/^(?:将)?受到([1-9]\d*)点?(持续)?([\u4e00-\u9fff]{0,3})伤害(（豁免终止）)?$/.exec(text);
   if (!m || !!m[2]!==!!m[4] || !Number.isSafeInteger(+m[1])) return;
-  const type=m[3]==="寒冷" ? "cold" : m[3]==="黯蚀" ? "necrotic" : DAMAGE_TYPE_ZH[m[3]];
+  const type=damageType(m[3]);
   if (m[3] && !type) return;
   return {kind:m[2]?"ongoing":"damage",amount:+m[1],type};
 }
@@ -370,10 +377,39 @@ function compoundDamage(text:string,owner:string,raw:string):AuraSpec|undefined 
   return {...damage[0],additional,manualClauses,difficultFor};
 }
 
+/** 额外伤害并入同类型的持续伤害。动作叠加必须明确指向本灵气。 */
+function eventDamage(text:string,raw:string,name:string):AuraSpec|undefined {
+  const ongoing=/^(?:任何|所有)?在(?:该|此)?灵气内受到持续([\u4e00-\u9fff]{1,3})伤害的(敌人|盟友|生物)受到([1-9]\d*)点?额外([\u4e00-\u9fff]{1,3})伤害$/.exec(text);
+  if (ongoing) {
+    const ongoingType=damageType(ongoing[1]);
+    const subject=readSubject(ongoing[2],false);
+    const effect=readAmount("受到"+ongoing[3]+"点"+ongoing[4]+"伤害");
+    if (!ongoingType || !subject || effect?.kind!=="damage" || effect.type!==ongoingType) return;
+    return {mode:"auto",raw,events:["ongoingDamage"],target:subject.target,
+      condition:{...subject.condition,ongoingType},effect};
+  }
+  const action=/^(?:每当|当)(敌人|盟友|生物)在(?:该|此)?灵气内进行((?:标准|移动)动作(?:或(?:移动|标准)动作)?)时[，,]?(?:它|该目标)?(受到[^。；;]+)(?:[。；;]多个([^，,。；;]+?)灵气叠加[，,]最多能造成([1-9]\d*)点?伤害)?$/.exec(text);
+  if (!action) return;
+  const subject=readSubject(action[1],false);
+  const effect=readAmount(action[3]);
+  if (!subject || effect?.kind!=="damage") return;
+  if (action[4]) {
+    if (action[4]!==name.replace(/\s/g,"").split(/[（(]/)[0] ||
+        !Number.isSafeInteger(+action[5]) || +action[5]<effect.amount) return;
+    effect.stackCap=+action[5];
+  }
+  const events:AuraEvent[]=[];
+  if (action[2].includes("标准动作")) events.push("standardAction");
+  if (action[2].includes("移动动作")) events.push("moveAction");
+  return {mode:"auto",raw,events,...subject,effect};
+}
+
 /** 缺标题的分册也保留时点和数值。这里不推断范围。 */
-export function readDamageAura(raw:string,owner:string):AuraSpec|AuraReview|undefined {
+export function readDamageAura(raw:string,owner:string,name=""):AuraSpec|AuraReview|undefined {
   const text=raw.trim().replace(/^效果[:：]/,"").replace(/\s/g,"").replace(/[。.]$/,"");
   if (!text.includes("灵气")) return;
+  const event=eventDamage(text,raw,name);
+  if (event) return event;
   if (/[。；;]|滑移/.test(text)) return compoundDamage(text,owner,raw);
   const rules=parseAuraClause(text,owner,raw);
   if (!Array.isArray(rules))
@@ -392,10 +428,12 @@ export function readAura(power: AttackOption, ownerName: string): AuraReading {
   const manual = {mode:"manual", event:/进入/.test(text + (power.trigger ?? "")) ? "enter" : "ownerStart", raw} as const;
   if ((power.freq && power.freq !== power.range) ||
       power.usageReview || power.roundLimit || power.triggerAction || power.trigger || power.attack != null ||
-      /每轮|首次|可以(?!看见)|可选择/.test(text)) return manual;
+      /每轮|首次|可以(?!看见|以一个自由动作滑移(?:它|该目标))|可选择/.test(text)) return manual;
   // 缺半径时保留已读懂的规则，战场仍须有有效覆盖格才可触发。
-  if (!power.range && power.auraDamage) return readDamageAura(raw,ownerName) ?? manual;
+  if (!power.range && power.auraDamage) return readDamageAura(raw,ownerName,power.name) ?? manual;
   if (!/^灵气\s*[1-9]\d*$/.test(power.range)) return manual;
+  const event=eventDamage(text,raw,power.name);
+  if (event) return event;
   if (/[。；;]|滑移/.test(text)) {
     const compound=compoundDamage(text,ownerName,raw);
     if (compound) return compound;

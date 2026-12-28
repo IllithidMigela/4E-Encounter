@@ -4,9 +4,9 @@ import {planPhaseTriggers,resolvePhaseHit} from "../app/phaseTriggers";
 import {applyBoundary,planBoundary} from "../app/turnBoundary";
 import {defaultAuto} from "../uiPrefs";
 import type {Combatant,UndoUnit} from "../types";
-import {applyAuraHit,planAuraEntry,resolveAuraEvent} from "./auraRunner";
+import {applyAuraHit,planAuraEntry,resolveActionAuras,resolveAuraEvent} from "./auraRunner";
 import {restoreCombatants,snapshotBefore} from "./combatantUndo";
-import {rollConditionSaves} from "./resolve";
+import {rollConditionSaves,type ActionSlot} from "./resolve";
 import {readAura} from "./auraSpec";
 import {planSegment} from "./selfMove";
 
@@ -255,5 +255,118 @@ describe("定值灵气伤害",()=>{
     expect(after.ongoingDamage).toBeUndefined();
     expect(rollConditionSaves(after,()=>10).next).toMatchObject({hp:35,conditions:[]});
     checkUndo(target,after);
+  });
+});
+
+// samples-auradamage-r3-20261229，MM1。仅在结算层测试中另外提供明确的半径。
+const tickText="任何在该灵气内受到持续火焰伤害的敌人受到 5 点额外火焰伤害。";
+const traits=[
+  ["蛇群","集群攻击（毒素）","在该灵气内结束回合的敌人受到 10 点毒素伤害。"],
+  ["火巨灵灰烬领主","炙热之魂（火焰）",tickText],
+  ["火巨灵焰刃","炙热之魂（火焰）",tickText],
+  ["疾鼠群","集群攻击","任何在该灵气内结束回合的生物受到 4点伤害，且该疾鼠群可以以一个自由动作滑移它一格。"],
+  ["怯魔小仆","恶心瘴气","每当敌人在该灵气内进行标准动作或移动动作时，它受到 2点伤害。多个恶心瘴气灵气叠加， 最多能造成 10点伤害。"],
+] as const;
+function trait(i:number,freq="随意",text:string=traits[i][2],section="特性",title:string=traits[i][1]):Combatant {
+  const [name]=traits[i];
+  const card={source:"MM",name,id:name,category:"",tags:[],sourceText:
+    '<div>生命值 40；重伤 20</div><div class="bg-category">'+section+'</div>'+
+    '<div class="bold bg-power">{{$:/dnd/images/aura}}'+title+'✦'+freq+'</div><div class="description">'+text+'</div>'};
+  return {...parseCreature(card)!,cid:"源",team:"红",conditions:[],initResult:0,hp:40,pos:{x:2,y:2}};
+}
+function startWithTick(h:Combatant,t:Combatant,aura=true,ongoing=true) {
+  const auto=defaultAuto();
+  auto.turn.manualOrder=false;
+  auto.turn.ongoing=ongoing;
+  auto.trigger.aura=aura;
+  const input={combatants:[t,h],turnOrder:[t.cid,h.cid],turnIndex:0,round:1,
+    mapCols:10,mapRows:10,obstacles:new Set<string>(),zones:[],settings:{auto,manualMode:false}};
+  const initial=planBoundary(input,"start");
+  if (!ongoing) expect(initial).toMatchObject({kind:"prompt",items:[{manual:true}]});
+  const plan=!ongoing && initial?.kind==="prompt" ?
+    planBoundary(input,"start",{order:initial.items.map(item=>item.id),declined:[]}) : initial;
+  if (plan?.kind!=="ready") throw Error("不应额外排入一条独立的灵气伤害");
+  return applyBoundary(plan,1,()=>{throw Error("不应掷骰");}).combatants[0];
+}
+
+describe("MM1 特性中的灵气伤害",()=>{
+  it.each(traits.map(([name],i)=>[i,name] as const))("%i %s 随意不代表半径",i=>{
+    const h=trait(i),p=h.attacks[0];
+    expect(p).toMatchObject({kind:"aura",range:"",coverage:"partial",auraDamage:{amount:[10,5,5,4,2][i]}});
+    expect(p.unparsed?.join("")).toContain("缺灵气半径");
+    expect(readAura(p,h.name)).toMatchObject({mode:"auto",events:p.auraDamage!.events});
+    expect(phase(h,"end")).toEqual([]);
+    expect(resolveActionAuras("move",target,field(h)).next).toBe(target);
+  });
+  it("蛇群只在特性分区读作随意灵气，不跳过动作或频率限制",()=>{
+    expect(trait(0).attacks[0].auraDamage).toMatchObject({events:["targetEnd"],target:"enemy",type:"poison",amount:10});
+    expect(trait(0,"随意",undefined,"标准动作").attacks[0].kind).toBe("standard");
+    for (const freq of ["遭遇","随意（一轮一次）"]) expect(trait(0,freq).attacks[0].auraDamage).toBeUndefined();
+  });
+  it("疾鼠群同时影响敌我，滑移只提示 DM",()=>{
+    const h=trait(3,"灵气 2");
+    expect(h.attacks[0]).toMatchObject({coverage:"partial",auraDamage:{events:["targetEnd"],target:"any",amount:4}});
+    expect(trait(3).attacks[0].unparsed?.join("")).toContain("可以以一个自由动作滑移它一格");
+    for (const team of ["蓝","红"]) {
+      const t={...target,team};
+      const [hit]=phase(h,"end",t);
+      const {next,logs}=resolvePhaseHit(hit,"turnEnd",[t.cid],0);
+      expect(next).toMatchObject({hp:36,pos:t.pos});
+      expect(logs.some(l=>l.text.includes("DM") && l.text.includes("滑移"))).toBe(true);
+      checkUndo(t,next);
+    }
+  });
+  const burn:Combatant={...target,ongoingDamage:[{type:"火焰",value:8,saveOn:"end"}],tempHp:1,resistances:{fire:3}};
+  it.each([1,2])("持续火焰实际结算时才增强，同一伤害只算一次抗力 %i",i=>{
+    const h=trait(i,"灵气 2");
+    expect(h.attacks[0]).toMatchObject({coverage:"fully",auraDamage:{events:["ongoingDamage"],target:"enemy",
+      condition:{inside:true,ongoingType:"fire"},type:"fire",amount:5}});
+    expect(phase(h,"start",burn)).toEqual([]);
+    const after=startWithTick(h,burn);
+    expect(after).toMatchObject({hp:31,ongoingDamage:burn.ongoingDamage});
+    checkUndo(burn,after);
+    expect(startWithTick(h,burn,false).hp).toBe(36);
+    expect(startWithTick(h,burn,true,false).hp).toBe(40);
+    expect(startWithTick(h,{...burn,immunities:["fire"]}).hp).toBe(40);
+    expect(startWithTick(h,{...burn,resistances:{fire:8}}).hp).toBe(40);
+    expect(startWithTick(h,{...burn,team:h.team}).hp).toBe(36);
+    expect(startWithTick(h,{...burn,pos:{x:7,y:2}}).hp).toBe(36);
+    expect(startWithTick(trait(i),burn).hp).toBe(36);
+    expect(startWithTick(h,{...burn,ongoingDamage:[{type:"cold",value:8,saveOn:"end"}]}).hp).toBe(33);
+  });
+  it("换为盟友持续寒冷，仍走相同的回合结算和撤回",()=>{
+    const h=trait(1,"灵气 2",tickText.replace("敌人","盟友").replaceAll("火焰","寒冷"),"特性","寒气");
+    const t:Combatant={...target,team:h.team,ongoingDamage:[{type:"cold",value:4,saveOn:"end"}]};
+    const after=startWithTick(h,t);
+    expect(after.hp).toBe(31);
+    checkUndo(t,after);
+  });
+  it("标准与移动动作分别计次，六个来源封顶 10，次要和攻击事件不误触",()=>{
+    const h=trait(4,"灵气 2");
+    expect(h.attacks[0].auraDamage).toMatchObject({events:["standardAction","moveAction"],target:"enemy",amount:2,stackCap:10});
+    const owners=Array.from({length:6},(_,i)=>({...h,cid:"源"+i,pos:{x:2+i%3,y:1+2*Math.floor(i/3)}}));
+    const run=(slot:ActionSlot,t=target,list:Combatant[]=owners)=>resolveActionAuras(slot,t,{...field(h),combatants:[...list,t]});
+    expect(run("standard",target,[h]).next.hp).toBe(38);
+    const one=run("standard");
+    expect(one.next.hp).toBe(30);
+    expect(one.logs).toHaveLength(1);
+    checkUndo(target,one.next);
+    const two=run("move",one.next);
+    expect(two.next.hp).toBe(20);
+    checkUndo(one.next,two.next);
+    expect(run("minor").next).toBe(target);
+    expect(run("free").next).toBe(target);
+    expect(run("opportunity").next).toBe(target);
+    expect(run("move",{...target,tempHp:3}).next).toMatchObject({hp:33,tempHp:0});
+    expect(run("move",{...target,team:h.team}).next.hp).toBe(40);
+    expect(run("move",target,[{...h,hp:0},{...h,cid:"远",pos:{x:8,y:2}}]).next).toBe(target);
+    expect(resolveAuraEvent("attack",target,field(h)).next).toBe(target);
+    const other=trait(4,"灵气 2",traits[4][2].replaceAll("恶心瘴气","烟雾"),"特性","烟雾");
+    expect(run("move",target,[...owners,other]).next.hp).toBe(28);
+  });
+  it("不截取未知附加限制或指向别的灵气的封顶句",()=>{
+    for (const raw of [traits[4][2]+"每轮仅一次。",traits[4][2].replace("恶心瘴气","别的"),tickText+"但仅限重伤时。"]) {
+      expect(trait(4,"灵气 2",raw).attacks[0].auraDamage).toBeUndefined();
+    }
   });
 });

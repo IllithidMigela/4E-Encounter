@@ -1547,6 +1547,8 @@ function bindAuraReading(opt:AttackOption,reading:AuraSpec) {
   if (!opt.range) notes.push("缺灵气半径，需 DM 确认范围后才能自动结算。");
   if (rules.some(r=>r.events.includes("attack")))
     notes.push("进行攻击时仅自动结算普通单目标攻击，多段、借机与额外攻击需 DM 核对。");
+  if (rules.some(r=>r.events.some(e=>e==="standardAction" || e==="moveAction")))
+    notes.push("手动动作、中断的动作、独立放置区域或独立推拉滑的施放动作需 DM 核对灵气伤害。");
   if (rules.some(r=>r.effect.kind==="condition" && r.effect.duration==="save"))
     notes.push("原文未写持续伤害，按一次伤害和迟缓豁免终止处理，需 DM 核对“豁免终止两者”。");
   opt.coverage=notes.length ? "partial" : "fully";
@@ -1747,8 +1749,9 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       let {freq}=ability;
       let { kind: attackKind, usageReview } = ability;
       // 部分分册标题把灵气半径直接放在关键词后，保留原名与来源位置。
-      const damageAura=(!freq || freq==="灵气") && !usageReview && !roundLimit && !ability.trigger &&
-        (attackKind==="trait" || attackKind==="aura") && desc.includes("伤害") && readDamageAura(desc,entry.name);
+      const atWillTrait=freq==="随意" && source.section==="特性" && attackKind==="trait";
+      const damageAura=(!freq || freq==="灵气" || atWillTrait) && !usageReview && !roundLimit && !ability.trigger &&
+        (attackKind==="trait" || attackKind==="aura") && desc.includes("伤害") && readDamageAura(desc,entry.name,name);
       const inlineAura=!freq && (attackKind==="trait" || attackKind==="aura") && (desc.includes("重伤") || damageAura) &&
         /^[^✦（(]+(?:[（(][^；;（）()动作]+[）)])?\s*(灵气\s*[1-9]\d*(?:\s*[（(][^（）()]*重伤时[^（）()]*[）)])?)$/.exec(name);
       if (inlineAura) {

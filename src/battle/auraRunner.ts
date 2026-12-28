@@ -1,11 +1,12 @@
 import { isBloodied } from "../core/rules/hp";
-import { addOngoingDamage, applyAuraCondition, dealDamage, heal, affectedIn, auraRadius, auraCellsOf, currentAuraRadius, fmtMod, isDead, parseRange, sameTeam, tokenDistance, type Point, type DamageOpts } from "../engine";
+import { addOngoingDamage, applyAuraCondition, computeDamage, damageTypesOf, dealDamage, heal, affectedIn, auraRadius, auraCellsOf, currentAuraRadius, fmtMod, isDead, parseRange, sameTeam, tokenDistance, type Point, type DamageOpts } from "../engine";
+import type { OngoingDamage } from "../types";
 import { DEFENSE_LABEL, type AttackOption, type BattlePhase, type Combatant, type EffectApplyTarget, type EffectSpec, type PhaseTriggerHit } from "../types";
 import { auraRules, matchesAuraCondition, readAura, type AuraAmount, type AuraSpec } from "./auraSpec";
 import { auraStatusTarget, withAuraEffects } from "./auraStatus";
 import { isRangeEffect } from "./effectiveStats";
 import { checkModifier, projectModifiers, type FieldFacts } from "./statSelectors";
-import { applyEffectToCombatant, effectApplyParts } from "./resolve";
+import { applyEffectToCombatant, effectApplyParts, type ActionSlot } from "./resolve";
 import { immediateRangeOk, immediateTriggerPhase, spaceIntersects } from "./triggers";
 
 export { auraCellsOf };
@@ -14,6 +15,7 @@ type AuraHit = {
   owner: Combatant; power: AttackOption; target: Combatant;
   eff: EffectApplyTarget | null; passive: boolean; raw: string;
   reason?:string;
+  stackCap?:number;
 };
 
 function bloodiedMatches(condition:AuraSpec["condition"],owner:Combatant,target:Combatant) {
@@ -44,7 +46,8 @@ function auraHit(owner: Combatant, power: AttackOption, target: Combatant, byCid
   if (eligible == null) return {...hit, eff:null};
   const passive = "duration" in spec.effect && spec.effect.duration === "inside";
   const value="amount" in spec.effect ? auraAmount(spec.effect,spec.condition,owner,target) : undefined;
-  return {...hit, passive, reason:value?.reason, eff:auraPayload(owner,power,target,spec,value?.amount,current)};
+  return {...hit, passive, reason:value?.reason, eff:auraPayload(owner,power,target,spec,value?.amount,current),
+    ...(spec.effect.kind==="damage" && spec.effect.stackCap ? {stackCap:spec.effect.stackCap} : {})};
 }
 
 function auraPayload(holder: Combatant, power: AttackOption, target: Combatant, spec: AuraSpec, amount?:number,current?:string): EffectApplyTarget {
@@ -85,6 +88,8 @@ function specTriggerPhase(trigger?: EffectSpec["trigger"]): BattlePhase | null {
 type AuraAttack = {range:string;targets:readonly {cid:string;hit:boolean}[]};
 type AuraEvent =
   | {kind:"bloodied"|"attack";actor:Combatant;attack?:AuraAttack}
+  | {kind:"standardAction"|"moveAction";actor:Combatant}
+  | {kind:"ongoingDamage";actor:Combatant;types:string[]}
   | {kind:"enter"; mover:Combatant; from:Point; to:Point; current:string}
   | {kind:"ownerStart"; holder:Combatant}
   | {kind:"project"}
@@ -107,6 +112,8 @@ function collectAuras(event:AuraEvent, {combatants,cols,rows,blocked}:Field) {
   const owners = event.kind==="ownerStart" ? [event.holder] : combatants;
   for (const owner of owners) {
     if (!owner.pos || owner.hp<=0 || owner.cid===actor?.cid) continue;
+    if ((event.kind==="ongoingDamage" || event.kind==="standardAction" || event.kind==="moveAction") &&
+        owner.kind!=="monster") continue;
     for (const power of owner.attacks ?? []) {
       if (power.kind!=="aura" || power.statRule || auraRadius(power.range)===null) continue;
       if (event.kind==="target" && event.phase==="hit") continue;
@@ -138,6 +145,8 @@ function collectAuras(event:AuraEvent, {combatants,cols,rows,blocked}:Field) {
           continue;
         }
         for (const rule of rules) {
+          if (rule.condition?.ongoingType && (event.kind!=="ongoingDamage" ||
+              !event.types.includes(rule.condition.ongoingType))) continue;
           const hit = auraHit(owner,power,target,byCid,rule,current);
           if (!hit) continue;
           if (rule.condition?.hitOwner) {
@@ -306,16 +315,54 @@ export function applyAuraHit(target:Combatant,hit:AuraHit,opts?:DamageOpts) {
   return applyEffectToCombatant(target,hit.eff,opts);
 }
 
-/** 由实际攻击或跨线事件调用，使用原动作的写集和撤回单元。攻击发生时的来源与范围取攻击前快照。 */
-export function resolveAuraEvent(kind:"attack"|"bloodied",actor:Combatant,field:Field,
+/** 只增强本次确实造成伤害的持续伤害，不改写后续回合的数值。同名无叠加许可时取高。 */
+export function ongoingAuraBonus(actor:Combatant,od:OngoingDamage,field:Field,opts?:DamageOpts) {
+  const types=damageTypesOf(od.type);
+  const bonuses=new Map<string,{value:number;source:string}>();
+  if (types.length && od.value>0 && computeDamage(actor,od.value,{...opts,type:od.type}).actual>0) {
+    const {active}=collectAuras({kind:"ongoingDamage",actor,types},field);
+    for (const {eff,owner,power} of active) {
+      if (!eff?.damage || eff.damage<=(bonuses.get(power.name)?.value??0)) continue;
+      const source=actor.rosterHidden || owner.rosterHidden ? "【隐藏特性】" : owner.name+"【"+power.name+"】";
+      bonuses.set(power.name,{value:eff.damage,source});
+    }
+  }
+  const entries=[...bonuses.values()];
+  return {value:entries.reduce((sum,b)=>sum+b.value,0),notes:entries.map(b=>b.source+" 额外伤害 +"+b.value)};
+}
+
+/** 每次动作独立汇总，先封顶再进伤害管线。不同灵气、不同类型不共享上限。 */
+function stackActionHits(active:AuraHit[]) {
+  const groups=new Map<string,AuraHit>();
+  const hits:AuraHit[]=[];
+  for (const hit of active) {
+    const {eff,stackCap}=hit;
+    if (!stackCap || !eff?.damage) { hits.push(hit); continue; }
+    const key=JSON.stringify([hit.power.name,eff.damageType,stackCap]);
+    const group=groups.get(key);
+    if (!group) {
+      groups.set(key,hit);
+      hits.push(hit);
+    } else if (group.eff?.damage) {
+      group.eff.damage=Math.min(stackCap,group.eff.damage+eff.damage);
+      group.reason="同名灵气叠加，上限 "+stackCap;
+    }
+  }
+  return hits;
+}
+
+/** 由实际动作或跨线事件调用，使用原动作的写集和撤回单元。来源与范围取动作前快照。 */
+export function resolveAuraEvent(kind:"attack"|"bloodied"|"standardAction"|"moveAction",actor:Combatant,field:Field,
   current=actor,opts?:DamageOpts,reviewOnly=false,attack?:AuraAttack) {
-  const {active}=collectAuras({kind,actor,attack},field);
+  const action=kind==="standardAction" || kind==="moveAction";
+  const {active}=collectAuras(action ? {kind,actor} : {kind,actor,attack},field);
+  const label={attack:"进行攻击",bloodied:"进入重伤",standardAction:"进行标准动作",moveAction:"进行移动动作"}[kind];
   const logs:string[]=[];
   let next=current;
-  for (const hit of active) {
+  for (const hit of action ? stackActionHits(active) : active) {
     if (next.hp<=0) break;
     const hidden=actor.rosterHidden || hit.owner.rosterHidden;
-    const title=hidden ? "【隐藏特性】" : actor.name+(kind==="attack"?"进行攻击":"进入重伤")+
+    const title=hidden ? "【隐藏特性】" : actor.name+label+
       "，触发"+hit.owner.name+"【"+hit.power.name+"】";
     if (reviewOnly || !hit.eff) {
       logs.push(title+"，需 DM 核对触发次数与结算。"+(hidden?"":(hit.reason ? hit.reason+"。" : "")+"原文「"+hit.raw+"」"));
@@ -326,6 +373,12 @@ export function resolveAuraEvent(kind:"attack"|"bloodied",actor:Combatant,field:
       effectApplyParts(hit.eff).join("、")+"，HP "+next.hp+"/"+next.maxHp+"。"));
   }
   return {next,logs};
+}
+
+/** 按执行的动作判断，不按替代支付的槽位或攻击段数判断。 */
+export function resolveActionAuras(slot:ActionSlot|undefined,actor:Combatant,field:Field,current=actor,opts?:DamageOpts) {
+  if (slot!=="standard" && slot!=="move") return {next:current,logs:[]};
+  return resolveAuraEvent(slot==="standard" ? "standardAction" : "moveAction",actor,field,current,opts);
 }
 
 export function auraAttackReasons(attacker:Combatant,opponent:Combatant,combatants:Combatant[]) {

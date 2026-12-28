@@ -4,7 +4,7 @@ import { CONDITION_LABEL, DAMAGE_TYPE_LABEL, type Combatant, type ConditionKey, 
 import type { Settings } from "../uiPrefs";
 import type { TraceNode } from "../flow/types";
 import { spaceIntersects } from "../battle/triggers";
-import { applyAuraHit, auraCellsOf } from "../battle/auraRunner";
+import { applyAuraHit, auraCellsOf, ongoingAuraBonus } from "../battle/auraRunner";
 import { effectStatus } from "../battle/auraStatus";
 import { saveModOf } from "../battle/conditionRules";
 import { tickNotes } from "../battle/ManualAttack";
@@ -243,14 +243,17 @@ export function planBoundary(input:BoundaryInput, at:At, choice?:PhaseChoice) {
     },{scope:cur,manual:!auto.turn.regen});
     for (const od of actor.ongoingDamage ?? []) {
       const label = "持续"+(od.type ? DAMAGE_TYPE_LABEL[od.type as DamageType] ?? od.type : "")+"伤害 "+od.value;
-      add(label,responseName(actor),({get,log,node,change,died})=>{
+      add(label,responseName(actor),({get,log,node,change,died,field})=>{
         if (!auto.turn.ongoing) return log("请手动处理"+label,"warn");
         if (!get().ongoingDamage?.some(v=>v.type===od.type && v.value===od.value)) {
           node.status="skipped"; return log(label+" 已解除，跳过");
         }
         const before = get().hp;
-        change(cur,x=>({...applyOngoingAtTurnStart({...x,ongoingDamage:[od]},dmg).next,ongoingDamage:x.ongoingDamage}));
-        log(responseName(actor)+" "+label+"，HP "+before+" → "+get().hp,"warn");
+        const bonus=auto.trigger.aura && !settings.manualMode ? ongoingAuraBonus(get(),od,
+          {combatants:[...field.values()],cols:mapCols,rows:mapRows,blocked:obstacles},dmg) : undefined;
+        const tick=bonus?.value ? {...od,value:od.value+bonus.value} : od;
+        change(cur,x=>({...applyOngoingAtTurnStart({...x,ongoingDamage:[tick]},dmg).next,ongoingDamage:x.ongoingDamage}));
+        log([responseName(actor)+" "+label,...bonus?.notes??[],"HP "+before+" → "+get().hp].join("，"),"warn");
         if (isDead(get())) died(get());
       },{scope:cur,manual:!auto.turn.ongoing});
     }
