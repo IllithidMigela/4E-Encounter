@@ -1258,7 +1258,9 @@ function abilityHeader(headerHtml: string, section: string, ordinal: number, sta
     return true;
   }
   // 同一括号中可混用逗号、分号。条件里的逗号不能拆成另一项动作。
-  const inline = /^(.+?)[（(]([^（）()]+)[）)](?:\s*[·•].*)?$/.exec(name);
+  // 标题末尾的灵气半径变体不是动作触发括注，稍后结合持有者姓名核对。
+  const inline = /灵气\s*[1-9]\d*\s*[（(][^（）()]*重伤时[^（）()]*[）)]$/.test(name) ? null :
+    /^(.+?)[（(]([^（）()]+)[）)](?:\s*[·•].*)?$/.exec(name);
   if (inline) {
     const fields = inline[2].split(/\s*[；;]\s*/);
     const [action, ...constraints] = fields[0].trim().split(/\s*[，,]\s*/);
@@ -1535,7 +1537,8 @@ export function cardRegeneration(attacks: AttackOption[]) {
 
 function bindAuraReading(opt:AttackOption,reading:AuraSpec) {
   const rules=auraRules(reading);
-  const notes:string[]=[];
+  const notes=(reading.manualClauses??[]).map(clause=>"需 DM 裁决："+clause+"。");
+  if (reading.difficultFor) opt.auraDifficultFor=reading.difficultFor;
   if (reading.effect.kind==="damage" && rules.filter(r=>r.effect.kind==="damage").length===1) {
     const {events,target,condition}=reading;
     const {kind:_,...amount}=reading.effect;
@@ -1747,7 +1750,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       const damageAura=(!freq || freq==="灵气") && !usageReview && !roundLimit && !ability.trigger &&
         (attackKind==="trait" || attackKind==="aura") && desc.includes("伤害") && readDamageAura(desc,entry.name);
       const inlineAura=!freq && (attackKind==="trait" || attackKind==="aura") && (desc.includes("重伤") || damageAura) &&
-        /^[^✦（(]+(?:[（(][^；;（）()动作]+[）)])?\s*(灵气\s*[1-9]\d*)$/.exec(name);
+        /^[^✦（(]+(?:[（(][^；;（）()动作]+[）)])?\s*(灵气\s*[1-9]\d*(?:\s*[（(][^（）()]*重伤时[^（）()]*[）)])?)$/.exec(name);
       if (inlineAura) {
         attackKind="aura";
         freq=inlineAura[1];

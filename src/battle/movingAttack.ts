@@ -1,4 +1,4 @@
-import {effectiveMoveLimit,isDead,pathMoveCost,sameTeam,terrainCostFor,tokenDistance,validatePath,type Point} from "../engine";
+import {difficultWithAuras,effectiveMoveLimit,isDead,pathMoveCost,sameTeam,terrainCostFor,tokenDistance,validatePath,type Point} from "../engine";
 import {isObjectCid,type AttackOption,type Combatant} from "../types";
 import type {PowerRecord} from "./declaration";
 import {detectMoveOA,type OAResult} from "./triggers";
@@ -142,6 +142,7 @@ export function validTravel(stop:MoveStop,move:Travel,actor:Combatant,field:Save
       (move.mode!=="teleport" && tokenDistance(i?path[i-1]:start,1,p,1)!==1))) return false;
   if (move.mode==="teleport") return path.length<=1 && j.spent===tokenDistance(start,1,path[0]??start,1);
   const movementModes={...actor.movementModes,fly:move.mode==="fly" || (move.mode==="shift" && !!actor.movementModes?.fly)};
-  return j.spent===pathMoveCost(path,terrainCostFor({movementModes},new Set(difficult),new Set(water)),actor.size);
+  const terrain=difficultWithAuras(actor,new Set(difficult),units,map.cols,map.rows,walls);
+  return j.spent===pathMoveCost(path,terrainCostFor({movementModes},terrain,new Set(water)),actor.size);
 }
 export type StopMatch=ReturnType<typeof stopMatch>;

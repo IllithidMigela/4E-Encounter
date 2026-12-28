@@ -7,6 +7,8 @@ import type {Combatant,UndoUnit} from "../types";
 import {applyAuraHit,planAuraEntry,resolveAuraEvent} from "./auraRunner";
 import {restoreCombatants,snapshotBefore} from "./combatantUndo";
 import {rollConditionSaves} from "./resolve";
+import {readAura} from "./auraSpec";
+import {planSegment} from "./selfMove";
 
 // samples-auradamage-20261229 的 MM1、MM2 原文。样本没有半径，范围和生命值仅为战场测试输入。
 const samples=[
@@ -35,6 +37,118 @@ function checkUndo(before:Combatant,after:Combatant) {
   snapshotBefore(unit,[before],before.cid);
   expect(restoreCombatants([after],new Map(Object.entries(unit.before)),new Map())[0]).toEqual(before);
 }
+
+// samples-auradamage-r2-20261229（MM1）。仅火焰身躯的变体标题有半径证据。
+const compound=[
+  ["风爪枭熊","恸哭风暴","任何在该灵气内结束回合的敌人受到 5点伤害，且该枭熊以一个自由动作滑移它最多两格。"],
+  ["疯狂缚灵","疯狂低语（心灵）","任何在该灵气内结束回合的敌人受到 5 点心灵伤害，且该缚灵滑移它最多两格。"],
+  ["黑根树人","肃杀植根（医疗，黯蚀）","任何在该灵气内结束回合的敌人受到 10 点黯蚀伤害。任何在该灵气内结束回合的不死生物盟友恢复 10点生命值。"],
+  ["霜泰坦","寒冬吐息（寒冷）","该灵气内的格子对敌人来说是困难地形。此外，任何在该灵气内开始回合的敌人受到 5点寒冷伤害。"],
+  ["巫妖勾魂者","死灵气场（黯蚀）","任何在该灵气内结束回合的活体生物受到 10 点黯蚀伤害。每当该巫妖受到光耀伤害时，其灵气解除直到该巫妖下回合结束。"],
+] as const;
+function compoundHolder(i:number,suffix=" ✦ 灵气 2",raw:string=compound[i][2]):Combatant {
+  const [name,title]=compound[i];
+  const card=entry(1,suffix,raw);
+  const stats=parseCreature({...card,id:name,name,sourceText:card.sourceText.replace(samples[1][2],title)})!;
+  return {...stats,cid:"源",team:"红",conditions:[],initResult:0,hp:40,pos:{x:2,y:2}};
+}
+
+describe("MM1 定值伤害与独立附加规则",()=>{
+  it.each([" ✦ ",""])("火焰身躯标题分隔符「%s」按持有者当前重伤同时变更半径和伤害",separator=>{
+    const header=separator+"灵气 2（在该巴洛炎魔处于重伤时则为灵气 3）";
+    const h=holder(1,header),far={...target,pos:{x:5,y:2}};
+    expect(h.attacks[0]).toMatchObject({coverage:"fully",range:"灵气 2",bloodiedAuraRadius:3,
+      auraDamage:{events:["targetStart"],amount:10,type:"fire",ownerBloodiedValue:20}});
+    expect(phase(h,"start",far)).toEqual([]);
+    expect(phase(h,"start")).toMatchObject([{dmg:10}]);
+    const hurt={...h,hp:20};
+    const [hit]=phase(hurt,"start",far);
+    expect(resolvePhaseHit({...hit,owner:h},"turnStart",[far.cid],0).skipped).toBe(true);
+    const after=resolvePhaseHit(hit,"turnStart",[far.cid],0).next;
+    expect(after.hp).toBe(20);
+    checkUndo(far,after);
+    expect(phase({...hurt,hp:21},"start",far)).toEqual([]);
+    expect(holder(1,header.replace("巴洛炎魔","敌人")).attacks[0].bloodiedAuraRadius).toBeUndefined();
+  });
+  it.each([""," ✦ 灵气"])("蛇群未写半径「%s」保留结束时点，不推断覆盖格",suffix=>{
+    const h=holder(2,suffix),p=h.attacks[0];
+    expect(p).toMatchObject({coverage:"partial",range:"",auraDamage:{events:["targetEnd"],target:"enemy",amount:10,type:"poison"}});
+    expect(p.unparsed?.join("")).toContain("缺灵气半径");
+    expect(readAura(p,h.name)).toMatchObject({events:["targetEnd"],effect:{kind:"damage",amount:10}});
+    expect(phase(h,"end")).toEqual([]);
+  });
+  it.each(compound.map(([name],i)=>[i,name] as const))("%i %s 缺半径仍保留伤害及限制",(i)=>{
+    const h=compoundHolder(i,"");
+    expect(h.attacks[0]).toMatchObject({coverage:"partial",range:"",auraDamage:{amount:[5,5,10,5,10][i]}});
+    expect(h.attacks[0].unparsed?.join("")).toContain("缺灵气半径");
+    expect(phase(h,"start")).toEqual([]);
+    expect(phase(h,"end")).toEqual([]);
+  });
+  it.each([0,1])("滑移附效 %i 仅扣一次伤害，位移交 DM",i=>{
+    const h=compoundHolder(i);
+    expect(h.attacks[0].coverage).toBe("partial");
+    expect(h.attacks[0].unparsed?.join("")).toContain(compound[i][2].split("且")[1]);
+    expect(phase(h,"start")).toEqual([]);
+    const hits=phase(h,"end");
+    expect(hits).toHaveLength(1);
+    expect(hits[0].type).toBe(i===0?undefined:"psychic");
+    const {next,logs}=resolvePhaseHit(hits[0],"turnEnd",[target.cid],0);
+    expect(next).toMatchObject({hp:35,pos:target.pos});
+    expect(logs.some(l=>l.text.includes("DM") && l.text.includes("滑移"))).toBe(true);
+    checkUndo(target,next);
+  });
+  it("肃杀植根分开判定敌人与不死盟友，互换阵营与效果后仍可结算和撤回",()=>{
+    for (const swap of [false,true]) {
+      const raw=compound[2][2];
+      const h=compoundHolder(2,undefined,swap?raw.replace("盟友","敌人").replace("敌人","盟友"):raw);
+      const ally={...target,team:swap?"蓝":"红",hp:18,species:"不死生物"};
+      const enemy={...target,team:swap?"红":"蓝"};
+      expect(h.attacks[0].coverage).toBe("fully");
+      expect(phase(h,"end",enemy)).toMatchObject([{kind:"auraDamage",type:"necrotic",dmg:10}]);
+      expect(phase(h,"end",{...ally,species:"人类"})).toEqual([]);
+      const hits=phase(h,"end",ally);
+      expect(hits).toMatchObject([{kind:"auraHeal",heal:10}]);
+      const healed=resolvePhaseHit(hits[0],"turnEnd",[ally.cid],0).next;
+      expect(healed.hp).toBe(28);
+      checkUndo(ally,healed);
+      const hurt=resolvePhaseHit(phase(h,"end",enemy)[0],"turnEnd",[enemy.cid],0).next;
+      expect(hurt.hp).toBe(30);
+      checkUndo(enemy,hurt);
+    }
+  });
+  it("寒冬吐息只增加敌人走入覆盖格的移动消耗，开始回合另结算寒冷伤害",()=>{
+    const h=compoundHolder(3),difficult=new Set<string>();
+    expect(h.attacks[0]).toMatchObject({coverage:"fully",auraDifficultFor:"enemy"});
+    const move=(actor:Combatant,source=h,mode:"walk"|"fly"="walk")=>planSegment(actor,mode,2,{x:4,y:2},
+      {cols:10,rows:10,combatants:[source,actor],obstacles:new Set(),traps:new Set(),water:new Set(),chasm:new Set(),fog:{},difficult});
+    expect(move(target)).toMatchObject({cost:2});
+    expect(move({...target,team:h.team})).toMatchObject({cost:1});
+    expect(move(target,{...h,hp:0})).toMatchObject({cost:1});
+    expect(move(target,h,"fly")).toMatchObject({cost:1});
+    expect(difficult.size).toBe(0);
+    expect(phase(h,"end")).toEqual([]);
+    const [hit]=phase(h,"start");
+    expect(hit).toMatchObject({type:"cold",dmg:5});
+    expect(resolvePhaseHit(hit,"turnStart",[target.cid],0).next.hp).toBe(35);
+  });
+  it("死灵气场只伤活体，光耀伤害后解除及恢复时限交 DM",()=>{
+    const h=compoundHolder(4);
+    expect(h.attacks[0]).toMatchObject({coverage:"partial",auraDamage:{condition:{creature:"活体"}}});
+    expect(h.attacks[0].unparsed?.join("")).toContain(compound[4][2].split("。")[1]);
+    expect(phase(h,"end",{...target,species:"不死生物"})).toEqual([]);
+    expect(phase(h,"end",{...target,species:undefined})).toEqual([]);
+    const [hit]=phase(h,"end",{...target,species:"人类",team:h.team});
+    expect(hit).toMatchObject({type:"necrotic",dmg:10});
+    expect(resolvePhaseHit(hit,"turnEnd",[target.cid],0).next.hp).toBe(30);
+  });
+  it("不从限制、例外或未知附句中截取无条件伤害",()=>{
+    for (const suffix of ["，但仅限重伤时。","。每轮只能受到一次该伤害。","，且倒地。"]) {
+      const h=compoundHolder(0,undefined,compound[0][2].split("，")[0]+suffix);
+      expect(h.attacks[0].coverage).toBe("manual");
+      expect(phase(h,"end")).toEqual([]);
+    }
+  });
+});
 
 describe("定值灵气伤害",()=>{
   it.each(samples.map((s,i)=>[i,s[1]] as const))("%i %s 缺范围只记录规则，唯一同书同卡同正文的半径才生效",(i,name)=>{

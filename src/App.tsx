@@ -82,6 +82,7 @@ import {
   sameTeam,
   teamOf,
   terrainCostFor,
+  difficultWithAuras,
 } from "./engine";
 import type { CoverLevel, Point, TargetSpec } from "./engine";
 import { loadLibrary, parseMonsterLibrary } from "./data";
@@ -3821,7 +3822,8 @@ export default function App() {
       }
       const limit = effectiveMoveLimit(checkCombatants.find(c=>c.cid===cid) ?? mover);
       const ml = settings.manualMode ? Math.max(1,mover.speed,limit) : limit;
-      const costOf = terrainCostFor(mover, difficult, water);
+      const terrain=difficultWithAuras(mover,difficult,combatants,mapCols,mapRows,obstacles);
+      const costOf = terrainCostFor(mover, terrain, water);
       const bp =
         ml > 0
           ? buildPath(mover.pos, end, ml, mapCols, mapRows, blocked, new Set(obstacles), costOf, mover.size)

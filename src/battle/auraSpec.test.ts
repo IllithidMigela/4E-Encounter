@@ -192,7 +192,7 @@ describe("预留原文：进出、开始与结束、重载及一步撤回",()=>{
     expect(phase(h,restored[1],"turnStart")).toEqual([]);
   });
   it.each([
-    card("MM","疯狂缚灵 Mad Wraith","任何在该灵气内结束回合的敌人受到 5 点心灵伤害，且该缚灵滑移它最多两格。"),
+    // 疯狂缚灵已由 auraDamage 的复合分句通道接住伤害（滑移仍交 DM），见 auraDamage.test.ts。
     card("MM2","火焰魔晶 Flame Shard","所有在该灵气内结束回合的敌人受到 5 点火焰伤害且在其当前回合中对持续火焰伤害的豁免受到-2 减值。"),
   ])("$name 未支持分句整项交 DM，旧档局部标注不扣血",({power})=>{
     expect(power.coverage).toBe("manual");

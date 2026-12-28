@@ -1,5 +1,5 @@
 import { isBloodied } from "../core/rules/hp";
-import { addOngoingDamage, applyAuraCondition, dealDamage, heal, affectedIn, auraRadius, currentAuraRadius, closeBurstCells, fmtMod, isDead, losBlocked, parseRange, sameTeam, type Point, type DamageOpts } from "../engine";
+import { addOngoingDamage, applyAuraCondition, dealDamage, heal, affectedIn, auraRadius, auraCellsOf, currentAuraRadius, fmtMod, isDead, parseRange, sameTeam, tokenDistance, type Point, type DamageOpts } from "../engine";
 import { DEFENSE_LABEL, type AttackOption, type BattlePhase, type Combatant, type EffectApplyTarget, type EffectSpec, type PhaseTriggerHit } from "../types";
 import { auraRules, matchesAuraCondition, readAura, type AuraAmount, type AuraSpec } from "./auraSpec";
 import { auraStatusTarget, withAuraEffects } from "./auraStatus";
@@ -8,27 +8,7 @@ import { checkModifier, projectModifiers, type FieldFacts } from "./statSelector
 import { applyEffectToCombatant, effectApplyParts } from "./resolve";
 import { immediateRangeOk, immediateTriggerPhase, spaceIntersects } from "./triggers";
 
-/** 灵气覆盖格：以持有者整个空间为中心、半径 radius 的填满区域（含自身占地）。
- * P0-11：可选 blocked（障碍）→ 按「持有者占地 → 覆盖格」效果线过滤，墙后格不计入灵气。 */
-export function auraCellsOf(
-  holder: Combatant,
-  power: AttackOption,
-  cols: number,
-  rows: number,
-  blocked?: Set<string>,
-): Set<string> {
-  const r = currentAuraRadius(holder,power);
-  if (r === null || !holder.pos) return new Set();
-  const cells = closeBurstCells(holder.pos, holder.size, r, cols, rows);
-  if (!blocked || blocked.size === 0) return cells;
-
-  const out = new Set<string>();
-  for (const k of cells) {
-    const [x, y] = k.split(",").map(Number);
-    if (!losBlocked(holder.pos, { x, y }, blocked, holder.size)) out.add(k);
-  }
-  return out;
-}
+export { auraCellsOf };
 
 type AuraHit = {
   owner: Combatant; power: AttackOption; target: Combatant;
@@ -374,6 +354,8 @@ export function currentAuraHit(hit:PhaseTriggerHit):PhaseTriggerHit|undefined {
   const {auraRule:rule,owner,target}=hit;
   if (!rule || !("amount" in rule.effect)) return hit;
   if (target.hp<=0 || !bloodiedMatches(rule.condition,owner,target)) return;
+  if (hit.power.bloodiedAuraRadius!=null && owner.pos && target.pos &&
+      tokenDistance(owner.pos,owner.size,target.pos,target.size)>(currentAuraRadius(owner,hit.power)??-1)) return;
   const {amount,reason}=auraAmount(rule.effect,rule.condition,owner,target);
   return {...hit,note:reason,bloodied:isBloodied(owner),
     ...(hit.kind==="auraDamage" ? {dmg:amount} : hit.kind==="auraOngoing" ? {value:amount} : {heal:amount})};

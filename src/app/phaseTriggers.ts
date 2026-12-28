@@ -51,6 +51,7 @@ export function resolvePhaseHit(hit:PhaseTriggerHit, phase:"turnStart"|"turnEnd"
         record(deathLogText(tname, after), "crit");
         died = true;
       }
+      for (const clause of hit.auraRule?.manualClauses??[]) record(hit.power.name+" 需 DM 裁决："+clause+"。","warn");
       break;
     }
     case "auraHeal": {

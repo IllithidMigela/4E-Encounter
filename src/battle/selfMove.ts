@@ -1,4 +1,4 @@
-import { buildPath, isDead, sameTeam, terrainCostFor, tokenDistance, type Point } from "../engine";
+import { buildPath, difficultWithAuras, isDead, sameTeam, terrainCostFor, tokenDistance, type Point } from "../engine";
 import type { AttackOption, Combatant, FogLevel } from "../types";
 import { removeConditions } from "./resolve";
 import { canAct, canMove, prohibited } from "./conditionRules";
@@ -73,7 +73,8 @@ export function planSegment(actor:Combatant,mode:NonNullable<AttackOption["movin
     if (throughEnemies || !c.pos || sameTeam(c,actor,teams)) continue;
     for (let i=0;i<c.size;i++) for (let j=0;j<c.size;j++) blocked.add((c.pos.x+i)+","+(c.pos.y+j));
   }
-  const path = buildPath(from,dest,limit,cols,rows,blocked,obstacles,terrainCostFor({movementModes},difficult,water),size);
+  const terrain=difficultWithAuras(actor,difficult,combatants,cols,rows,obstacles);
+  const path = buildPath(from,dest,limit,cols,rows,blocked,obstacles,terrainCostFor({movementModes},terrain,water),size);
   if (path.limited || !path.path.length) return mode==="shift"?"路径受阻或超出快步距离。":"路径受阻或超出剩余移动力。";
   return path;
 }

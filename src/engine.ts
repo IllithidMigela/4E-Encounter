@@ -2,6 +2,7 @@ import { isBloodied } from "./core/rules/hp";
 import {evaluateDamage, evaluateNetDamage, applyTempHp} from "./core/rules/damage";
 import { effectLine, coverLines } from "./battle/effectLine";
 import { effectStatus } from "./battle/auraStatus";
+import { readAura } from "./battle/auraSpec";
 // 战斗引擎工具：移动路径、距离、射程解析、生命/状态处理、日志
 import type { ActiveEffect, AttackOption, Combatant, CombatantStats, ConditionKey, DefenseKey, LogEntry, MovePreview, OngoingDamage, Zone } from "./types";
 import { DAMAGE_TYPE_LABEL, DAMAGE_TYPE_ZH } from "./types";
@@ -360,6 +361,37 @@ export function currentAuraRadius(holder: Combatant, power: AttackOption): numbe
   const radius = power.bloodiedAuraRadius;
   return normal !== null && holder.kind === "monster" && power.kind === "aura" &&
     radius != null && Number.isSafeInteger(radius) && radius > 0 && isBloodied(holder) ? radius : normal;
+}
+
+/** 移动和阶段触发共用持有者占地、重伤半径及效果线。 */
+export function auraCellsOf(holder:Combatant,power:AttackOption,cols:number,rows:number,blocked?:Set<string>):Set<string> {
+  const r=currentAuraRadius(holder,power);
+  if (r===null || !holder.pos) return new Set();
+  const cells=closeBurstCells(holder.pos,holder.size,r,cols,rows);
+  if (blocked?.size) for (const k of cells) {
+    const [x,y]=k.split(",").map(Number);
+    if (losBlocked(holder.pos,{x,y},blocked,holder.size)) cells.delete(k);
+  }
+  return cells;
+}
+
+/** 按移动者阵营临时合并覆盖格。多个来源重叠仍只计算一次困难地形。 */
+export function difficultWithAuras(mover:Combatant,difficult:Set<string>,units:Combatant[],cols:number,rows:number,walls:Set<string>) {
+  let result=difficult;
+  let teams:Map<string,Combatant>|undefined;
+  for (const owner of units) {
+    if (owner.kind!=="monster" || !owner.pos || owner.hp<=0 || owner.cid===mover.cid) continue;
+    for (const power of owner.attacks??[]) {
+      if (power.kind!=="aura" || !power.range || (!power.auraDifficultFor && !power.effectText?.includes("困难地形"))) continue;
+      const rule=readAura(power,owner.name);
+      if (rule.mode!=="auto" || !rule.difficultFor) continue;
+      teams??=new Map(units.map(c=>[c.cid,c]));
+      if (sameTeam(owner,mover,teams)!==(rule.difficultFor==="ally")) continue;
+      if (result===difficult) result=new Set(difficult);
+      for (const cell of auraCellsOf(owner,power,cols,rows,walls)) result.add(cell);
+    }
+  }
+  return result;
 }
 
 /** 传入占地左上角和边长，存在任一条畅通线即可。 */
@@ -933,12 +965,13 @@ export function planCharge(actor:Combatant,target:Combatant,all:Combatant[],cols
   const range=parseRange(attack.range);
   if(range.type!=="melee")return null;
   return chargePathOf(actor.pos,target.pos,target.size,effectiveMoveLimit(actor),cols,rows,blocked,walls,
-    terrainCostFor(actor,difficult,water),actor.size,range.dist,occupied);
+    terrainCostFor(actor,difficultWithAuras(actor,difficult,all,cols,rows,walls),water),actor.size,range.dist,occupied);
 }
 
 /** 冲撞后，寻找一步可进入的被推者原占地。 */
 export function rushShift(actor:Combatant,victim:Combatant,to:Point,all:Combatant[],cols:number,rows:number,walls:Set<string>,terrain:Set<string>){
   if(!actor.pos || !victim.pos || !effectiveMoveLimit(actor))return;
+  terrain=difficultWithAuras(actor,terrain,all,cols,rows,walls);
   for(let y=actor.pos.y-1;y<=actor.pos.y+1;y++)for(let x=actor.pos.x-1;x<=actor.pos.x+1;x++){
     const p={x,y};
     if(tokenDistance(p,actor.size,victim.pos,victim.size)!==0 ||

@@ -36,7 +36,11 @@ type AuraRule = {
   effect: AuraEffect;
   raw: string;
 };
-export type AuraSpec = AuraRule & { additional?: AuraRule[] };
+export type AuraSpec = AuraRule & {
+  additional?: AuraRule[];
+  manualClauses?: string[];
+  difficultFor?: "enemy" | "ally";
+};
 export type AuraDamage = Pick<AuraRule,"events"|"condition"|"target"> & Omit<AuraAmount,"kind">;
 type AuraReview = {mode:"manual";event:AuraEvent;raw:string;reason?:string;condition?:AuraCondition;
   target?:AuraRule["target"];targetAttack?:boolean};
@@ -62,10 +66,11 @@ function isOwner(word: string, ownerName: string) {
 /** 只接收标题括注或独立的持有者重伤规则。保留原文，剩余效果仍须整句判读。 */
 export function readAuraSize(range:string, raw:string, ownerName:string) {
   if (!range.includes("重伤") && !raw.includes("重伤")) return;
-  const header = /^(灵气\s*([1-9]\d*))(?:\s*[（(]\s*重伤时\s*(?:则?为|缩小为|缩小至|减至|减为)?\s*(?:灵气)?\s*([1-9]\d*)\s*格?\s*[）)])?$/.exec(range);
+  const header = /^(灵气\s*([1-9]\d*))(?:\s*[（(]\s*(?:(?:在|当)([^（）()，,]+?)(?:处于)?\s*)?重伤时\s*(则?为|缩小为|缩小至|减至|减为)?\s*(?:灵气)?\s*([1-9]\d*)\s*格?\s*[）)])?$/.exec(range);
   if (!header) return;
+  if (header[3] && !auraOwner(header[3].replace(/\s/g,""),ownerName)) return;
   const clauses = raw.replace(/\s/g,"").replace(/^效果[:：]/,"").replace(/[。.]$/,"").split(/[。；;]/);
-  let bloodied = header[3] ? +header[3] : undefined;
+  let bloodied = header[5] ? +header[5] : undefined;
   const effects:string[] = [];
   for (const clause of clauses) {
     const m = /^(?:当|在)?(.*?)(?:处于)?重伤(?:时|期间)[，,]?(?:(?:该|此)?灵气(?:的?(?:范围|半径|大小))?(?:缩小为|缩小至|减至|减为|变为|降至|为)(?:灵气)?|(?:则?为|缩小为|缩小至)?灵气)([1-9]\d*)格?$/.exec(clause);
@@ -76,7 +81,9 @@ export function readAuraSize(range:string, raw:string, ownerName:string) {
     if (bloodied!==undefined || (m[1] && !["它","自身","其"].includes(m[1]) && !isOwner(m[1],ownerName))) return;
     bloodied = +m[2];
   }
-  if (bloodied===undefined || !Number.isSafeInteger(+header[2]) || bloodied>=+header[2] || !effects.length) return;
+  // “则为”可以扩大范围。“缩小/减至”和旧的正文缩小句仍须严格变小。
+  if (bloodied===undefined || !Number.isSafeInteger(+header[2]) || !Number.isSafeInteger(bloodied) ||
+      (bloodied>=+header[2] && !/^则?为$/.test(header[4])) || !effects.length) return;
   return {range:header[1],bloodied,text:effects.join("。")};
 }
 
@@ -332,10 +339,42 @@ function parseAuraClause(text:string,owner:string,raw:string) {
   return readClause(text,owner,raw);
 }
 
-/** 缺标题的分册仅从完整、单句的定值伤害认出灵气。这里不推断范围。 */
+/** 仅拆分能完整界定的独立分句。未知条件、例外或替代值不能截断后自动扣血。 */
+function compoundDamage(text:string,owner:string,raw:string):AuraSpec|undefined {
+  const rules:AuraRule[]=[];
+  const manualClauses:string[]=[];
+  let difficultFor:AuraSpec["difficultFor"];
+  for (const clause of text.split(/[。；;]/)) {
+    const terrain=/^(?:该|此)?灵气内的格子对(敌人|盟友)来说是困难地形$/.exec(clause);
+    if (terrain && !difficultFor) {
+      difficultFor=terrain[1]==="敌人" ? "enemy" : "ally";
+      continue;
+    }
+    if (/^每当该[^，,。]+受到[\u4e00-\u9fff]{1,3}伤害时[，,]其灵气解除直到该[^，,。]+下回合结束$/.test(clause)) {
+      manualClauses.push(clause);
+      continue;
+    }
+    const slide=/[，,]?(?:并且|且|并)(该[^，,。]+?滑移(?:它|该目标)(?:最多)?(?:[1-9]\d*|[一二两三四五六七八九十]+)格)$/.exec(clause);
+    const body=(slide ? clause.slice(0,slide.index) : clause).replace(/^(?:此外|另外)[，,]/,"");
+    const parsed=amountClause(body,owner,raw);
+    if (!Array.isArray(parsed) || parsed.length!==1) return;
+    const [rule]=parsed;
+    if (!rule.events.some(e=>e==="targetStart" || e==="targetEnd")) return;
+    if (rule.effect.kind!=="damage" && (slide || rule.effect.kind!=="heal")) return;
+    rules.push(rule);
+    if (slide) manualClauses.push(slide[1]);
+  }
+  const damage=rules.filter(r=>r.effect.kind==="damage");
+  if (damage.length!==1 || (!difficultFor && !manualClauses.length && rules.length===1)) return;
+  const additional=rules.filter(r=>r!==damage[0]);
+  return {...damage[0],additional,manualClauses,difficultFor};
+}
+
+/** 缺标题的分册也保留时点和数值。这里不推断范围。 */
 export function readDamageAura(raw:string,owner:string):AuraSpec|AuraReview|undefined {
   const text=raw.trim().replace(/^效果[:：]/,"").replace(/\s/g,"").replace(/[。.]$/,"");
-  if (!text.includes("灵气") || /[。；;]/.test(text)) return;
+  if (!text.includes("灵气")) return;
+  if (/[。；;]|滑移/.test(text)) return compoundDamage(text,owner,raw);
   const rules=parseAuraClause(text,owner,raw);
   if (!Array.isArray(rules))
     return rules && rules!=="manual" && rules.event==="attack" ? rules : undefined;
@@ -351,9 +390,16 @@ export function readAura(power: AttackOption, ownerName: string): AuraReading {
   const text = size && size.bloodied===power.bloodiedAuraRadius ? size.text :
     raw.replace(/^效果[:：]/,"").replace(/\s/g,"").replace(/[。.]$/,"");
   const manual = {mode:"manual", event:/进入/.test(text + (power.trigger ?? "")) ? "enter" : "ownerStart", raw} as const;
-  if (!/^灵气\s*[1-9]\d*$/.test(power.range) || (power.freq && power.freq !== power.range) ||
+  if ((power.freq && power.freq !== power.range) ||
       power.usageReview || power.roundLimit || power.triggerAction || power.trigger || power.attack != null ||
       /每轮|首次|可以(?!看见)|可选择/.test(text)) return manual;
+  // 缺半径时保留已读懂的规则，战场仍须有有效覆盖格才可触发。
+  if (!power.range && power.auraDamage) return readDamageAura(raw,ownerName) ?? manual;
+  if (!/^灵气\s*[1-9]\d*$/.test(power.range)) return manual;
+  if (/[。；;]|滑移/.test(text)) {
+    const compound=compoundDamage(text,ownerName,raw);
+    if (compound) return compound;
+  }
 
   const clauses = text.split(/[。；;](?!(?:若|如果)该(?:敌人|盟友|生物|目标)(?:处于)?重伤则)/);
   if (text.includes("重伤")) {

@@ -18,7 +18,7 @@ import {areaCells} from "./battle/manualAreas";
 import type { AttackOption, BattleActionKind, Combatant, ConditionKey, DamageType, FogLevel, MovePreview, ObjectTarget, OngoingDamage, TerrainTool, Zone, ZoneBuild } from "./types";
 import { ALL_CONDITIONS, CONDITION_LABEL, DAMAGE_TYPE_LABEL, isLineTool, TERRAIN_TOOLS } from "./types";
 import { aimTargetSpec, segmentRule } from "./battle/segmentTargets";
-import { isDead, planCharge, buildPath, validatePath, parseRange, centerOf, burstCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor } from "./engine";
+import { isDead, planCharge, buildPath, validatePath, parseRange, centerOf, burstCells, losBlocked, tokenDistance, effectiveMoveLimit, cellCostOf, pathMoveCost, closeBurstCells, parseTargetSpec, forcedMoveReach, wallValidate, isSummoned, summonerNameOf, sameTeam, terrainCostFor, difficultWithAuras } from "./engine";
 import { effectiveStatsOf, effectText, isRangeEffect } from "./battle/effectiveStats";
 import { StatValue } from "./battle/StatValue";
 import { toCanvas } from "html-to-image"; // 地图复制为 PNG：捕获 es-map 网格 div（临时去除 transform 后按真实尺寸渲染）
@@ -397,7 +397,7 @@ export default function MapGrid({ manualMode,cols, rows, mapBg, mapBgAlign, onOp
   /** 每格移动消耗（P0-10/P1-1）：困难地形/水域耗 2；飞行/游泳按移动模式减免 */
   const costFor = (cid: string): ((x: number, y: number) => number) => {
     const m = moverOf(cid);
-    return m ? terrainCostFor(m, difficult, water) : cellCostOf(difficult, water);
+    return m ? terrainCostFor(m,difficultWithAuras(m,difficult,combatants,cols,rows,obstacles),water) : cellCostOf(difficult, water);
   };
   /** 同名同阵营同体型棋子分组内的序号（规格 2.2.2：右下角标 1、2…，仅组内 ≥2 时标注） */
   const seqOf = useMemo(() => tokenNumbers(combatants), [combatants]);
