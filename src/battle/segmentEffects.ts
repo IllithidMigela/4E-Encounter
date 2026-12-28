@@ -4,6 +4,7 @@ import {matchesState} from "./hitState";
 import {normalizeDamageType} from "../engine";
 import {specsToApplyTarget} from "./triggers";
 import {removeFromPlay} from "./removal";
+import {grabAvailability} from "./monsterAttack";
 
 /** 在伤害后的副本上依次挂载已核准的段效果，同次提交保留攻击前的撤回快照。 */
 export function applySegmentEffects(targets:Pick<TargetResolution,"cid"|"hit"|"crit"|"segments"|"combatAdvantage">[],changed:Map<string,Combatant>,
@@ -40,6 +41,16 @@ export function applySegmentEffects(targets:Pick<TargetResolution,"cid"|"hit"|"c
       if (spec.ifState && (!original || !matchesState(spec.ifState,actor,original))) continue;
       const before=changed.get(t.cid)??original;
       if (!before) continue;
+      if (spec.grab?.guard) {
+        const state=grabAvailability(actor.cid,units,changed);
+        if (state!=="free") {
+          changed.set(t.cid,before);
+          const reason=state==="unknown" ? "缺少擒抱者信息，请 DM 核对" :
+            spec.grab.guard==="oneTarget" ? "已达到同时擒抱一个生物的上限" : "来源已擒抱生物";
+          notes.push({cid:t.cid,label:s.label,parts:[reason+"，未新增擒抱，其他命中效果照常结算"]});
+          continue;
+        }
+      }
       if (spec.kind==="removeFromPlay" && spec.removal && power) {
         const next=removeFromPlay(changed.get(actor.cid)??actor,before,power.key,spec.removal);
         if (next) {

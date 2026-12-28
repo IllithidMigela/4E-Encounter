@@ -107,6 +107,47 @@ function readGrab(text:string,owner:string,raw:string):EffectSpec[]|undefined {
   return test ? [ongoing(pair[1],{...test,negate:true}),ongoing(pair[4],test)] : [ongoing(pair[1])];
 }
 
+/** 主动擒抱只接受来源明确的整段命中。拉动仍由强制移动流程单独选格。 */
+function readActiveGrab(p:AttackOption,owner:string) {
+  if (!p.hit || !/擒抱(?:目标|它)/.test(p.hit) || p.attack===null || p.usageReview ||
+      p.multiRefs || p.multiHits || p.second || p.effect || p.miss || p.critExpr) return;
+  const raw=p.hit, hit=raw.replace(/\s/g,"").replace(/。$/,"");
+  const base=baseHit.exec(hit);
+  if (!base || (base[2] && !damageType(base[2])) || !parseDiceExpr(base[1])) return;
+  const [clause,limit,...other]=hit.slice(base[0].length).split("。");
+  const action=/^，且(?:若该([^，。；]+?)没有擒抱生物则它|该([^，。；]+?))(?:擒抱目标|拉动目标([1-9]\d*)格并擒抱它)(?:（挣脱DC([1-9]\d*)）)?$/.exec(clause);
+  const self=(name:string)=>!!name && owner.replace(/\s/g,"").includes(name);
+  if (!action || !self(action[1]??action[2]) || other.length) return;
+  const cap=limit && /^该(.+?)在?同一时间内只能擒抱(?:一|1)个生物$/.exec(limit);
+  if (limit && (!cap || !self(cap[1]))) return;
+  const grab:NonNullable<EffectSpec["grab"]>={};
+  if (action[1]) grab.guard="noGrab";
+  else if (cap) grab.guard="oneTarget";
+  if (action[4]) grab.escapeDC=Number(action[4]);
+  const specs:EffectSpec[]=[];
+  if (action[3]) {
+    p.forcedDist=Number(action[3]);
+    specs.push({kind:"pull",value:p.forcedDist,when:"hit",raw});
+  }
+  specs.push({kind:"condition",condition:"grabbed",when:"hit",onResolve:true,grab,raw});
+  p.effectSpecs=specs;
+
+  // 宣告前提与命中判断可能同时出现。额外的自动命中、形态或触发条件保留原文。
+  let header=p.effectText.split(/命中\s*[：:]/,1)[0].replace(/\s/g,"");
+  const free=/^前提：该(.+?)(?:必须)?没有擒抱生物。/.exec(header);
+  if (free && self(free[1])) {
+    (p.requirements??=[]).push({kind:"noGrab",name:"没有擒抱生物"});
+    header=header.slice(free[0].length);
+  }
+  const parsed=raw.split(/[。；]/).map(part=>part.trim());
+  const pending=(p.unparsed??[]).filter(s=>!parsed.includes(s));
+  if (!/^攻击：近战\d+（一个生物）\+\d+vs\.?(AC|强韧|反射|意志)$/.test(header))
+    pending.push("【需 DM 核对攻击前提、触发或命中条件】"+header);
+  p.unparsed=pending.length?pending:undefined;
+  p.coverage=pending.length || p.triggerAction || p.trigger || p.sustain?"partial":"fully";
+  return hit;
+}
+
 /** 前提、攻击栏、失手栏和独立效果必须各自读完。命中句也成功后才一起提交。 */
 function choiceContext(p:AttackOption,owner:string) {
   const prefix=p.effectText.split("命中")[0].replace(/\s/g,"");
@@ -217,6 +258,8 @@ function readMovementChoice(p:AttackOption,owner:string) {
 
 /** 整段匹配，先读攻击前的状态。作为前提的倒地、定身不写到目标。 */
 export function readDamageChoice(p:AttackOption,owner:string) {
+  const grab=readActiveGrab(p,owner);
+  if (grab) return grab;
   const movement=readMovementChoice(p,owner);
   if (movement) return movement;
   // 固定值没有骰式时，初读可能把整句标为手动。仅重试唯一未读的完整命中栏，

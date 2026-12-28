@@ -67,7 +67,7 @@ export function parseSegments(desc: string): {
   // 分段标记：需位于段首（前邻行首/句点/分号/括号后/空白），避免误伤「持续效果」这类正文中的词。
   // 注意使用捕获组顺序：长词在前，避免「第二次命中」被「命中」短路。
   // 「攻击：」为截断标记（攻击行已由攻击解析器单独处理，不并入任何效果段，防止「效果…攻击：…命中：」串段）。
-  const marker = /(?:^|[。；\n)）\s])(命中|第二次命中|次命中|未命中|失手|效果|维持|第二攻击|攻击)([^：:]*)[：:]/g;
+  const marker = /(?:^|[。；\n)）\s])(命中|第二次命中|次命中|未命中|失手|效果|次要维持(?=\s*[：:][^。；]*擒抱)|维持|第二攻击|攻击)([^：:]*)[：:]/g;
   const cuts: { at: number; start: number; key: string }[] = [];
   let m: RegExpExecArray | null;
   while ((m = marker.exec(desc)) !== null) {
@@ -1967,6 +1967,12 @@ export function parseCreature(entry: Entry): CombatantStats | null {
     reviewMonsterCoverage(power,power.attackRoll,matched ? power.effectText.replace(/\s/g,"") : choice);
     readRemoval(power,entry.name,CONDITION_ZH);
     reviewDamageText(power);
+    if (power.sustain?.includes("擒抱")) {
+      // 维持有独立动作费用和目标集合，不能在首次命中时施加伤害或治疗。
+      const label=power.effectText.match(/次要维持\s*[：:]/)?.[0]??"维持：";
+      (power.unparsed??=[]).push("【需 DM 核对维持动作、擒抱对象及后续效果】"+label+power.sustain);
+      if (power.coverage==="fully") power.coverage="partial";
+    }
   }
   const regen = cardRegeneration(stats.attacks);
   if (regen) stats.regeneration = regen;

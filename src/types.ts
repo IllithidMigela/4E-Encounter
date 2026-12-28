@@ -253,7 +253,12 @@ export interface EffectSpec {
   removal?: RemovalRule;
   form?:FormRule;
   /** 未写时限的擒抱保留至解除。共同豁免由 linkedCondition 所在的持续伤害负责。 */
-  grab?: {escapeDC?:number; expires?:{subject:"source"|"target";at:"start"|"end"}};
+  grab?: {
+    escapeDC?:number;
+    expires?:{subject:"source"|"target";at:"start"|"end"};
+    /** 仅约束本次新增擒抱。使用威能本身的前提另存 requirements。 */
+    guard?:"noGrab"|"oneTarget";
+  };
   /** 与本条持续伤害共掷一次豁免。 */
   linkedCondition?: ConditionKey;
   failures?: SaveFailure[];

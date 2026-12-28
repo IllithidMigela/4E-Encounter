@@ -6,18 +6,31 @@ import {planAttack,validCount} from "../attackPlan";
 import {currentForm} from "./form";
 import {isObjectCid,type AttackOption,type Combatant,type TargetResolution} from "../types";
 
+/** 按实例检查擒抱，命中时以同次结算已写入的副本为准。来源缺失不能当成空手。 */
+export function grabAvailability(sourceId:string|undefined,units?:Combatant[],changed?:ReadonlyMap<string,Combatant>) {
+  if (!sourceId || !units) return "unknown";
+  let unknown=false;
+  for (const unit of units) {
+    const current=changed?.get(unit.cid)??unit;
+    if (!current.conditions.includes("grabbed")) continue;
+    const meta=current.condUntil?.grabbed;
+    for (const entry of [meta,...meta?.parallel??[]]) {
+      if (entry?.appliedBy===sourceId) return "occupied";
+      if (!entry?.appliedBy) unknown=true;
+    }
+  }
+  return unknown?"unknown":"free";
+}
+
 /** 未记录的事实由 DM 核实。不能从同名攻击推断持有装备或当前形态。 */
 export function checkRequirements(actor:Pick<Combatant,"equippedItems"|"currentForm"|"effects"> & {cid?:string},power:AttackOption,units?:Combatant[]) {
   const unknown:string[]=[],unmet:string[]=[];
   const form=currentForm(actor);
   for (const req of power.requirements??[]) {
     if (req.kind==="noGrab") {
-      const holders=units?.filter(c=>c.conditions.includes("grabbed")).flatMap(c=>{
-        const meta=c.condUntil?.grabbed;
-        return [meta?.appliedBy,...(meta?.parallel??[]).map(d=>d.appliedBy)];
-      });
-      if (actor.cid && holders?.includes(actor.cid)) unmet.push(req.name);
-      else if (!actor.cid || !holders || holders.some(id=>!id)) unknown.push(req.name);
+      const state=grabAvailability(actor.cid,units);
+      if (state==="occupied") unmet.push(req.name);
+      else if (state==="unknown") unknown.push(req.name);
       continue;
     }
     const gear=req.kind==="equipment";

@@ -4504,7 +4504,9 @@ export default function App() {
     // 阶段 0 重构：效果段拆分由纯函数算出（battle/resolve.splitAttackSpecs）
     const { hitSpecs, missSpecs, fmSpecs } = splitAttackSpecs((r.attack.effectSpecs ?? []).filter(s=>!s.onResolve));
     if (fmSpecs.length > 0 && hitCids.length > 0) {
-      setEffectMove({ attackerId: attacker.cid, attack: r.attack, moved: [], mover: null, hitOnly: hitCids, origPts: {} });
+      // 移动后的确认只接收尚未提交的命中效果，避免再挂一次擒抱或绕过上限。
+      const attack=r.attack.monsterSource ? {...r.attack,effectSpecs:hitSpecs} : r.attack;
+      setEffectMove({ attackerId: attacker.cid, attack, moved: [], mover: null, hitOnly: hitCids, origPts: {} });
     } else if (hitCids.length > 0 && hitSpecs.length > 0) {
       afterResolveApplyEffects(attacker, r.attack, hitCids, hitSpecs);
     }
