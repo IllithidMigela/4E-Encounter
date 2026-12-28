@@ -175,11 +175,13 @@ export interface OngoingDamage {
  * 威能效果语义化（第 2 层）：短语模式 → 可执行效果。
  * 每个词映射到模拟器的表现与结算；解析不出的标 kind="manual"（DM 裁决），绝不静默丢失。
  */
+export type HitState = { subject:"source"|"target"; condition:ConditionKey|"bloodied"; negate?:boolean };
 export type Prohibition = "concealment" | "shift" | "stand" | "teleport";
 
 export interface EffectSpec {
   /** 随攻击结果提交，和伤害共用撤回记录。 */
   onResolve?: boolean;
+  ifState?: HitState;
   critical?: boolean;
   prohibit?: Prohibition;
   sourceOnly?: boolean;
@@ -429,6 +431,7 @@ export interface AttackOption {
   critExpr?: string;
   rollCritical?: boolean;
   criticalFrom?: number;
+  damageReplacement?: { ifState:HitState; expr:string };
   /** 命中效果/特性说明（整段原文，用于展示与效果型威能） */
   effectText: string;
   /** 频率（随意/每回合一次/遭遇/灵气；来自威能名后的 ✦ 标注） */

@@ -69,6 +69,7 @@ try {
           }
           rolls=await page.locator('.es-settle-row').allInnerTexts()
           await apply.click()
+          if(power==='镰爪')await click('取消此条') // 不发动独立的弹跳步反应
           await apply.waitFor({state:'hidden'})
         }
         const after=await snapshot()
@@ -88,6 +89,15 @@ try {
       throw e
     } finally {await page.close()}
   }
+  const prone=(_,t)=>{t.conditions=['prone']}
+  await run('MM2','镰爪龙兽','镰爪',16,(_,t)=>{
+    assert(t.hp>=87 && t.hp<=94 && t.conditions.includes('prone') && !t.ongoingDamage?.length)
+  })
+  await run('MM2','镰爪龙兽','镰爪',16,(_,t)=>{
+    assert(t.hp>=79 && t.hp<=93 && t.ongoingDamage[0].value===5)
+  },prone)
+  await run('MM','鲨蜥兽','啮咬',20,(_,t)=>assert.equal(t.hp,63),prone)
+  await run('MM3','暗王蛙','啮咬',20,(_,t)=>assert.equal(t.hp,83),a=>{a.hp=50})
   const large=(_,t)=>{t.hp=t.maxHp=200}
   await run('MM','巴洛炎魔','闪电剑（闪电，武器）',20,(_,t)=>assert(t.hp>=99 && t.hp<=126),large)
   await run('MM','霜巨人','冰巨斧（寒冷，武器）',20,(_,t)=>assert(t.hp>=121 && t.hp<=161),large)

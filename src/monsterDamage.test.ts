@@ -4,6 +4,9 @@ import {parseCreature,type Entry} from "./monsterParse";
 import {damageRoll} from "./attackDamagePreview";
 import {parseDiceExpr} from "./dice";
 import {RollHistory} from "./rollHistory";
+import {hitExpression} from "./battle/hitState";
+import {applySegmentEffects} from "./battle/segmentEffects";
+import type {Combatant, TargetResolution} from "./types";
 import {recoverAttack} from "./rollBranches";
 
 const entries:(Entry & {books?:string[]})[]=JSON.parse(readFileSync("public/data/creature.json","utf8"));
@@ -46,6 +49,40 @@ it.each([
   const replay=recoverAttack(rolls.history());
   expect(damageRoll(p,true,e=>replay.read(key,e))).toEqual(result);
   expect(damageRoll(p,false,e=>rolls.read("base",e)).expr).toBe(p.damageExpr);
+});
+function fighter(cid:string) {
+  return {cid,name:cid,hp:100,bloodied:50,conditions:[]} as unknown as Combatant;
+}
+function strike(p:ReturnType<typeof original>,a:Combatant,t:Combatant) {
+  expect(p.coverage).toBe("fully");
+  const expr=hitExpression(p,a,t);
+  const changed=new Map<string,Combatant>();
+  applySegmentEffects([{cid:t.cid,hit:true} as TargetResolution],changed,[t],a,a.cid,p);
+  return {expr,target:changed.get(t.cid)??t};
+}
+
+it("镰爪检查命中前的倒地，普通命中击倒，替换命中只附持续伤害",()=>{
+  const p=original("MM2","镰爪龙兽","镰爪");
+  const a=fighter("a"), t=fighter("t");
+  const first=strike(p,a,t);
+  expect(first.expr).toBe("1d8+5");
+  expect(first.target.conditions).toEqual(["prone"]);
+  expect(first.target.ongoingDamage).toBeUndefined();
+  const second=strike(p,a,first.target);
+  expect(second.expr).toBe("2d8+5");
+  expect(second.target.ongoingDamage).toEqual([{value:5,saveOn:"end"}]);
+  expect(t.conditions).toEqual([]);
+});
+it("重伤来源、目标和持续数值分别判断，替换不会叠加",()=>{
+  const a=fighter("a"), t=fighter("t");
+  const bite=original("MM","血魔龙兽","啮咬");
+  const claw=original("MM2","血鹰","爪抓");
+  expect(strike(claw,a,t).target.ongoingDamage?.[0].value).toBe(2);
+  a.hp=50;
+  expect(strike(bite,a,t).expr).toBe("1d10+5");
+  expect(strike(claw,a,t).target.ongoingDamage).toEqual([{value:5,saveOn:"end"}]);
+  t.hp=50;
+  expect(strike(bite,a,t).expr).toBe("1d10+10");
 });
 it("重击范围、附加伤害和歧义保留边界",()=>{
   expect(original("MM","巴洛炎魔","枭首斩（闪电，武器）").criticalFrom).toBe(15);

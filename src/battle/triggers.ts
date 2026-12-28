@@ -3,6 +3,7 @@
 // 约定：全部纯函数、不突变入参；骰子经参数注入（d20 返回 1..20，damage 返回掷骰点数）。
 // 复用 engine 的 reachCells/closeBurstCells/affectedIn/centerOf/parseRange/computeDamage/threatCells/threatReachOf
 // 与 resolve 的 applyEffectToCombatant。
+import {hitExpression} from "./hitState";
 import type { AttackOption, BattlePhase, Combatant, ConditionKey, EffectApplyTarget, EffectSpec, Zone } from "../types";
 import {
   affectedIn,
@@ -250,7 +251,7 @@ export function settleOABatch(
     const hit = natural || (!fumble && total >= defense);
     const crit = hit && d20 >= (p.power.criticalFrom??20);
     // 伤害：重击取最大；无伤害表达式 → 仍按注入点数（DM 手填）
-    const expr = p.power.damageExpr.trim();
+    const expr = hitExpression(p.power,enemy,target).trim();
     const exprValid = !!expr && !!parseDiceExpr(expr);
     const rolled = !hit ? 0 : crit && exprValid
       ? p.power.rollCritical && p.power.critExpr ? roll.damage(p.power.critExpr) : maxDamage(p.power.critExpr || expr)

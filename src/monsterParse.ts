@@ -10,6 +10,7 @@ import { bindSegmentOptions } from "./monsterSegments.ts";
 import { plainReference, repeatedHit } from "./monsterReference.ts";
 import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
 import { bindAttackResponses } from "./battle/readAttackResponse.ts";
+import { readDamageChoice } from "./monsterChoice.ts";
 import { readCritical } from "./monsterDamage.ts";
 import { readDirections } from "./monsterDirection.ts";
 import { reviewMonsterCoverage } from "./monsterCoverage.ts";
@@ -1903,7 +1904,10 @@ export function parseCreature(entry: Entry): CombatantStats | null {
   }
   bindMovingAttacks(stats.attacks,entry.name,entry.sourceText,CONDITION_ZH);
   bindAttackResponses(stats.attacks,entry.name,html);
-  for (const power of stats.attacks) reviewMonsterCoverage(power);
+  for (const power of stats.attacks) {
+    const choice=readDamageChoice(power,entry.name);
+    reviewMonsterCoverage(power,undefined,choice);
+  }
   const regen = cardRegeneration(stats.attacks);
   if (regen) stats.regeneration = regen;
   fixCreatureXP(stats);

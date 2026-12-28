@@ -110,7 +110,7 @@ const patterns: Pattern[] = [
 ];
 
 /** 只复核已经声明完整的资源，保留原来的执行字段、原文间距和裁决记录。 */
-export function reviewMonsterCoverage(power: AttackOption, roll?: RollChoice) {
+export function reviewMonsterCoverage(power: AttackOption, roll?: RollChoice, matched?:string) {
   if (power.coverage !== "fully") return;
   const raw = power.effectText;
   const text = raw.replace(/\s/g, "");
@@ -118,6 +118,7 @@ export function reviewMonsterCoverage(power: AttackOption, roll?: RollChoice) {
   for (const rule of patterns) {
     for (const m of text.matchAll(rule.match)) {
       if (!rule.missing(power, m, roll)) continue;
+      if (rule.name==="条件替换伤害" && matched && matched.includes(m[0])) continue;
       offsets ??= Array.from(raw.matchAll(/\S/g), char => char.index);
       const fragment = raw.slice(offsets[m.index], offsets[m.index + m[0].length - 1] + 1);
       power.coverage = "partial";

@@ -1,5 +1,6 @@
 import ManualAttack,{ResponseList,tokenName} from "./battle/ManualAttack";
 import {loadPowers,responseOptions,responseUnavailable,type PowerBook,type ResponsePick} from "./battle/manualResponses";
+import {hitExpression} from "./battle/hitState";
 import {damagePackets,sumDamage} from "./battle/damagePackets";
 import { damageRoll, type DamagePreview, referencedPlan, withSegmentDamage, submittedParts } from "./attackDamagePreview";
 import {assignedSlots, segmentDice, splitSlots, planAttack, type PlannedAttack, type SegStats} from "./attackPlan";
@@ -515,7 +516,10 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
           if (!sg.hit && !halfOnMiss) continue;
           const expr = segPlan[sg.n - 1]?.damageExpr ?? text;
           if (!expr) continue;
-          byT[t.cid][sg.n-1] = damageRoll(segPlan[sg.n-1],sg.crit,
+          const plan=segPlan[sg.n-1];
+          const target=targets.find(c=>c.cid===t.cid)!;
+          const damageExpr=sg.hit && text===workingAttack.damageExpr ? hitExpression(plan,attacker,target) : expr;
+          byT[t.cid][sg.n-1] = damageRoll({...plan,damageExpr},sg.crit,
             value=>book.read(rollKey(t.cid,sg.crit,sg.n),value));
         }
       }
@@ -526,7 +530,9 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
     const byTarget:Record<string,DmgRoll>={};
     let shared:DmgRoll|null=null;
     for (const t of damageTargets) {
-      const roll=damageRoll({...workingAttack,damageExpr:text},t.crit,
+      const target=targets.find(c=>c.cid===t.cid)!;
+      const damageExpr=t.hit && text===workingAttack.damageExpr ? hitExpression(workingAttack,attacker,target) : text;
+      const roll=damageRoll({...workingAttack,damageExpr},t.crit,
         value=>book.read(rollKey(t.cid,t.crit),value));
       if (independentDmg || t.crit) byTarget[t.cid]=roll;
       else shared=roll;
@@ -930,6 +936,9 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
               const stats=byTarget.find(x=>x.cid===t.cid)!.stats;
               const effectAtkMod=stats.attack.delta;
               const shared = !independentDmg;
+              const resolvedExpr=t.hit && text===workingAttack.damageExpr &&
+                (t.crit && workingAttack.rollCritical ? workingAttack.critExpr :
+                  workingAttack.damageReplacement && hitExpression(workingAttack,attacker,targets.find(c=>c.cid===t.cid)!));
               const dmg = dmgResults[t.cid] ?? 0;
               const missLabel = dmg > 0 && targets.find(c => c.cid === t.cid)?.tier !== "杂兵" ? "未命中（半伤）" : "未命中";
               return (
@@ -937,6 +946,7 @@ function AttackPanel({ prior,replay,switchReplay,responses,review, segmentTarget
                   <div className="es-settle-row-line" onClick={() => setRowEdit(rowEdit === t.cid ? null : t.cid)}>
                     <span className="es-settle-row-name">{t.name}</span>
                     {t.segments && <span className="es-settle-multi">×{t.segments.length}</span>}
+                    {!attacker.rosterHidden && resolvedExpr && <span className="es-settle-shared">{resolvedExpr}</span>}
                     {shared && !t.segments && <span className="es-settle-shared">共享</span>}
                     {t.segments ? (
                       <>

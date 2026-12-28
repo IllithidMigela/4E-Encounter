@@ -9,6 +9,7 @@ export interface SegStats {
   critExpr?: string;
   rollCritical?: boolean;
   criticalFrom?: number;
+  damageReplacement?: AttackOption["damageReplacement"];
   damageType?: string;
   effectSpecs?: AttackOption["effectSpecs"];
 }
@@ -83,7 +84,7 @@ export function planAttack(attack:AttackOption, attacks:AttackOption[], targets:
     if (found.range !== first.range) sameRange = false;
     for(let i=0; i<ref.count; i++) segRefs.push({
       label:found.name, attackBonus:found.attack!, defense:found.defense,
-      damageExpr:found.damageExpr, critExpr:found.critExpr, rollCritical:found.rollCritical, criticalFrom:found.criticalFrom,
+      damageExpr:found.damageExpr, critExpr:found.critExpr, rollCritical:found.rollCritical, criticalFrom:found.criticalFrom, damageReplacement:found.damageReplacement,
       damageType:found.damageType, effectSpecs:found.effectSpecs
     });
   }
