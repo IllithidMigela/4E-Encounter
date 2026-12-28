@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { parseCreature, type Entry } from "../monsterParse";
 import type { AttackOption, Combatant, UndoUnit } from "../types";
 import { initialSelection, playerData } from "./playerRoster";
-import { syncBloodied, dealDamage, defModOf, effectiveMoveLimit } from "../engine";
+import { syncBloodied, dealDamage, heal, defModOf, effectModifier, effectiveMoveLimit } from "../engine";
 import { attackAdjustmentsOf, attackModOf } from "./conditionRules";
 import { applyEffectToCombatant, resolveCombatantHitDamagesWithFlow } from "./resolve";
 import { readAura } from "./auraSpec";
@@ -21,7 +21,7 @@ function card(source: "MM"|"MM2"|"MM3", id: string, raw: string) {
   const parsed = parseCreature(entry)!;
   const power = parsed.attacks.find(p=>p.kind==="aura" && p.effectText===raw);
   if (!power) throw Error("没有保留灵气原文 "+id);
-  return {name:entry.name,power};
+  return {name:entry.name,power,entry};
 }
 const pit = card("MM","深狱炼魔 Pit Fiend","任何进入或在该灵气内开始回合的敌人将受到 15 点火焰伤害。");
 const ghoul = card("MM","深渊食尸鬼 Abyssal Ghoul","敌人在该灵气内时所有防御受到-2减值。");
@@ -224,6 +224,72 @@ function holderOf({name,power}:ReturnType<typeof card>) {
   return {...owner(power),name};
 }
 const view = (h:Combatant,t:Combatant)=>auraCheckView([h,t],12,12,new Set())[1];
+
+describe("重伤半径 · 白名单原文的改写测试，不作为原卡回流证据",()=>{
+  const far = token("外圈",7,"blue");
+  const edge = token("边界",4,"blue");
+  function edited(range:string,body:string) {
+    const stats=parseCreature({...ghoul.entry,sourceText:
+      '<div>生命值 40；重伤 13</div><div class="bold bg-power">测试 ✦ '+range+
+      '</div><div class="description">'+body+'</div>'})!;
+    return {...owner(...stats.attacks),name:stats.name,bloodied:stats.bloodied};
+  }
+  it("按卡面阈值缩放，撤回、治疗、杂兵和重载均不沿用旧投影",()=>{
+    const h=edited("灵气 5（重伤时为灵气 2）",ghoul.power.effectText);
+    expect(h.attacks[0]).toMatchObject({range:"灵气 5",bloodiedAuraRadius:2,coverage:"fully"});
+    const ac=(source:Combatant,t=far)=>defModOf(view(source,t),"ac");
+    expect(ac(h)).toBe(-2);
+    dealDamage(h,26);
+    expect(ac(h)).toBe(-2);
+    const undo=step([h,far],h.cid);
+    const previous=view(h,far);
+    dealDamage(h,1);
+    expect(ac(h,previous)).toBe(0);
+    expect(ac(h,edge)).toBe(-2);
+    expect(ac(undo([h,far])[0])).toBe(-2);
+    expect(ac({...h,tier:"杂兵"})).toBe(-2);
+    expect(ac(JSON.parse(JSON.stringify(h)))).toBe(0);
+    heal(h,1);
+    expect(ac(h)).toBe(-2);
+  });
+  it("正文独立句控制进入与回合开始，已施加的限时状态继续计时",()=>{
+    const body="当该"+ghoul.name+"重伤时，该灵气缩小至 2 格。"+
+      "任何进入或在该灵气内开始回合的敌人迟缓直到其下回合结束。";
+    const h=edited("灵气 6",body);
+    expect(h.attacks[0]).toMatchObject({bloodiedAuraRadius:2,effectText:body,coverage:"fully"});
+    const [hit]=phase(h,far,"turnStart");
+    const slowed=applyEffectToCombatant(far,hit.auraEffect!);
+    expect(enter(h,far,10,7)).toHaveLength(1);
+    h.hp=13; // 回合开始读当前生命，即使旧档缺少重伤标签。
+    expect(phase(h,far,"turnStart")).toEqual([]);
+    expect(phase(h,edge,"turnStart")).toHaveLength(1);
+    expect(enter(h,far,10,7)).toEqual([]);
+    expect(enter(h,edge,5,4)).toHaveLength(1);
+    const stillSlowed=tickNotes(view(h,slowed),far.cid,"end");
+    expect(stillSlowed.conditions).toContain("slowed");
+    expect(tickNotes(stillSlowed,far.cid,"end").conditions).not.toContain("slowed");
+    heal(h,1);
+    expect(phase(h,far,"turnStart")).toHaveLength(1);
+  });
+  it("换为盟友伤害骰修正，独立距离筛选也使用当前半径",()=>{
+    const h=edited("灵气 4","该灵气内的所有盟友的伤害骰获得+2加值。重伤时灵气范围减为1格。");
+    const t=token("盟友",6,"red");
+    expect(h.attacks[0]).toMatchObject({coverage:"fully",statRule:{aura:true},bloodiedAuraRadius:1});
+    const undo=step([h,t],h.cid);
+    const damage=(source:Combatant)=>effectModifier(view(source,t),"damage");
+    expect(damage(h)).toBe(2);
+    dealDamage(h,27);
+    expect(damage(h)).toBe(0);
+    expect(damage(undo([h,t])[0])).toBe(2);
+  });
+  it.each(["在其再下一个回合开始时，该成年地震龙进行下述攻击。震地灵气恢复为原来的状态和大小（灵气 1）",
+    "目标重伤时灵气缩小至2格","重伤时灵气缩小至6格","重伤时灵气减为2格。重伤时灵气减为3格"])("不推断半径：%s",raw=>{
+    const p=edited("灵气 5",ghoul.power.effectText+raw+"。").attacks[0];
+    expect(p.bloodiedAuraRadius).toBeUndefined();
+    expect(p.coverage).not.toBe("fully");
+  });
+});
+
 const away = (t:Combatant)=>({...t,pos:{x:10,y:2}});
 const adjust = (attacker:Combatant,target:Combatant)=>
   attackAdjustmentsOf({attacker,targets:[target],rangeType:"melee"}).total;

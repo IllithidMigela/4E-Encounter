@@ -42,6 +42,27 @@ function isOwner(word: string, ownerName: string) {
     [name, name.split(/[（(【\[]/)[0]].some(n => n && (subject === "该"+n || subject === n));
 }
 
+/** 只接收标题括注或独立的持有者重伤规则。保留原文，剩余效果仍须整句判读。 */
+export function readAuraSize(range:string, raw:string, ownerName:string) {
+  if (!range.includes("重伤") && !raw.includes("重伤")) return;
+  const header = /^(灵气\s*([1-9]\d*))(?:\s*[（(]\s*重伤时\s*(?:则?为|缩小为|缩小至|减至|减为)?\s*(?:灵气)?\s*([1-9]\d*)\s*格?\s*[）)])?$/.exec(range);
+  if (!header) return;
+  const clauses = raw.replace(/\s/g,"").replace(/^效果[:：]/,"").replace(/[。.]$/,"").split(/[。；;]/);
+  let bloodied = header[3] ? +header[3] : undefined;
+  const effects:string[] = [];
+  for (const clause of clauses) {
+    const m = /^(?:当|在)?(.*?)(?:处于)?重伤(?:时|期间)[，,]?(?:(?:该|此)?灵气(?:的?(?:范围|半径|大小))?(?:缩小为|缩小至|减至|减为|变为|降至|为)(?:灵气)?|(?:则?为|缩小为|缩小至)?灵气)([1-9]\d*)格?$/.exec(clause);
+    if (!m) {
+      effects.push(clause);
+      continue;
+    }
+    if (bloodied!==undefined || (m[1] && !["它","自身","其"].includes(m[1]) && !isOwner(m[1],ownerName))) return;
+    bloodied = +m[2];
+  }
+  if (bloodied===undefined || !Number.isSafeInteger(+header[2]) || bloodied>=+header[2] || !effects.length) return;
+  return {range:header[1],bloodied,text:effects.join("。")};
+}
+
 function readStatus(text:string, passive:boolean, who:string, ownerName:string): AuraStatus | undefined {
   const timed = /^(.+?)[，,]?(?:直到|至)(.+?)(?:的)?下一?回合(开始|结束|终止)$/.exec(text);
   if (passive === !!timed) return;
@@ -195,7 +216,9 @@ function readClause(text: string, ownerName: string, raw: string): AuraRule[] | 
 /** 整项匹配。不得从一个可识别的数字或旧的描述性 buff 推测余下的限制。 */
 export function readAura(power: AttackOption, ownerName: string): AuraReading {
   const raw = power.effectText?.trim() ?? "";
-  const text = raw.replace(/^效果[:：]/,"").replace(/\s/g,"").replace(/[。.]$/,"");
+  const size = power.bloodiedAuraRadius!=null && readAuraSize(power.range,raw,ownerName);
+  const text = size && size.bloodied===power.bloodiedAuraRadius ? size.text :
+    raw.replace(/^效果[:：]/,"").replace(/\s/g,"").replace(/[。.]$/,"");
   const manual = {mode:"manual", event:/进入/.test(text + (power.trigger ?? "")) ? "enter" : "ownerStart", raw} as const;
   if (!/^灵气\s*[1-9]\d*$/.test(power.range) || (power.freq && power.freq !== power.range) ||
       power.usageReview || power.roundLimit || power.triggerAction || power.trigger || power.attack != null ||

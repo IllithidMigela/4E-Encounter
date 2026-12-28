@@ -353,6 +353,14 @@ export function auraRadius(range: string): number | null {
   return m ? parseInt(m[1], 10) : null;
 }
 
+/** 按当前生命派生，不改写卡面半径。受伤、治疗、撤回及回合开始共用同一判据。 */
+export function currentAuraRadius(holder: Combatant, power: AttackOption): number | null {
+  const normal = auraRadius(power.range);
+  const radius = power.bloodiedAuraRadius;
+  return normal !== null && holder.kind === "monster" && power.kind === "aura" &&
+    radius != null && Number.isSafeInteger(radius) && radius > 0 && isBloodied(holder) ? radius : normal;
+}
+
 /** 传入占地左上角和边长，存在任一条畅通线即可。 */
 export function losBlocked(a: Point, b: Point, walls: ReadonlySet<string>, sizeA=1, sizeB=1): boolean {
   return !effectLine(a,b,walls,sizeA,sizeB);

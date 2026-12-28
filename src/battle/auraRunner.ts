@@ -1,5 +1,5 @@
 import { isBloodied } from "../core/rules/hp";
-import { addOngoingDamage, applyAuraCondition, dealDamage, heal, affectedIn, auraRadius, closeBurstCells, fmtMod, isDead, losBlocked, sameTeam, type Point, type DamageOpts } from "../engine";
+import { addOngoingDamage, applyAuraCondition, dealDamage, heal, affectedIn, auraRadius, currentAuraRadius, closeBurstCells, fmtMod, isDead, losBlocked, sameTeam, type Point, type DamageOpts } from "../engine";
 import { DEFENSE_LABEL, type AttackOption, type BattlePhase, type Combatant, type EffectApplyTarget, type EffectSpec, type PhaseTriggerHit } from "../types";
 import { auraRules, matchesAuraCondition, readAura, type AuraSpec } from "./auraSpec";
 import { auraStatusTarget, withAuraEffects } from "./auraStatus";
@@ -17,7 +17,7 @@ export function auraCellsOf(
   rows: number,
   blocked?: Set<string>,
 ): Set<string> {
-  const r = auraRadius(power.range);
+  const r = currentAuraRadius(holder,power);
   if (r === null || !holder.pos) return new Set();
   const cells = closeBurstCells(holder.pos, holder.size, r, cols, rows);
   if (!blocked || blocked.size === 0) return cells;

@@ -5,7 +5,7 @@
 import type { AttackKind, AttackOption, CombatantStats, ConditionKey, DefenseKey, EffectSpec, TurnEffect, TurnResponse } from "./types.ts";
 import { readMonsterForm } from "./monsterForm.ts";
 import { DAMAGE_TYPE_ZH } from "./types.ts";
-import { readAura } from "./battle/auraSpec.ts";
+import { readAura, readAuraSize } from "./battle/auraSpec.ts";
 import { completeAuraRange, readStatRule, type AuraReference } from "./battle/statRules.ts";
 import { bindSegmentOptions } from "./monsterSegments.ts";
 import { plainReference, repeatedHit } from "./monsterReference.ts";
@@ -1335,7 +1335,16 @@ function fixedOpportunityReach(text:string, owner:string) {
 function readFixedTrait(opt: AttackOption, header: string, owner: string) {
   if (opt.trigger || opt.triggerAction || opt.usageReview || opt.roundLimit ||
       opt.attack !== null || opt.attackVar || opt.multiRefs) return;
-  const text = opt.effectText.trim();
+  let text = opt.effectText.trim();
+  if (opt.kind==="aura" && opt.freq===opt.range && header.endsWith(opt.range)) {
+    const size=readAuraSize(opt.range,text,owner);
+    if (size) {
+      header=header.slice(0,-opt.range.length)+size.range;
+      opt.freq=opt.range=size.range;
+      opt.bloodiedAuraRadius=size.bloodied;
+      text=size.text;
+    }
+  }
   if (opt.kind==="trait" || opt.kind==="aura") {
     const aura=opt.kind==="aura";
     if (aura ? !/^[^（(✦]+✦\s*灵气\s*\d+$/.test(header) : opt.freq || header!==opt.name || /[（(✦]/.test(header)) return;

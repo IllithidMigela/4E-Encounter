@@ -1,5 +1,5 @@
 import { isBloodied } from "../core/rules/hp";
-import { losBlocked, sameTeam, tokenDistance } from "../engine";
+import { currentAuraRadius, losBlocked, sameTeam, tokenDistance } from "../engine";
 import { CONDITION_LABEL, isObjectCid, type ActiveEffect, type Combatant } from "../types";
 import type { CreatureFilter, Selector, StatCheck, StatRule } from "./statRules";
 
@@ -121,8 +121,10 @@ export function projectModifiers(combatants:Combatant[], blocked:Set<string>, fa
       if (env===false) continue;
       const count=quantity(field,owner,rule);
       if (count===0) continue;
-      for (const c of rule.target.relation==="self" ? [owner] : combatants) {
-        const eligible=all(matches(field,owner,c,rule.target),env ?? environment!,typeof count==="string" ? count : true);
+      const selector=rule.aura && power.bloodiedAuraRadius!=null && typeof rule.target.distance==="number"
+        ? {...rule.target,distance:currentAuraRadius(owner,power) ?? rule.target.distance} : rule.target;
+      for (const c of selector.relation==="self" ? [owner] : combatants) {
+        const eligible=all(matches(field,owner,c,selector),env ?? environment!,typeof count==="string" ? count : true);
         if (!eligible) continue;
         const source=owner.name+"【"+power.name+"】";
         const effect=checkModifier({
