@@ -8,7 +8,7 @@ import { DAMAGE_TYPE_ZH } from "./types.ts";
 import { readAura, readAuraSize } from "./battle/auraSpec.ts";
 import { completeAuraRange, readStatRule, type AuraReference } from "./battle/statRules.ts";
 import { bindSegmentOptions } from "./monsterSegments.ts";
-import { plainReference, repeatedHit } from "./monsterReference.ts";
+import { bindReferences, readReferences } from "./monsterReference.ts";
 import { bindMovingAttacks } from "./battle/readMovingAttack.ts";
 import { bindAttackResponses } from "./battle/readAttackResponse.ts";
 import { readCombinedDamage, readDamageChoice } from "./monsterChoice.ts";
@@ -164,15 +164,7 @@ function fmtSign(v: number): string {
   return v > 0 ? `+${v}` : String(v);
 }
 
-/**
- * 效果语义化：把一段威能正文（命中/效果/未命中等）按句拆解，逐句匹配可执行效果短语模式。
- * 规则：
- * - 每个词都要知道怎么在模拟器里结算；匹配不出任何模式 → 标 manual（DM 裁决），绝不静默丢失。
- * - 豁免终止识别：（豁免终止）/（豁免终止所有）/（豁免终止两者）→ saveOn "end"。
- * 返回 EffectSpec 列表 + 是否全部解析。
- */
-export function parsePowerEffects(text: string): { specs: EffectSpec[]; allParsed: boolean } {
-  const specs: EffectSpec[] = [];
+function effectSentences(text: string) {
   // 按 。；； 切句，保留「（豁免终止）」不拆开；纯伤害描述句返回空数组（伤害由 damageExpr 结算）
   // 批 5：括号内容整体保护（「目标被支配（豁免终止；目标在此豁免骰上受到-4减值）」内分号不切句），切句后还原。
   const guards: string[] = [];
@@ -181,8 +173,13 @@ export function parsePowerEffects(text: string): { specs: EffectSpec[]; allParse
     return `\u0000${guards.length - 1}\u0000`;
   });
   const restore = (s: string) => s.replace(/\u0000(\d+)\u0000/g, (_, i) => guards[+i] ?? "");
-  const sentences = masked.split(/[。；;]/).map((s) => s.trim()).filter(Boolean).map(restore);
-  for (const raw of sentences) {
+  return masked.split(/[。；;]/).map((s) => s.trim()).filter(Boolean).map(restore);
+}
+
+/** 按句匹配可执行效果，未识别的句子标 manual 交 DM 裁决。 */
+export function parsePowerEffects(text: string): { specs: EffectSpec[]; allParsed: boolean } {
+  const specs: EffectSpec[] = [];
+  for (const raw of effectSentences(text)) {
     const found = matchEffectSentence(raw);
     for (const spec of found) specs.push(spec);
   }
@@ -200,7 +197,7 @@ export function timedEffects(text: string, when?: "hit" | "miss", sourceName?: s
   return parsePowerEffects(text).specs.map(spec => {
     if (when) spec.when ??= when;
     // DUR-01：只认紧随本状态、明确指向来源的期限。怪物名称取自原卡而非棋子显示名。
-    if (spec.when === "hit" && spec.kind === "condition" && !spec.saveOn && !/如果|若|除非|否则/.test(spec.raw)) {
+    if (spec.when === "hit" && (spec.kind === "condition" || spec.kind === "prone") && !spec.saveOn && !/如果|若|除非|否则/.test(spec.raw)) {
       const clause = spec.raw.replace(/\s/g, "").match(/目标(?:获得|被)?([^，,。；]+?)直到(.+?)的?下一?回合结束$/);
       if (clause && CONDITION_ZH[clause[1]] === spec.condition &&
           (clause[2] === "你" || (sourceName && clause[2] === "该" + sourceName.replace(/\s/g, "")))) {
@@ -316,13 +313,19 @@ export function matchEffectSentence(sentence: string): EffectSpec[] {
     // 目标获得状态 / 目标被状态 / 目标状态直到… / 目标状态（豁免终止）
     const re = new RegExp(`(?:目标|一个[^，。；]{0,6}?|其)(?:获得|被)?${zh}(?:直到[^，。；]*)?`);
     if (re.test(s)) {
-      specs.push({ kind: "condition", raw: s, condition: key, ...(saveOn ? { saveOn } : {}) });
+      // 专用状态（击倒、标记）和同义词只记一次，保留专用类型及豁免信息。
+      const prior = specs.find(spec => spec.condition === key);
+      if (prior) {
+        if (saveOn) prior.saveOn = saveOn;
+      } else specs.push({ kind: "condition", raw: s, condition: key, ...(saveOn ? { saveOn } : {}) });
     }
   }
 
   // 10) 擒拿/擒抱 → 束缚（grabbed≈restrained；附原文备注供 DM 核实挣脱条件）批 4c-1
   if (/被擒拿|被擒抱|遭到擒抱|受擒抱/.test(s)) {
-    specs.push({ kind: "condition", raw: s, condition: "restrained", note: s, saveOn });
+    const prior = specs.find(spec => spec.condition === "restrained");
+    if (prior) prior.note = s;
+    else specs.push({ kind: "condition", raw: s, condition: "restrained", note: s, saveOn });
   }
 
   // 11) 提供战斗优势（kind=grantCA）：「提供战斗优势直到…」「向X提供战斗优势（豁免终止）」批 4c-1
@@ -1107,6 +1110,51 @@ const KIND_ALIAS: Record<string, AttackKind> = {
 /** 伤害表达式：NdM+偏 / NdM / N点伤害（批 4-4a-2：攻击线与紧凑格式共用） */
 const DAMAGE_EXPR_RE = /(\d+d\d+\s*[+-]\s*\d+|\d+d\d+|\d+\s*点伤害)/;
 
+// 在整句识别器之后处理剩余条件。不能只改覆盖率，伤害骰、状态和位移都可能已被初读提取。
+function reviewBranches(p: AttackOption, owner: string, matched?: string) {
+  if (p.aura || p.grant || p.movingAttack || p.segmentOptions || p.turnResponse || p.effectSpecs?.some(s=>s.form)) return;
+  const parts = [[p.hit,"hit"], [p.second,"hit"], [parseMissClause(p.miss).rest,"miss"], [p.effect,undefined]] as const;
+  for (const [text,when] of parts) {
+    if (!text || !/如果|若|除非|否则/.test(text) || matched?.includes(text.replace(/\s/g,"").replace(/。$/,""))) continue;
+    for (const raw of effectSentences(text)) {
+      const index = raw.search(/如果|若|除非|否则/);
+      if (index < 0) continue;
+      const branch = raw.slice(index).replace(/\s/g,"");
+      const same = (s: EffectSpec) => s.raw===raw && s.when===when;
+      if (when==="hit" && (
+        (p.critExpr && /^(?:若|如果)[^，。；]*?(?:重击|暴击)/.test(branch) &&
+          !/倒地|击倒|推动|拉动|滑移|快步|持续|豁免终止|战斗优势/.test(branch)) ||
+        (p.flankingDamage && branch.includes("夹击")) ||
+        p.effectSpecs?.some(s=>same(s) && s.critical!==undefined)
+      )) continue;
+
+      // 否则的前半句是待判定的要求。普通条件之前独立成立的伤害和效果仍照常结算。
+      const prefix = branch.startsWith("否则") ? "" : raw.slice(0,index).replace(/[，,（(\s且并]+$/,"");
+      const retained = prefix ? timedEffects(prefix,when,owner) : [];
+      const first = p.effectSpecs?.findIndex(same) ?? -1;
+      if (first>=0 && p.effectSpecs) {
+        p.effectSpecs = p.effectSpecs.filter(s=>!same(s));
+        p.effectSpecs.splice(first,0,...retained);
+      }
+      if (when==="hit" && text===p.hit && text.trimStart().startsWith(raw)) {
+        if (!DAMAGE_EXPR_RE.test(prefix)) {
+          p.damageExpr="";
+          p.critExpr=undefined;
+          p.damageType=undefined;
+        } else if (p.damageType && !p.damageType.includes("+")) {
+          const word=DAMAGE_WORDS.find(w=>prefix.includes(w));
+          p.damageType=word && DAMAGE_TYPE_ZH[word];
+        }
+      }
+      if (p.forcedDist && !p.effectSpecs?.some(s=>["push","pull","slide"].includes(s.kind))) p.forcedDist=undefined;
+      p.coverage="partial";
+      const rest=(p.unparsed??[]).filter(s=>s!==raw && s!==p.effectText);
+      const reason=branch.startsWith("否则") ? raw : raw.slice(index);
+      p.unparsed=[...rest,...retained.filter(s=>s.kind==="manual").map(s=>s.raw),"【需 DM 判定条件及后果】"+reason];
+    }
+  }
+}
+
 type MonsterAbility = {
   source: NonNullable<AttackOption["monsterSource"]>;
   headerHtml: string;
@@ -1792,59 +1840,16 @@ export function parseCreature(entry: Entry): CombatantStats | null {
           multiHits = (mh1?.[1] ?? mh2?.[1]) === "三次" ? 3 : 2;
           multiCond = true;
         } else {
-          const mh3 = specSrc.match(/(?<![\s\S]{0,20}目标)(?:进行)(两次|三次)(?:基本|近战|近程)攻击/);
+          const mh3 = !/如果|若|除非|否则/.test(specSrc) && specSrc.match(/(?<![\s\S]{0,20}目标)(?:进行)(两次|三次)(?:基本|近战|近程)攻击/);
           if (mh3) {
             multiHits = mh3[1] === "三次" ? 3 : 2;
             multiCond = false;
           }
         }
-      } else if (attack === null) {
-        // 效果型引用（批 4-4a + 4c-1）：引用攻击者攻击列表中同名威能 → multiRefs。
-        // 三种形式：前置次数「使用两次冬爪」「进行3次爪抓攻击」；后置次数「使用爪抓两次」；
-        // 并列「使用啮咬和爪抓，或使用爪抓两次」「使用细剑和匕首攻击」。
-        const pushRef = (name: string, count: number) => {
-          const n = name.replace(/次$/, "").trim();
-          if (!n) return;
-          multiRefs = multiRefs ?? [];
-          const ex = multiRefs.find((x) => x.name === n);
-          if (ex) ex.count += count;
-          else multiRefs.push({ name: n, count });
-        };
-        const cntOf = (t: string): number => {
-          if (t.includes("四")) return 4;
-          if (t.includes("三")) return 3;
-          if (t.includes("两") || t.includes("二")) return 2;
-          const n = parseInt(t, 10);
-          return Number.isFinite(n) ? n : 1;
-        };
-        // 前置次数：使用/进行 N次 X
-        const preRe = /(?:使用|进行)(两次|三次|两次或三次|\d+次|[一二两三四]次)([^，。；若如果或然后]{1,14}?)(?:攻击)?(?=$|[，。；]|若|如果|或|然后)/g;
-        let pm: RegExpExecArray | null;
-        while ((pm = preRe.exec(specSrc)) !== null) pushRef(pm[2], cntOf(pm[1]));
-        // 后置次数：使用X两次
-        const postRe = /使用([^，。；若如果或然后]{1,12}?)(两次|三次|两次或三次|\d+次|[一二两三四]次)/g;
-        let qm: RegExpExecArray | null;
-        while ((qm = postRe.exec(specSrc)) !== null) pushRef(qm[1], cntOf(qm[2]));
-        // 并列：使用A和B（攻击）
-        const andRe = /使用([^，。；若如果或然后]{1,10})和([^，。；若如果或然后]{1,10})(?:攻击)?(?=$|[，。；]|若|如果|或|然后)/g;
-        let am: RegExpExecArray | null;
-        while ((am = andRe.exec(specSrc)) !== null) {
-          pushRef(am[1], 1);
-          pushRef(am[2], 1);
-        }
-        // 对每个目标使用X（批 5）：区域爆发式引用（如格拉兹特「悲伤旋风」对爆发范围内每个目标各用一次悲伤之浪）→ multiRefs [{X,1}]
-        const perRe = /对每个目标使用([^，。；若如果或然后]{1,14})(?:攻击)?/g;
-        let prm: RegExpExecArray | null;
-        while ((prm = perRe.exec(specSrc)) !== null) pushRef(prm[1], 1);
-        // 分目标多重攻击（批 5）：「对一个目标做一次X攻击，且对另一个目标做一次Y攻击」→ multiRefs [{X,1},{Y,1}] + multiSplit
-        // （如巴菲门特「狂暴乱击」：切心者打目标A、角撞打目标B，两段各指不同目标）
-        const splitRe = /对一个目标做一次([^，。；若如果或然后]{1,14}?)攻击，且对另一个目标做一次([^，。；若如果或然后]{1,14}?)攻击/;
-        const splitM = splitRe.exec(specSrc);
-        if (splitM) {
-          pushRef(splitM[1], 1);
-          pushRef(splitM[2], 1);
-          multiSplit = true;
-        }
+      } else if (!attackVar && attackKind!=="aura") {
+        const refs=readReferences(specSrc);
+        multiRefs=refs?.multiRefs;
+        multiSplit=refs?.multiSplit;
       }
 
       // 同属性块内重名能力（如多只同名攻击）追加序号，避免 React key 冲突
@@ -1929,16 +1934,12 @@ export function parseCreature(entry: Entry): CombatantStats | null {
       stats.attacks.push(opt);
   }
 
-  for (const a of stats.attacks) {
-    if (!a.multiRefs || a.attack!=null || a.attackVar || a.effectSpecs?.some(e=>e.kind!=="manual")) continue;
-    const header=entry.sourceText.slice(a.monsterSource!.start).split("</div>",1)[0].replace(/<[^>]*>|\{\{[^}]*\}\}|\s/g,"");
-    if (!plainReference(a,stats.attacks,header)) {
-      a.coverage="manual";
-      a.unparsed=[a.effectText];
-      if (repeatedHit(a,stats.attacks,header)) a.segmentCoverage="fully";
-    }
-  }
   bindMovingAttacks(stats.attacks,entry.name,entry.sourceText,CONDITION_ZH);
+  for (const a of stats.attacks) {
+    if (!a.multiRefs) continue;
+    const header=entry.sourceText.slice(a.monsterSource!.start).split("</div>",1)[0].replace(/<[^>]*>|\{\{[^}]*\}\}|\s/g,"");
+    bindReferences(a,stats.attacks,header,entry.name);
+  }
   bindAttackResponses(stats.attacks,entry.name,html);
   for (const power of stats.attacks) {
     if (power.attack!==null && !power.multiHits && !power.multiRefs && power.target==="一个生物" &&
@@ -1955,6 +1956,7 @@ export function parseCreature(entry: Entry): CombatantStats | null {
     readCombinedDamage(power);
     readMonsterForm(power,entry.name);
     const choice=readDamageChoice(power,entry.name);
+    reviewBranches(power,entry.name,choice);
     // 仅将整句解析成功、确有替代值的灵气交给已有的条件替换复核入口。
     const aura=power.kind==="aura" && power.coverage==="fully" && power.effectText.includes("重伤") &&
       readAura(power,entry.name);

@@ -132,4 +132,10 @@ export function reviewMonsterCoverage(power: AttackOption, roll?: RollChoice, ma
       (power.unparsed ??= []).push("【" + rule.name + "】" + fragment);
     }
   }
+  // 引用句可能被通用规则跳过。没有伤害或专用执行字段时，空列表不能证明命中栏已处理。
+  if (power.hit && !power.damageExpr && !power.effectSpecs?.length && !power.grant &&
+      !power.primary?.onHit && !power.teleports?.length && !power.multiRefs?.length && !power.movingAttack) {
+    (power.unparsed ??= []).push("【命中效果未解析】" + power.hit);
+  }
+  if (power.unparsed?.length) power.coverage = "partial";
 }

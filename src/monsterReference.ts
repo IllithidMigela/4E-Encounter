@@ -3,6 +3,63 @@ import type {AttackOption} from "./types.ts";
 
 // 仅核对整项原文，引用的射程与执行计划由正式入口另行验证。
 const compact = (s:string) => s.replace(/\s/g,"").normalize("NFKC");
+
+/** 每个动词只解析一次。先拆并列项，再读各项的前置或后置次数。 */
+export function readReferences(text:string) {
+  const body=compact(text);
+  // 条件内的引用不能作为无条件攻击段。已有的移动选招等完整规则另行绑定。
+  if (/(?:若|如果|否则|除非)[^。;]*(?:使用|进行|做)/.test(body)) return;
+  const split=/对一个目标做一次([^,。;]+?)攻击,且对另一个目标做一次([^,。;]+?)攻击/.exec(body);
+  if (split) return {multiRefs:split.slice(1).map(name=>({name,count:1})),multiSplit:true};
+  const refs:NonNullable<AttackOption["multiRefs"]>=[];
+  const numbers:Record<string,number>={一:1,二:2,两:2,三:3,四:4};
+  for (const m of body.matchAll(/(对每个目标)?(?:使用|进行)([^,。;或若]+?)(?=然后|如果|[,。;或若]|$)/g)) {
+    const parts=m[2].split("和");
+    if (!m[1] && parts.length===1 && !/^(?:[一二两三四]|\d+)次|(?:[一二两三四]|\d+)次$/.test(m[2])) continue;
+    for (const item of parts) {
+      const part=/^(?:([一二两三四]|\d+)次)?(.+?)(?:([一二两三四]|\d+)次)?$/.exec(item);
+      if (!part || (part[1] && part[3])) return;
+      const amount=part[1]??part[3]??"一";
+      const count=numbers[amount]??Number(amount);
+      if (!Number.isSafeInteger(count) || count<1) return;
+      refs.push({name:part[2],count});
+    }
+  }
+  if (refs.length) return {multiRefs:refs,multiSplit:undefined};
+}
+
+/** 标题齐全后才绑定。部分命中、同名歧义都不能成为可执行的段列表。 */
+export function bindReferences(a:AttackOption, attacks:AttackOption[], header:string, owner:string) {
+  if (!a.multiRefs || a.attack!==null || a.attackVar) return;
+  const refs:NonNullable<AttackOption["multiRefs"]>=[];
+  const candidates=attacks.filter(p=>p.attack!==null).map(p=>p.name.replace(/（[^）]*）/g,"").trim()).filter(Boolean);
+  for (const ref of a.multiRefs) {
+    const names=candidates.filter(name=>compact(name)===ref.name || compact(name)+"攻击"===ref.name);
+    if (names.length!==1) {
+      delete a.multiRefs;
+      delete a.multiSplit;
+      a.coverage=a.effectSpecs?.some(s=>s.kind!=="manual")?"partial":"manual";
+      a.unparsed=[a.effectText];
+      return;
+    }
+    refs.push({name:names[0],count:ref.count});
+  }
+  a.multiRefs=refs;
+  if (a.effectSpecs?.some(s=>s.kind!=="manual") || plainReference(a,attacks,header)) return;
+  const body=compact(a.effectText);
+  const simple=/^(?:效果:)?(?:它|(?:该|此)?([^,。;:]+?))?(?:使用|进行)[^,。;:或]+(,每次攻击对不同的目标进行)?。?$/.exec(body);
+  if (simple && (!simple[1] || compact(owner).includes(simple[1]))) {
+    if (simple[2]) a.multiSplit=true;
+    a.coverage=a.usageReview?"manual":"partial";
+    a.unparsed=undefined;
+    a.effectSpecs=undefined;
+  } else {
+    a.coverage="manual";
+    a.unparsed=[a.effectText];
+  }
+  if (repeatedHit(a,attacks,header)) a.segmentCoverage="fully";
+}
+
 const plain = (p:AttackOption) => p.kind==="standard" && p.freq==="随意" &&
   !p.trigger && !p.triggerAction && !p.usageReview && !p.roundLimit && !p.attackVar &&
   !p.multiCond && !p.multiSplit && !p.segmentRule && !p.second && !p.miss && !p.sustain;
